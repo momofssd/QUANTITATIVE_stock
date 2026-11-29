@@ -360,7 +360,7 @@ table is told to re-read via a version counter.
 
 | Component | Contents |
 |---|---|
-| `layout/SiteHeader.tsx` | brand, primary nav (News & Research = `#/`, Backtests = `#/backtests`, active by page), SearchBox |
+| `layout/SiteHeader.tsx` | brand, primary nav (Live Charts = `#/`, Backtests = `#/backtests`, active by page), SearchBox |
 | `layout/SubNav.tsx` | secondary tab per page (Quote & Chart / Backtest scenarios) + market open / closed |
 | `layout/Banner.tsx` | error / warning bar (with `.env` hint) |
 | `layout/SiteFooter.tsx` | data notes + TradingView attribution (required by the chart library licence) |

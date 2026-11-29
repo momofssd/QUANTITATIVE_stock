@@ -1,0 +1,1159 @@
+{
+ "label": {
+  "method": "triple_barrier",
+  "horizon": 15,
+  "atr_len": 14,
+  "profit_mult": 2,
+  "stop_mult": 1.5,
+  "profit_pct": 3,
+  "stop_pct": 2,
+  "left": 5,
+  "right": 5,
+  "prominence_atr": 1.5,
+  "min_separation": 3
+ },
+ "task": "classification",
+ "classes": [
+  -1,
+  0,
+  1
+ ],
+ "class_returns": {
+  "-1": -0.025034,
+  "0": 0.013529,
+  "1": 0.03657
+ },
+ "display_name": "Swing Trading \u00b7 XGBoost v1",
+ "code": "SW\u00b7XG",
+ "thresholds": {
+  "entry_suggested": 0.575,
+  "table": [
+   {
+    "threshold": 0.35,
+    "selected": 357,
+    "mean_return": 0.000637,
+    "total_return": 0.227428,
+    "hit_rate": 0.4566
+   },
+   {
+    "threshold": 0.375,
+    "selected": 342,
+    "mean_return": 0.00055,
+    "total_return": 0.188206,
+    "hit_rate": 0.4561
+   },
+   {
+    "threshold": 0.4,
+    "selected": 304,
+    "mean_return": 0.001541,
+    "total_return": 0.468557,
+    "hit_rate": 0.4671
+   },
+   {
+    "threshold": 0.425,
+    "selected": 272,
+    "mean_return": 0.002666,
+    "total_return": 0.725232,
+    "hit_rate": 0.4816
+   },
+   {
+    "threshold": 0.45,
+    "selected": 240,
+    "mean_return": 0.001434,
+    "total_return": 0.344201,
+    "hit_rate": 0.4625
+   },
+   {
+    "threshold": 0.475,
+    "selected": 217,
+    "mean_return": 0.002,
+    "total_return": 0.433917,
+    "hit_rate": 0.4654
+   },
+   {
+    "threshold": 0.5,
+    "selected": 181,
+    "mean_return": 0.003162,
+    "total_return": 0.572264,
+    "hit_rate": 0.4751
+   },
+   {
+    "threshold": 0.525,
+    "selected": 147,
+    "mean_return": 0.004642,
+    "total_return": 0.682326,
+    "hit_rate": 0.4898
+   },
+   {
+    "threshold": 0.55,
+    "selected": 109,
+    "mean_return": 0.008702,
+    "total_return": 0.948528,
+    "hit_rate": 0.5321
+   },
+   {
+    "threshold": 0.575,
+    "selected": 77,
+    "mean_return": 0.012683,
+    "total_return": 0.976573,
+    "hit_rate": 0.5714
+   },
+   {
+    "threshold": 0.6,
+    "selected": 51,
+    "mean_return": 0.014167,
+    "total_return": 0.722511,
+    "hit_rate": 0.5882
+   },
+   {
+    "threshold": 0.625,
+    "selected": 11,
+    "mean_return": 0.001883,
+    "total_return": 0.020717,
+    "hit_rate": 0.4545
+   },
+   {
+    "threshold": 0.65,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.675,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.7,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.725,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.75,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.775,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.8,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.825,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   },
+   {
+    "threshold": 0.85,
+    "selected": 0,
+    "mean_return": null,
+    "total_return": 0.0,
+    "hit_rate": null
+   }
+  ],
+  "note": "Chosen on the validation period only."
+ },
+ "ticker": "IWM",
+ "tickers": [
+  "IWM"
+ ],
+ "pooled": false,
+ "timeframe": "1Day",
+ "strategy": "swing",
+ "algorithm": "xgboost",
+ "algorithm_name": "XGBoost",
+ "target": "TripleBarrier",
+ "feature_groups": [
+  "returns",
+  "momentum",
+  "trend",
+  "mean_reversion",
+  "volatility",
+  "volume",
+  "price_action",
+  "time"
+ ],
+ "features": [
+  "ret_1",
+  "ret_2",
+  "ret_3",
+  "ret_5",
+  "ret_10",
+  "ret_20",
+  "ret_50",
+  "rsi_7",
+  "rsi_14",
+  "rsi_28",
+  "macd",
+  "macd_signal",
+  "macd_hist",
+  "roc_12",
+  "stoch_rsi",
+  "williams_r",
+  "dist_ema9",
+  "dist_ema20",
+  "dist_ema50",
+  "dist_ema100",
+  "dist_ema200",
+  "dist_sma20",
+  "dist_sma50",
+  "dist_sma200",
+  "slope_ema20",
+  "slope_ema50",
+  "slope_sma200",
+  "adx",
+  "plus_di",
+  "minus_di",
+  "di_diff",
+  "zscore_20",
+  "zscore_50",
+  "bb_pctb",
+  "bb_width",
+  "dist_bb_upper",
+  "dist_bb_lower",
+  "atr_pct",
+  "std_20",
+  "vol_ratio_10_50",
+  "atr_ratio_100",
+  "range_ratio_20",
+  "rel_volume_20",
+  "volume_z_20",
+  "obv_slope_10",
+  "mfi_14",
+  "volume_roc_10",
+  "body_pct",
+  "upper_wick_pct",
+  "lower_wick_pct",
+  "range_pct",
+  "gap_pct",
+  "bullish",
+  "streak_up",
+  "streak_down",
+  "dist_high_20",
+  "dist_low_20",
+  "dist_support",
+  "dist_resistance",
+  "drawdown_50",
+  "recovery_50",
+  "regime_p_bear",
+  "regime_p_bull",
+  "regime_p_sideways",
+  "regime_p_high_vol"
+ ],
+ "features_version": "1",
+ "hyperparameters": {
+  "n_estimators": 400,
+  "max_depth": 3,
+  "learning_rate": 0.05,
+  "min_child_weight": 5,
+  "subsample": 0.8,
+  "colsample_bytree": 0.8,
+  "reg_alpha": 0.0,
+  "reg_lambda": 1.0
+ },
+ "tuning": null,
+ "train_start": "2016-01-01",
+ "train_end": "2024-12-31",
+ "split": {
+  "train": {
+   "samples": 1298,
+   "start": 1458000000,
+   "end": 1620777600
+  },
+  "validation": {
+   "samples": 419,
+   "start": 1623283200,
+   "end": 1675814400
+  },
+  "test": {
+   "samples": 440,
+   "start": 1678406400,
+   "end": 1733443200
+  },
+  "val_frac": 0.2,
+  "test_frac": 0.2,
+  "embargo_bars": 15,
+  "purged": true
+ },
+ "info_cutoff_time": 1678320000,
+ "oos_from_time": 1678406400,
+ "class_distribution": {
+  "train": {
+   "-1": 623,
+   "0": 158,
+   "1": 517
+  },
+  "validation": {
+   "-1": 238,
+   "0": 35,
+   "1": 146
+  },
+  "test": {
+   "-1": 211,
+   "0": 49,
+   "1": 180
+  }
+ },
+ "metrics": {
+  "train": {
+   "samples": 1298,
+   "accuracy": 0.7581,
+   "balanced_accuracy": 0.6019,
+   "f1_macro": 0.6069,
+   "per_class": [
+    {
+     "label": -1,
+     "precision": 0.7212,
+     "recall": 0.9262,
+     "f1": 0.811,
+     "support": 623
+    },
+    {
+     "label": 0,
+     "precision": 0.875,
+     "recall": 0.1329,
+     "f1": 0.2308,
+     "support": 158
+    },
+    {
+     "label": 1,
+     "precision": 0.8143,
+     "recall": 0.7466,
+     "f1": 0.779,
+     "support": 517
+    }
+   ],
+   "confusion": [
+    [
+     577,
+     2,
+     44
+    ],
+    [
+     93,
+     21,
+     44
+    ],
+    [
+     130,
+     1,
+     386
+    ]
+   ],
+   "log_loss": 0.79,
+   "brier": 0.459,
+   "base_rate_favourable": 0.3983,
+   "roc_auc": 0.9128,
+   "pr_auc_favourable": 0.8753,
+   "roc_auc_favourable": 0.9065,
+   "calibration": [
+    {
+     "lo": 0.1,
+     "hi": 0.2,
+     "count": 26,
+     "predicted": 0.1837,
+     "observed": 0.0385
+    },
+    {
+     "lo": 0.2,
+     "hi": 0.3,
+     "count": 331,
+     "predicted": 0.2557,
+     "observed": 0.0453
+    },
+    {
+     "lo": 0.3,
+     "hi": 0.4,
+     "count": 417,
+     "predicted": 0.3484,
+     "observed": 0.2086
+    },
+    {
+     "lo": 0.4,
+     "hi": 0.5,
+     "count": 326,
+     "predicted": 0.4442,
+     "observed": 0.6779
+    },
+    {
+     "lo": 0.5,
+     "hi": 0.6,
+     "count": 174,
+     "predicted": 0.5401,
+     "observed": 0.9713
+    },
+    {
+     "lo": 0.6,
+     "hi": 0.7,
+     "count": 24,
+     "predicted": 0.6326,
+     "observed": 1.0
+    }
+   ]
+  },
+  "validation": {
+   "samples": 419,
+   "accuracy": 0.4893,
+   "balanced_accuracy": 0.3948,
+   "f1_macro": 0.338,
+   "per_class": [
+    {
+     "label": -1,
+     "precision": 0.7411,
+     "recall": 0.3487,
+     "f1": 0.4743,
+     "support": 238
+    },
+    {
+     "label": 0,
+     "precision": 0.0,
+     "recall": 0.0,
+     "f1": 0.0,
+     "support": 35
+    },
+    {
+     "label": 1,
+     "precision": 0.3987,
+     "recall": 0.8356,
+     "f1": 0.5398,
+     "support": 146
+    }
+   ],
+   "confusion": [
+    [
+     83,
+     1,
+     154
+    ],
+    [
+     5,
+     0,
+     30
+    ],
+    [
+     24,
+     0,
+     122
+    ]
+   ],
+   "log_loss": 1.0015,
+   "brier": 0.6104,
+   "base_rate_favourable": 0.3484,
+   "roc_auc": 0.6066,
+   "pr_auc_favourable": 0.4477,
+   "roc_auc_favourable": 0.611,
+   "calibration": [
+    {
+     "lo": 0.2,
+     "hi": 0.3,
+     "count": 28,
+     "predicted": 0.2624,
+     "observed": 0.1071
+    },
+    {
+     "lo": 0.3,
+     "hi": 0.4,
+     "count": 87,
+     "predicted": 0.3616,
+     "observed": 0.2759
+    },
+    {
+     "lo": 0.4,
+     "hi": 0.5,
+     "count": 123,
+     "predicted": 0.4513,
+     "observed": 0.374
+    },
+    {
+     "lo": 0.5,
+     "hi": 0.6,
+     "count": 130,
+     "predicted": 0.5465,
+     "observed": 0.3462
+    },
+    {
+     "lo": 0.6,
+     "hi": 0.7,
+     "count": 51,
+     "predicted": 0.6167,
+     "observed": 0.549
+    }
+   ]
+  },
+  "test": {
+   "samples": 440,
+   "accuracy": 0.5455,
+   "balanced_accuracy": 0.405,
+   "f1_macro": 0.381,
+   "per_class": [
+    {
+     "label": -1,
+     "precision": 0.5686,
+     "recall": 0.6872,
+     "f1": 0.6223,
+     "support": 211
+    },
+    {
+     "label": 0,
+     "precision": 0.0,
+     "recall": 0.0,
+     "f1": 0.0,
+     "support": 49
+    },
+    {
+     "label": 1,
+     "precision": 0.5135,
+     "recall": 0.5278,
+     "f1": 0.5205,
+     "support": 180
+    }
+   ],
+   "confusion": [
+    [
+     145,
+     0,
+     66
+    ],
+    [
+     25,
+     0,
+     24
+    ],
+    [
+     85,
+     0,
+     95
+    ]
+   ],
+   "log_loss": 0.9413,
+   "brier": 0.5665,
+   "base_rate_favourable": 0.4091,
+   "roc_auc": 0.6143,
+   "pr_auc_favourable": 0.522,
+   "roc_auc_favourable": 0.6372,
+   "calibration": [
+    {
+     "lo": 0.1,
+     "hi": 0.2,
+     "count": 2,
+     "predicted": 0.1904,
+     "observed": 0.0
+    },
+    {
+     "lo": 0.2,
+     "hi": 0.3,
+     "count": 84,
+     "predicted": 0.2701,
+     "observed": 0.1905
+    },
+    {
+     "lo": 0.3,
+     "hi": 0.4,
+     "count": 147,
+     "predicted": 0.3458,
+     "observed": 0.4354
+    },
+    {
+     "lo": 0.4,
+     "hi": 0.5,
+     "count": 136,
+     "predicted": 0.4559,
+     "observed": 0.4853
+    },
+    {
+     "lo": 0.5,
+     "hi": 0.6,
+     "count": 71,
+     "predicted": 0.5233,
+     "observed": 0.4789
+    }
+   ]
+  }
+ },
+ "trading": {
+  "validation": {
+   "total_return_pct": -0.095,
+   "total_pnl": -9.52,
+   "max_drawdown_pct": -0.183,
+   "sharpe": -0.625,
+   "sortino": -0.784,
+   "profit_factor": 0.644,
+   "win_rate_pct": 40.0,
+   "buy_executions": 15,
+   "sell_executions": 15,
+   "avg_holding_bars": 1.0,
+   "avg_exposure_pct": 0.06,
+   "max_capital_deployed": 201.13,
+   "return_on_deployed_pct": -4.733,
+   "transaction_costs": 2.71,
+   "realized_pnl": -9.52,
+   "unrealized_pnl": 0.0,
+   "avg_win": 2.87,
+   "avg_loss": -2.97,
+   "start": 1623283200,
+   "end": 1675814400,
+   "bars": 420
+  },
+  "test": {
+   "total_return_pct": 0.063,
+   "total_pnl": 6.26,
+   "max_drawdown_pct": 0.0,
+   "sharpe": 1.019,
+   "sortino": null,
+   "profit_factor": null,
+   "win_rate_pct": 100.0,
+   "buy_executions": 1,
+   "sell_executions": 1,
+   "avg_holding_bars": 1.0,
+   "avg_exposure_pct": 0.0,
+   "max_capital_deployed": 174.32,
+   "return_on_deployed_pct": 3.59,
+   "transaction_costs": 0.09,
+   "realized_pnl": 6.26,
+   "unrealized_pnl": 0.0,
+   "avg_win": 6.26,
+   "avg_loss": null,
+   "start": 1678406400,
+   "end": 1733443200,
+   "bars": 440
+  }
+ },
+ "walk_forward": [
+  {
+   "fold": 1,
+   "train_samples": 1007,
+   "val_samples": 272,
+   "test_samples": 293,
+   "test_start": 1623369600,
+   "test_end": 1660003200,
+   "quality": {
+    "samples": 293,
+    "accuracy": 0.4744,
+    "balanced_accuracy": 0.3885,
+    "roc_auc_favourable": 0.5597,
+    "log_loss": 1.0223,
+    "brier": 0.6311,
+    "base_rate_favourable": 0.3106
+   },
+   "trading": {
+    "total_return_pct": 0.08,
+    "max_drawdown_pct": -0.156,
+    "sharpe": 0.459,
+    "buy_executions": 10,
+    "win_rate_pct": 50.0
+   }
+  },
+  {
+   "fold": 2,
+   "train_samples": 1299,
+   "val_samples": 270,
+   "test_samples": 293,
+   "test_start": 1660089600,
+   "test_end": 1696809600,
+   "quality": {
+    "samples": 293,
+    "accuracy": 0.5188,
+    "balanced_accuracy": 0.426,
+    "roc_auc_favourable": 0.7027,
+    "log_loss": 0.9926,
+    "brier": 0.5973,
+    "base_rate_favourable": 0.3379
+   },
+   "trading": {
+    "total_return_pct": 0.021,
+    "max_drawdown_pct": -0.075,
+    "sharpe": 0.289,
+    "buy_executions": 6,
+    "win_rate_pct": 66.67
+   }
+  },
+  {
+   "fold": 3,
+   "train_samples": 1590,
+   "val_samples": 269,
+   "test_samples": 293,
+   "test_start": 1696896000,
+   "test_end": 1733443200,
+   "quality": {
+    "samples": 293,
+    "accuracy": 0.4915,
+    "balanced_accuracy": 0.364,
+    "roc_auc_favourable": 0.677,
+    "log_loss": 0.9373,
+    "brier": 0.5735,
+    "base_rate_favourable": 0.4642
+   },
+   "trading": {
+    "total_return_pct": -0.024,
+    "max_drawdown_pct": -0.248,
+    "sharpe": -0.078,
+    "buy_executions": 16,
+    "win_rate_pct": 37.5
+   }
+  }
+ ],
+ "calibration": {
+  "method": "temperature",
+  "temperature": 1.0127
+ },
+ "regime": {
+  "used": true,
+  "states": 3,
+  "names": {
+   "IWM": [
+    "Bearish / high volatility",
+    "Bullish / low volatility",
+    "Sideways / low volatility"
+   ]
+  }
+ },
+ "importance": [
+  {
+   "feature": "dist_ema50",
+   "importance": 0.026225
+  },
+  {
+   "feature": "regime_p_sideways",
+   "importance": 0.025702
+  },
+  {
+   "feature": "regime_p_bull",
+   "importance": 0.02554
+  },
+  {
+   "feature": "dist_low_20",
+   "importance": 0.021771
+  },
+  {
+   "feature": "dist_sma20",
+   "importance": 0.021541
+  },
+  {
+   "feature": "macd_signal",
+   "importance": 0.021327
+  },
+  {
+   "feature": "ret_20",
+   "importance": 0.021206
+  },
+  {
+   "feature": "slope_ema50",
+   "importance": 0.021192
+  },
+  {
+   "feature": "atr_ratio_100",
+   "importance": 0.02117
+  },
+  {
+   "feature": "adx",
+   "importance": 0.021161
+  },
+  {
+   "feature": "drawdown_50",
+   "importance": 0.020854
+  },
+  {
+   "feature": "dist_sma50",
+   "importance": 0.020539
+  },
+  {
+   "feature": "dist_high_20",
+   "importance": 0.020183
+  },
+  {
+   "feature": "dist_ema100",
+   "importance": 0.020175
+  },
+  {
+   "feature": "rsi_7",
+   "importance": 0.020055
+  },
+  {
+   "feature": "macd",
+   "importance": 0.019779
+  },
+  {
+   "feature": "slope_sma200",
+   "importance": 0.019765
+  },
+  {
+   "feature": "rsi_14",
+   "importance": 0.01861
+  },
+  {
+   "feature": "std_20",
+   "importance": 0.01819
+  },
+  {
+   "feature": "dist_bb_lower",
+   "importance": 0.018165
+  },
+  {
+   "feature": "dist_ema200",
+   "importance": 0.018143
+  },
+  {
+   "feature": "minus_di",
+   "importance": 0.018039
+  },
+  {
+   "feature": "rsi_28",
+   "importance": 0.017976
+  },
+  {
+   "feature": "dist_sma200",
+   "importance": 0.017869
+  },
+  {
+   "feature": "recovery_50",
+   "importance": 0.017806
+  },
+  {
+   "feature": "atr_pct",
+   "importance": 0.017704
+  },
+  {
+   "feature": "dist_support",
+   "importance": 0.017479
+  },
+  {
+   "feature": "regime_p_high_vol",
+   "importance": 0.016981
+  },
+  {
+   "feature": "bb_width",
+   "importance": 0.016643
+  },
+  {
+   "feature": "stoch_rsi",
+   "importance": 0.016589
+  },
+  {
+   "feature": "vol_ratio_10_50",
+   "importance": 0.016431
+  },
+  {
+   "feature": "di_diff",
+   "importance": 0.01593
+  },
+  {
+   "feature": "dist_bb_upper",
+   "importance": 0.015558
+  },
+  {
+   "feature": "ret_50",
+   "importance": 0.015477
+  },
+  {
+   "feature": "volume_roc_10",
+   "importance": 0.01544
+  },
+  {
+   "feature": "plus_di",
+   "importance": 0.015039
+  },
+  {
+   "feature": "range_pct",
+   "importance": 0.014862
+  },
+  {
+   "feature": "regime_p_bear",
+   "importance": 0.014829
+  },
+  {
+   "feature": "dist_resistance",
+   "importance": 0.014718
+  },
+  {
+   "feature": "zscore_50",
+   "importance": 0.014678
+  }
+ ],
+ "learning_curve": {
+  "metric": "mlogloss",
+  "step": 1,
+  "train": [
+   1.08176,
+   1.06581,
+   1.05226,
+   1.03833,
+   1.02469,
+   1.01115,
+   0.99862,
+   0.98865,
+   0.97781,
+   0.96808,
+   0.95746,
+   0.94774,
+   0.93795,
+   0.92862,
+   0.91966,
+   0.91068,
+   0.90264,
+   0.89492,
+   0.88728,
+   0.88042,
+   0.87329,
+   0.86704,
+   0.86085,
+   0.85591,
+   0.84895,
+   0.84332,
+   0.83758,
+   0.83204,
+   0.82677,
+   0.82143,
+   0.81618,
+   0.81007,
+   0.80541,
+   0.80079,
+   0.79592,
+   0.79155,
+   0.78732,
+   0.78301,
+   0.77906,
+   0.77502,
+   0.77017,
+   0.76646,
+   0.76229,
+   0.75772,
+   0.7542,
+   0.75053,
+   0.74608,
+   0.74131,
+   0.73679,
+   0.73265,
+   0.72884,
+   0.72547,
+   0.72162,
+   0.71832,
+   0.71584,
+   0.71261,
+   0.7095,
+   0.70628,
+   0.70316,
+   0.70006,
+   0.69687,
+   0.69404,
+   0.69153,
+   0.68859,
+   0.68589,
+   0.68289,
+   0.68022,
+   0.67726,
+   0.67436,
+   0.67115,
+   0.66759,
+   0.66494,
+   0.6632,
+   0.66026,
+   0.65773,
+   0.65572,
+   0.65366,
+   0.65153,
+   0.64855,
+   0.6465,
+   0.64411,
+   0.64185,
+   0.63979,
+   0.63771,
+   0.63551,
+   0.63305,
+   0.63107
+  ],
+  "validation": [
+   1.08758,
+   1.07919,
+   1.06987,
+   1.06133,
+   1.05688,
+   1.05073,
+   1.04594,
+   1.0429,
+   1.04083,
+   1.04044,
+   1.04009,
+   1.0378,
+   1.03677,
+   1.0369,
+   1.03274,
+   1.02929,
+   1.02708,
+   1.02306,
+   1.01979,
+   1.01659,
+   1.0175,
+   1.01481,
+   1.01538,
+   1.01634,
+   1.01487,
+   1.01262,
+   1.01046,
+   1.00892,
+   1.00814,
+   1.00698,
+   1.00539,
+   1.00434,
+   1.00391,
+   1.00312,
+   1.00265,
+   1.00219,
+   1.00153,
+   1.00398,
+   1.00446,
+   1.00779,
+   1.00859,
+   1.01188,
+   1.0102,
+   1.01005,
+   1.00898,
+   1.00841,
+   1.00748,
+   1.00622,
+   1.00725,
+   1.00875,
+   1.01181,
+   1.01353,
+   1.01638,
+   1.01618,
+   1.01583,
+   1.0181,
+   1.01783,
+   1.01744,
+   1.01889,
+   1.02425,
+   1.02528,
+   1.0243,
+   1.02452,
+   1.0277,
+   1.03103,
+   1.03222,
+   1.03437,
+   1.03552,
+   1.03799,
+   1.04226,
+   1.04526,
+   1.04722,
+   1.0474,
+   1.04772,
+   1.05009,
+   1.05088,
+   1.05438,
+   1.05441,
+   1.05299,
+   1.05389,
+   1.05435,
+   1.05536,
+   1.05437,
+   1.05902,
+   1.06044,
+   1.06092,
+   1.06097
+  ]
+ },
+ "best_iteration": 36,
+ "samples": {
+  "train": 1298,
+  "validation": 419,
+  "test": 440
+ },
+ "n_features": 65,
+ "seed": 42,
+ "warnings": [],
+ "execution": {
+  "slippage_bps": 5.0,
+  "fee_bps": 0.0
+ },
+ "trained_at": "2026-11-29T22:22:35+00:00",
+ "seconds": 4.5,
+ "status": "trained",
+ "config": {
+  "tickers": [
+   "IWM"
+  ],
+  "timeframe": "1Day",
+  "strategy": "swing",
+  "algorithms": [
+   "xgboost",
+   "linear"
+  ],
+  "label": {
+   "method": "triple_barrier",
+   "horizon": 15,
+   "atr_len": 14,
+   "profit_mult": 2,
+   "stop_mult": 1.5,
+   "profit_pct": 3,
+   "stop_pct": 2,
+   "left": 5,
+   "right": 5,
+   "prominence_atr": 1.5,
+   "min_separation": 3
+  },
+  "feature_groups": [
+   "returns",
+   "momentum",
+   "trend",
+   "mean_reversion",
+   "volatility",
+   "volume",
+   "price_action",
+   "time"
+  ],
+  "train_start": "2016-01-01",
+  "train_end": "2024-12-31",
+  "val_frac": 0.2,
+  "test_frac": 0.2,
+  "embargo": null,
+  "walk_forward_folds": 3,
+  "tune_trials": 0,
+  "tune_timeout": 120.0,
+  "regime": true,
+  "regime_states": 3,
+  "calibration": "temperature",
+  "pooled": false,
+  "seed": 42,
+  "slippage_bps": 5.0,
+  "fee_bps": 0.0,
+  "min_train_samples": 200,
+  "min_class_samples": 10
+ },
+ "environment": {
+  "python": "3.13.1",
+  "scikit-learn": "1.6.1",
+  "features": "1",
+  "xgboost": "3.0.2",
+  "lightgbm": "4.7.0",
+  "catboost": "1.2.10",
+  "optuna": "5.1.0"
+ },
+ "id": "IWM_1D_SwingTrading_XGBoost_TripleBarrier_v1",
+ "base_id": "IWM_1D_SwingTrading_XGBoost_TripleBarrier",
+ "version": 1,
+ "temperature": 1.0126637482725942
+}

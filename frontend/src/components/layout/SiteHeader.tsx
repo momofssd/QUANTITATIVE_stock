@@ -10,7 +10,7 @@ export function SiteHeader({ page, onPickSymbol }: { page: Page; onPickSymbol: (
         <span className="brand-text">Quant<strong>Model</strong></span>
       </a>
       <nav className="main-nav" aria-label="Primary">
-        <a href="#/" className={page === "chart" ? "active" : ""}>News &amp; Research</a>
+        <a href="#/" className={page === "chart" ? "active" : ""}>Live Charts</a>
         <a href="#/backtests" className={page === "backtests" ? "active" : ""}>Backtests</a>
       </nav>
       <SearchBox onPick={onPickSymbol} />

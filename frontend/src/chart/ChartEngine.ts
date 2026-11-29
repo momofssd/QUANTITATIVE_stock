@@ -228,10 +228,11 @@ export class ChartEngine {
     }));
   }
 
-  /** Candles centred in their own area: equal margins above and below (above the volume band when shown). */
+  /** Candles centred in their own area, with extra top room so the legend overlay doesn't sit on the highs
+   *  (and the volume band below when shown). */
   private applyPriceMargins(): void {
     const vol = this.enabled.has("volume");
-    this.priceSeries.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: vol ? 0.28 : 0.08 } });
+    this.priceSeries.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: vol ? 0.28 : 0.12 } });
   }
 
   /** Lowest low / highest high of the bars in view. */
