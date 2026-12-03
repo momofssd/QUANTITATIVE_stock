@@ -1,7 +1,7 @@
 # Quant Trading Model V3 (Web): Developer Guide
 
 A quote & chart research app on Alpaca market data: historical and live K-line (candlestick) charts with
-indicators, plus an on-demand quantitative **short-term BUY & SELL analysis** ([section 8](#8-short-term-buy--sell-analysis)).
+indicators, plus an on-demand quantitative **BUY analysis, short-term and long-term** ([section 8](#8-buy-analysis-short-term-and-long-term)).
 **Nothing in the app places orders.**
 
 | Part | Stack | Folder |
@@ -18,7 +18,7 @@ indicators, plus an on-demand quantitative **short-term BUY & SELL analysis** ([
 5. [Frontend](#5-frontend)
 6. [Conventions](#6-conventions)
 7. [How to extend](#7-how-to-extend)
-8. [Short-term BUY & SELL analysis](#8-short-term-buy--sell-analysis)
+8. [BUY analysis: short-term and long-term](#8-buy-analysis-short-term-and-long-term)
 9. [Backtests page](#9-backtests-page)
 10. [Next phase](#10-next-phase)
 
@@ -153,13 +153,14 @@ uvicorn loads.
 
 | File | Contents |
 |---|---|
-| `targets.py` | `TargetSpec` (kind `entry`/`take_profit`, direction, horizon, `target_atr`, `stop_atr`, cooldown, model, trailing-stop settings, `exit_with`, `horizon_mode`, `atr_basis`, `bracket`). `SHORT` (BUY) and `TP_SHORT` (SELL). Wilder `atr()`. `triple_barrier()` → label (1 / 0 / NaN), `resolved_at` (bar on which the outcome became known), outcome (target / stop / expired / pending); direction-aware; optional per-bar `levels`. |
-| `brackets.py` | `Levels` + `fixed_levels()`: profit-take / stop-loss per bar = entry ± multiples of the daily ATR (the user's, or the optimized ones), with a short "basis" text per bar (`1.5 ATR`, `optimized`). |
-| `accum.py` | BUY model for the sell-signal strategy ([8.1b](#81b-buy-s--buy-for-the-sell-signal-strategy)): `next_sell_labels()` (1 = a lot bought on the bar is sold at a profit at the next SELL decision, 0 = at a loss, NaN while no SELL yet / before the SELL model existed; resolved at that SELL), `trade()` (held until the next SELL decision), `no_levels()` (no profit-take / stop-loss). |
-| `optimize.py` | Optimized ATR ([8.3](#83-profit-take--stop-loss-levels)): `run_combo()` (labels, walk-forward retrain and BUY trades for one profit-take × stop-loss combination), `score()` / `choose()` (best total return over trades closed in the last `LOOKBACK` bars, default until `MIN_TRADES`), `compose()` (one composite model: each block from the combination chosen at its start), `optimize()`. |
-| `trades.py` | `simulate()`: trade one entry (stop, target, optional trailing stop, optional take-profit signal, time limit; gaps fill at the open; conservative same-bar rule; optional explicit levels). `summarize()`: win rate, avg / median return, R, profit factor, holding bars, exit reasons. |
-| `backtest.py` | Backtests page ([section 9](#9-backtests-page)): `select()` / `select_sells()` (BUY / SELL decisions: setup, P ≥ threshold - the model's own per bar unless the user sets one - one per cooldown, most recent N BUYs), `backtest()` (the chosen scenario with both sell rules + YTD, a rebound / trend / both comparison, and how many decisions qualify per strategy). |
-| `portfolio.py` | Simulation over the 30 most recent BUYs ([8.7](#87-100-simulation)): `run(sizing="usd"\|"share")` (every BUY buys a lot of $100 or 1 share; the next SELL sells every lot held; optionally each lot at its own profit-take / stop-loss first; totals + `by_setup` rebound / trend, max lots and money held at once), `simulate_decisions()` (both sizings × both variants + "same BUYs never sold" + one lot bought at the first BUY and held). Per transaction: `avg_return_pct`, `avg_win_pct` / `avg_loss_pct` (and $). Optional `year_start` → `summary.ytd` (P&L earned since Jan 1; lots held over the year end count from the previous year's last close). |
+| `targets.py` | `TargetSpec` (horizon, `target_atr`, `stop_atr`, cooldown, model, trailing-stop settings, `horizon_mode`, `atr_basis`). `SHORT` = the short-term BUY (profit-take +1 before stop-loss −1.5 daily ATR within 5 sessions). Wilder `atr()`. `triple_barrier()` → label (1 / 0 / NaN), `resolved_at` (bar on which the outcome became known), outcome (target / stop / expired / pending); optional per-bar `levels`. |
+| `brackets.py` | `Levels` + `fixed_levels()`: profit-take / stop-loss per bar = entry ± multiples of the daily ATR, with a short "basis" text per bar (`1 ATR`). |
+| `longterm.py` | Long-term BUY L ([8.3](#83-long-term-buy-l--rebound-and-reward--2-risk)): `levels()` (reward = 60-bar high − close, risk = close − 20-bar low ≥ 0.5 ATR, reward / risk), `panic_daily()` / `panic_bars()` (panic selling: daily RSI(14) < 30 AND VIX ≥ 25, mapped onto the analysed interval), `decisions()` ((rebound AND reward ≥ min_rr × risk) OR panic, one per cooldown). A rule; no label. |
+| `trades.py` | `simulate()`: trade one entry (stop, target, optional trailing stop, optional take-profit signal, time limit only when `complete`; gaps fill at the open; conservative same-bar rule; optional explicit levels). The short-term BUY passes the last bar with `complete=False` = no time limit. `summarize()`: win rate, avg / median return, R, profit factor, holding bars, exit reasons. |
+| `mix_optimizer.py` | Portfolio Strategy optimizer: weekly DCA without rebalancing is linear in the weights, so `score()` rates thousands of weight vectors with matrix products (identical to `dca.simulate()`; tested); `candidates()` (every mix in 5% steps with each stock ≥ 5% when ≤ 20,000, else seeded Dirichlet samples, fewer on long windows); `best()` for a goal: `sharpe` (annualized mean / std of the daily time-weighted returns), `value` (final value), `drawdown` (smallest max drawdown), `beat_spy` (most value with the drop within a limit - default SPY's own over the window; none within it -> the smallest drop). A drop is measured (`measure`) as the worst calendar-year loss (`year`, default; `year_bounds()` = full years) or the max peak-to-trough drawdown (`peak`); `drawdown`, `beat_spy` and the trade-off use it. `frontier()` (the value / drop Pareto front, thinned to 10, the suggestion always kept). |
+| `dca.py` | Portfolio Strategy page: `weekly_buy_days()` (one buy a week on the chosen weekday, a holiday buys the next session), `simulate()` (fractional shares by weight, never sold or rebalanced: invested / value / time-weighted index per session; per calendar year also the worst pullback inside the year (`annual()` `max_drawdown_pct`, with its peak / bottom dates, shown for the last 5 years in the comparison table); average annual return = plain average of the full calendar years' returns, best / worst year (`year_stats()`; the page shows these), money-weighted XIRR and time-weighted annual return (in the API only), max drawdown of the index, largest paper loss, year-by-year table), `xirr()`. |
+| `backtest.py` | Backtests page ([section 9](#9-backtests-page)): `select()` (short-term BUYs: setup, P >= threshold - the model's own per bar unless the user sets one - one per cooldown), `select_long()` (BUY L: panic, or reward / risk >= the bar, one per cooldown), `backtest(run, i0, i1, ...)` (long-term, short-term and combined scenarios over bars [i0, i1) with their baselines from the period's first bar + YTD of the period's last year, a rebound / trend / both comparison of the short-term one, how many decisions qualify, the stock's buy & hold). |
+| `portfolio.py` | Simulation of BUY decisions ([8.6](#86-100-simulation-decision-logs)): `run(buys, last, sizing)` (every BUY buys a lot of $100 or 1 share; a lot with an `exit` - short-term profit-take / stop-loss - is sold there, otherwise held and marked to the last close; totals + `by_setup` + `by_strategy`, max lots / money / shares held at once, optional `year_start` → `summary.ytd`), `_variant(..., start)` (+ same BUYs never sold, all at `start`, weekly DCA from `start`; `start` = the backtest period's first bar, or the first BUY; an exit after `last` = still held), `simulate_decisions(long, short, last)` (each strategy's 30 most recent BUYs and both together × both sizings). |
 | `explain.py` | `explain_decision()`: what supported one decision (expanded decision row): the deciding fold's P vs threshold and base rate, `group_effects()` (P with the bar's real values minus P with one factor group at its training medians, per group), the setup checklist(s) on that bar, ~15 readable indicator values. |
 | `features.py` | `stock_features()` on the analysed interval's bars + `market_features()` per day (stock daily closes + Yahoo factors), attached to bars by `align()`: `same` (daily), `week_end` (weekly), `previous` (intraday: previous day's values only). `build_features()` combines them: 54 features, each tagged with a group in `GROUPS` (Stock momentum, Stock trend, Stock volatility & volume, Momentum shift & setups, SPY, QQQ, VIX, Oil & gasoline, Interest rate). |
 | `setups.py` | `compute_setups()`: rule-based setups per bar (`rebound`, `trend`, `top`), their component conditions and numeric momentum-shift values (MACD-histogram / RSI change, ADX, +DI−DI, wicks, streaks, bars since 20-bar high / low). `explain()` lists which conditions hold on a bar (the current K line in the UI). |
@@ -183,7 +184,7 @@ uvicorn loads.
 | `bars_service.py` | `build_bars(BarsRequest)`, the chart's data: range → display window (`display_window`); daily+ always loads full history from 2016; intraday loads the window (+ `load_from` for scroll-back); warm-up days from the indicator lengths (`warmup_days`); regular-session filter unless extended; indicators, trim, `view_start` / `has_more` / `truncated`, column-oriented JSON. Constants `TIMEFRAME_MINUTES`, `RANGE_DEFAULT_TF`, `SESSION_RANGES` (1D, 5D), `MAX_BARS`. Shared helpers `resolve_range()` (validate range + interval) and `fetch_frame()` (an interval's bars exactly as the chart shows them). Column `vix` (`vix_column()`): the VIX daily close for each bar's day (daily, intraday), week or month (latest close so far for the current one), fetched from Yahoo in parallel with the Alpaca bars; if Yahoo fails the column is empty and the bars still load. `vwap` on daily+ bars: anchored at the start of the selected range (`anchored_vwap`: cumulative bar VWAP x volume / volume; intraday stays per session). `range_base`: the bar before the selected range (intraday: the previous session's official daily close, `official_close_before` on the quote's cached daily bars); `range_last` (intraday, regular hours): the session's official close - the range's gain / loss ends there until a live tick moves the last bar. |
 | `quote_service.py` | `build_quote()`: asset + snapshot + ~1 y daily bars (cached 15 s) → price, change vs previous close, day OHLCV, 52-week range, average volumes. `day_and_prev()` handles pre-market (latest daily bar is yesterday's session). |
 | `search_service.py` | `rank()`: exact symbol, then symbol prefix, then name contains. `search()`. |
-| `analysis_service.py` | `run_analysis(AnalysisRequest(symbol, range, timeframe, start, end, extended, tp_atr, sl_atr, bracket))`: the chart's bars + the stock's daily bars + Yahoo factors → `compute()` in a worker thread → payload ([section 8](#8-short-term-buy--sell-analysis)). `eval_window()` → `(r0, w0, w1)` = chart range and model-check window. The UI always sends `refresh=true` (each click retrains); results are also cached 10 minutes per request. Each run gets a `run_id`; its backtest data (every BUY-setup bar of the model-check window with its out-of-sample P and first profit-take / stop-loss hit, the SELL decisions, the last bar, the year start) is kept in memory (`_runs`, the last 30 runs) for `run_backtest()`. |
+| `analysis_service.py` | `run_analysis(AnalysisRequest(symbol, range, timeframe, start, end, extended, tp_atr, sl_atr))`: the chart's bars + the stock's daily bars + Yahoo factors → `compute()` in a worker thread → payload ([section 8](#8-buy-analysis-short-term-and-long-term)): `targets.short` (the model) and `long` (the rule). `eval_window()` → `(r0, w0, w1)` = chart range and model-check window. The UI always sends `refresh=true`; results are also cached 10 minutes per request. Each run gets a `run_id`; its backtest data (`short_candidates` with P and the profit-take / stop-loss exit, `long_candidates` with reward / risk, the last bar, the year start, weekly bars) is kept in memory (`_runs`, the last 30 runs) for `run_backtest()`. |
 
 ### `live/` and `api/`
 
@@ -197,6 +198,7 @@ uvicorn loads.
 | `api/routes/bars.py` | `GET /api/bars/{symbol}` (query parameters documented in the signature; see `/docs`) |
 | `api/routes/analysis.py` | `GET /api/analysis/{symbol}` and `GET /api/analysis/{symbol}/intraday` (today's 5-minute check; the UI polls it every minute) |
 | `api/routes/backtest.py` | `GET /api/backtest/{run_id}` (Backtests page) |
+| `api/routes/portfolio.py` | `GET /api/portfolio/dca?holdings=AAPL:60,MSFT:40&amount=100&years=10&weekday=Monday` (Portfolio Strategy page; `services/portfolio_service.py`: parses / validates the mix, fetches total-return daily closes for the mix + SPY + QQQ - Alpaca `adjustment=all` when the window starts in 2016 or later, Yahoo Finance `auto_adjust` (`yahoo_api.client.fetch_total_return`) for longer look-backs, one source per run - starts the window at the latest first trading day of the mix's stocks, extends QQQ before 1999-03-10 with ^NDX joined at its first close, runs `quant/dca.py` for the three series, plus a one-time purchase on the first session - `lump` dollars, default the weekly plan's total - for each: `dca.simulate()` with a single buy). `GET /api/portfolio/optimize?symbols=AAPL,MSFT,KO&goal=sharpe&amount&years&weekday`: the best weights over the window (`quant/mix_optimizer.py`) vs equal weights, and a holdout check - weights picked on the first 70% of the window, then a fresh weekly DCA over the last 30%: picked vs equal vs SPY vs QQQ, and whether the picked weights beat equal weights on the goal's metric (beat_spy: whether they made more than SPY and fell no more than SPY). Also returns 100% SPY over the window, the drawdown limit used, and the trade-off table (`frontier`) |
 | `api/routes/live.py` | `WS /ws/live/{symbol}`, `GET /api/live/status` |
 
 ### `backend/tests/`
@@ -209,15 +211,15 @@ uvicorn loads.
 | `test_services.py` | ranges, warm-up, session filter, extended hours, scroll-back (`load_from`), quote logic, search ranking |
 | `test_api.py` | route-level shapes and error codes |
 | `test_quant.py` | triple-barrier labels, no-look-ahead training mask, walk-forward, thresholds, verdicts |
-| `test_trades.py` | bracket / trailing / SELL-signal / time exits, gap fills, open trades |
+| `test_trades.py` | bracket / trailing / take-profit-signal / time exits, gap fills, open trades |
 | `test_setups.py` | rebound / trend / interim-top setups, `explain()`, the 5-minute check |
 | `test_projection.py` | projected prices = the nearest trigger (stub models), zone, closer side, "now" case |
-| `test_backtest.py` | decision selection (setup, threshold, cooldown, N), YTD accounting, per-trade averages, comparison, missing run / bad parameters |
+| `test_backtest.py` | decision selection (setup, threshold, cooldown), YTD accounting, per-trade averages, comparison, periods (decisions inside, trades ending at the period's last bar, every baseline from its first bar, which presets a training covers, custom dates clamped to the first out-of-sample bar), missing run / bad parameters |
 | `test_brackets_portfolio.py` | fixed levels, simulation (lots, SELL sells all, bracket exits, same-bar order, per-setup totals, 1-share sizing) |
-| `test_analysis_service.py` | full analysis pipeline on synthetic data (fixed + optimized levels, range window, simulation, projection, decision explanations); features unchanged by later bars |
+| `test_analysis_service.py` | full analysis pipeline on synthetic data (short-term model with custom levels and no time limit, long-term rule, range window, simulation, projection, decision explanations, backtest reproduces the analysis' decisions); features unchanged by later bars |
 | `test_vectorised.py` | the vectorised labeler (`triple_barrier`) and trade simulator (`simulate`, plain bracket) give exactly the results of the original bar-by-bar loops (random markets, horizons 5 / 20 / 80 bars) |
 | `test_backtest.py` / `test_brackets_portfolio.py` | also: each strategy uses its own BUY model's decisions and period |
-| `test_optimize.py` | optimizer: scores only trades closed before a block (no look-ahead) and inside the look-back, best-profit choice with minimum trades and default fallback, per-block composition |
+
 
 ---
 
@@ -235,9 +237,9 @@ Interactive docs: <http://127.0.0.1:8000/docs>
 | `GET /api/quote/{sym}` | | quote header + key statistics (see `services/quote_service.py`) |
 | `GET /api/bars/{sym}` | `range=1D\|5D\|1M\|3M\|6M\|YTD\|1Y\|3Y\|5Y\|10Y\|MAX\|CUSTOM`, `timeframe=1Min..1Month`, `start` / `end` (CUSTOM, `YYYY-MM-DD`, end inclusive), `extended=true`, `load_from=YYYY-MM-DD` (intraday scroll-back), `sma=20,50,200`, `ema=12,26`, `bb=20,2`, `rsi=14`, `macd=12,26,9` | `{symbol, range, timeframe, intraday, feed, params, count, truncated, has_more, view_start, load_from, start, end, columns: {time, open, ...}}` |
 | `GET /api/live/status` | | hub state, watched symbols, upstream open / closed counters |
-| `GET /api/analysis/{sym}` | `range`, `timeframe` (not 1Month), `start` / `end` (CUSTOM), `extended`, `tp_atr` / `sl_atr` (BUY profit-take / stop-loss, × daily ATR), `bracket=fixed\|optimal`, `refresh` | the analysis payload ([section 8](#8-short-term-buy--sell-analysis)); takes 5–30 s (optimal: 40–90 s) |
+| `GET /api/analysis/{sym}` | `range`, `timeframe` (not 1Month), `start` / `end` (CUSTOM), `extended`, `tp_atr` / `sl_atr` (short-term profit-take / stop-loss, × daily ATR; defaults 1 / 1.5), `refresh` | the analysis payload ([section 8](#8-buy-analysis-short-term-and-long-term)); takes 5–30 s |
 | `GET /api/analysis/{sym}/intraday` | | today's (latest session's) 5-minute check: checks, BUY / SELL verdicts |
-| `GET /api/backtest/{run_id}` | `n` (1–100, default 30), `setups=rebound\|trend\|both`, `min_prob` / `sell_min_prob` (0–1; omitted = the model's own threshold), `sizing=usd\|share` | backtest scenarios on that training ([section 9](#9-backtests-page)); 404 when the run is no longer on the server |
+| `GET /api/backtest/{run_id}` | `sma_len` (5–400; long-term sizing by SMA, off when omitted) + `sma_below` / `sma_above` (lot multipliers, default 2 / 0.5), `period` (`1D` / `5D` intraday only, `1M` `3M` `6M` `YTD` `1Y` `3Y` `5Y` `10Y`, `MAX` = all out-of-sample bars (default), `CUSTOM` + `start` / `end` YYYY-MM-DD), `setups=rebound\|trend\|both` (short-term), `min_prob` (0-1; omitted = the model's own threshold), `min_rr` (long-term reward / risk; omitted = 2), `sizing=usd\|share` | long-term / short-term / combined scenarios on that training ([section 9](#9-backtests-page)); 404 when the run is no longer on the server |
 | `WS /ws/live/{sym}` | | live messages ([4.3](#43-live-stream)) |
 
 ### 4.2 Data feeds
@@ -337,7 +339,7 @@ table is told to re-read via a version counter.
 | `buckets.ts` | `bucketFor()`: which bar a live trade belongs to; `inRegularSession()` |
 | `theme.ts` | colours and `OVERLAYS` (series definitions with labels from params). Bollinger: bold cyan bands + dashed middle; VWAP: dashed pink. |
 | `bandSeries.ts` | `BandFillSeries`: custom series that shades the area between the Bollinger bands (the library has no fill-between); created before the price series so it sits under the candles. |
-| `markers.ts` | analysis → markers, for **every decision of the analysed window** (older ones appear when you scroll back or widen the range): BUY (up-arrows below), SELL (down-arrows above), trade exits (dots labelled with the return); green = signal right, red = wrong, blue = open. The current K line's decision: "BUY" / "SELL" (black) or "BUY –" / "SELL –" (grey). Price lines: the current BUY's entry / profit-take / stop-loss, an open trade's levels, and the projected "Proj. BUY" / "Proj. SELL" prices. Markers land only on bars that exist in the loaded data and are re-applied after data / type changes. |
+| `markers.ts` | analysis → markers, for **every decision of the analysed window**: short-term BUY (up-arrows, green = profit-take first, red = not, blue = open), long-term BUY L (purple up-arrows), short-term trade exits (dots labelled with the return). The current K line's decisions: "BUY" / "BUY L" (black) or "BUY –" / "BUY L –" (grey). Price lines: the current BUY's entry / profit-take / stop-loss, the open trade's levels, "Proj. BUY" / "Proj. BUY L". |
 
 ### `hooks/`
 
@@ -351,10 +353,10 @@ table is told to re-read via a version counter.
 | `useClock.ts` | `/api/clock` every 60 s |
 | `useBanner.ts` | page banner state + `showApiError` (friendly text per HTTP status) |
 | `usePolling.ts` | interval with latest-callback semantics |
-| `useAnalysis.ts` | runs `/api/analysis` on demand (always retrains) and keeps the query it was trained on (`App.tsx` hides the markers only when the chart shows other bars - another interval or extended-hours setting; another range keeps them, drawn for the new view, with a note that the "This chart range" figures are for the trained range); cleared on symbol change; marker visibility (BUY, SELL and exits all start on after every run); the BUY level mode + multiples (localStorage); refreshes the 5-minute check every minute while results are shown. |
+| `useAnalysis.ts` | runs `/api/analysis` on demand (always retrains) and keeps the query it was trained on (`App.tsx` hides the markers only when the chart shows other bars - another interval or extended-hours setting; another range keeps them, drawn for the new view, with a note that the "This chart range" figures are for the trained range); cleared on symbol change; marker visibility (BUY, BUY L and exits all start on after every run); the short-term profit-take / stop-loss multiples (localStorage key `shortBracket`, defaults 1 / 1.5); refreshes the 5-minute check every minute while results are shown. |
 | `useRecentSymbols.ts` | last 10 symbols in localStorage |
 | `useRoute.ts` | page from the URL hash: `#/backtests` → Backtests, anything else → Quote & Chart. `useChartSettings` keeps the hash when it rewrites the query string. |
-| `useBacktest.ts` | Backtests settings (N, strategy, P threshold %, lot size, sell rule; localStorage), debounced `/api/backtest/{run_id}` request whenever they or the training change; superseded requests aborted |
+| `useBacktest.ts` | Backtests settings (period / custom dates, strategy shown, short-term setups and P threshold %, long-term reward / risk bar, lot size; localStorage key `backtest3`; a remembered period the training does not cover falls back to All), debounced `/api/backtest/{run_id}` request whenever they or the training change; superseded requests aborted |
 
 ### `components/`
 
@@ -379,17 +381,18 @@ table is told to re-read via a version counter.
 | `history/HistoryTable.tsx` | paged OHLCV table (newest first) + CSV button |
 | `analysis/AnalysisPanel.tsx` | "Short-term BUY & SELL Analysis" card: progress, stale notice, marker legend, Current K panel, reading guide, BUY + SELL cards, a pointer to the decision logs (now on the Backtests page), factor relations, method |
 | `analysis/TrainingDates.tsx` | "Training dates for this run" (top of the results, after every retrain): BUY / SELL today's model and first walk-forward model date ranges (bars, years or sessions), retrain count, data / daily / Yahoo date ranges, model-check and chart range, short-history warning (< 1 year), disclaimer |
-| `analysis/MomentumBox.tsx` | "Momentum vs previous K lines": P of BUY / BUY S / SELL on the last 10 K lines (today's models) as sparklines vs the threshold, change vs the previous K and 5 K ago, status (approaching / moving away / flat / now), overall verdict (toward BUY / toward SELL / no clear shift), RSI / MACD price momentum |
-| `analysis/CurrentKPanel.tsx` | current K line: momentum box, BUY / SELL decision combined with the 5-minute check; BUY plan (entry, profit-take, stop-loss with what set them, chase limit) vs the live price; setup checklists |
-| `analysis/TargetCard.tsx` | BUY or SELL: Fixed ATR / Optimized ATR level editor + exit rule (BUY), Optimized ATR section (`OptimizationPanel.tsx`: combination in use now, optimized vs fixed vs best-in-hindsight, every combination's profit, when the choice changed), open trade, **This chart range** (decisions, justified vs setup-only vs any bar, BUY trades vs any-bar entry, buy & hold), **Model check** over ≥ 1,260 bars (verdict, AUC, by setup, trade backtest), marker toggle, factor-group importance |
+| `analysis/MomentumBox.tsx` | "Momentum vs previous K lines": the short-term model's P on the last 10 K lines (today's model) as a sparkline vs the threshold, change vs the previous K and 5 K ago, status, verdict (toward / away from a BUY), RSI / MACD price momentum |
+| `analysis/CurrentKPanel.tsx` | current K line: momentum box, projection (BUY / BUY L), short-term BUY decision combined with the 5-minute check and its plan vs the live price, BUY L box (reward / risk in points), setup checklists |
+| `analysis/TargetCard.tsx` | short-term BUY card: profit-take / stop-loss editor + exit rule (no time limit), open trade, **This chart range** (decisions, justified vs setup-only vs any bar, trades vs any-bar entry, buy & hold), **Model check** over ≥ 1,260 bars (verdict, AUC, by setup, trade backtest), marker toggle, factor-group importance. `analysis/LongCard.tsx`: the long-term BUY L card (rule, held results vs buy & hold) |
 | `analysis/SimulationPanel.tsx` | shared strategy labels (`SIM_LABEL`, `SIM_RULE`, `SIZING_LABEL`, `EXIT_BY`) and `BySetup` (**win rate and P&L by BUY setup**: rebound / trend / all), used by the Backtests page; the old simulation & trade-log panel was removed |
-| `analysis/DecisionTable.tsx` | the 30 most recent BUY, BUY S or SELL decisions (BUY S: no level columns; "Sold at next SELL"), newest first: setup, P, entry, levels (distance in ATR + what set them), outcome, trade exit (20-session window), what the simulation did; rows inside the chart range highlighted, older ones dimmed. **Click a row** (or Enter) to expand `DecisionWhy`. |
+| `analysis/DecisionTable.tsx` | `DecisionTable` (the 30 most recent short-term BUYs: setup, P, entry, levels, label, trade exit, sim) and `LongDecisionTable` (BUY L: reward / risk in points, held return, sim), newest first; rows inside the chart range highlighted. **Click a row** to expand `DecisionWhy` / `LongWhy`. |
 | `analysis/DecisionWhy.tsx` | expanded decision row: P vs threshold, setup checklists on that bar (the one that fired is marked), "What moved the model" diverging bars per factor group, key indicator values |
 | `analysis/ReadingGuide.tsx` | plain-language explanation of every number in the panel |
 | `analysis/FactorRelations.tsx` | correlation / beta / lead table for SPY, QQQ, VIX, oil, gasoline, rate |
 | `analysis/util.ts` | formatting helpers shared by the cards and tables (`pct`, `usd`, `span`, rule text, ...) |
+| `portfolio/PortfolioPage.tsx` | Portfolio Strategy page (`#/portfolio`): holdings editor (ticker + weight %, up to 10, equal-weights helper; follows the chart's symbol until edited; settings in localStorage `portfolioDca`), $ per week, years (1-30), buy day, Run; headline vs SPY / QQQ, comparison table, `DcaChart.tsx` (value over time per series + money put in, hover legend, log-scale toggle - on by default over 10 years), year-by-year table, **How you invest**: Weekly DCA (each week + buy day; results + **One-time purchase instead** = the same total bought on the first day: table with CAGR and the gain / loss vs the same money weekly, chart) or One-time purchase (only the amount: bought on the first trading day and held; the results ARE the one-time purchases, and the optimizer optimizes that). API: `mode=once&lump=...`. Kept mounted; runs its defaults the first time it is shown. Optimizer: picking a goal runs it at once (2+ stocks; weights not needed; no goal is preselected, nothing runs on load), and with a goal picked, other stocks / amount / years / day re-run it after 800 ms -> `OptimizerPanel.tsx` (now / suggested / equal weights, suggested vs equal over the window, the holdout table and verdict, **Apply these weights** = put them in the editor and run). |
 | `backtest/BacktestPage.tsx` | Backtests page: current-training line + training dates, settings, qualifying-decisions note, Overall / YTD / Per transaction blocks, by setup, rebound vs trend vs both (click a row to switch), trades, decision logs; "Train now" when there is no training |
-| `backtest/DecisionLogs.tsx` | Backtests page, below the results: the models' own most recent decisions - the BUY, BUY S and SELL tables (`DecisionTable`), sim columns from the analysis' simulation, lot size from **Each BUY** |
+| `backtest/DecisionLogs.tsx` | Backtests page, below the results: the analysis' own most recent BUY and BUY L decisions, sim columns from the analysis' simulation, lot size from **Each BUY** |
 
 ---
 
@@ -442,11 +445,11 @@ Nothing in the app places orders.
 Service function in `services/` (logic) → route module in `api/routes/` (exposes `router`) → include it in
 `api/__init__.py` → client function in `frontend/src/services/api.ts` → hook → component.
 
-### Change the BUY / SELL definitions
+### Change the BUY definitions
 
-- Outcome rules: `backend/app/quant/targets.py` `SHORT` / `TP_SHORT` (horizon, `target_atr`, `stop_atr`, cooldown,
-  model). The UI reads the spec from the payload.
-- Optimized ATR: the grid, look-back, minimum trades and retrain count at the top of `backend/app/quant/optimize.py`.
+- Short-term label: `backend/app/quant/targets.py` `SHORT` (horizon, `target_atr`, `stop_atr`, cooldown, model).
+  The UI reads the spec from the payload.
+- Long-term rule: the constants at the top of `backend/app/quant/longterm.py`.
 - Setups: `backend/app/quant/setups.py`.
 
 ### Add a market / macro factor
@@ -456,150 +459,98 @@ automatically.
 
 ---
 
-## 8. Short-term BUY & SELL analysis
+## 8. BUY analysis: short-term and long-term
 
 Started by **Find entry points**. It runs on the chart **as shown**: same symbol, range, interval and
 extended-hours setting, and every click retrains.
 
 - Works on 1-minute to weekly bars. Monthly is refused (Alpaca history since 2016 ≈ 130 monthly bars).
-- Long-term entries were removed for now (to be redesigned); `quant/model.py` keeps the `logistic` model kind and
-  `quant/trades.py` the trailing-stop exit for that work.
+- Two BUY strategies. The SELL (take-profit) model, the sell-signal strategy ("BUY S", every BUY adds a lot and the
+  next SELL sells everything) and the Optimized-ATR mode were removed (Nov 29 2026). A sell rule for long-term lots is
+  not built yet.
 
-### 8.1 BUY = setup AND model
+| Strategy | Decision | After the BUY |
+|---|---|---|
+| **BUY** (short-term, `targets.short`) | rebound / trend setup AND the model's P(profit-take before stop-loss within 5 sessions) ≥ threshold | sold at the profit-take or the stop-loss, whichever is hit first; **no time limit** |
+| **BUY L** (long-term, `long`) | panic selling (daily RSI < 30 AND VIX ≥ 25) OR rebound setup AND reward ≥ 2× risk in points (a rule, no model) | **held** (no sell rule yet) |
 
-**Setup** (`quant/setups.py`, on the analysed bars):
+### 8.1 Setups
+
+`quant/setups.py`, on the analysed bars:
 
 | Setup | Rule |
 |---|---|
 | `rebound`: falling momentum easing | below SMA20 and down over 5 bars (or RSI < 40 recently), plus ≥ 2 of: MACD histogram < 0 but rising · RSI turning up from a low · higher low or long-lower-wick candle |
 | `trend`: clear bullish trend | close > SMA20 > SMA50, both rising, ADX(14) ≥ 20, above SMA200 when available |
 
-**Model:** P(profit-take before stop-loss within 20 trading sessions) ≥ training base rate + 10 pts.
-
-**Label** (`quant/targets.py` `SHORT`, `HOLD_SESSIONS = 20`): price reaches the profit-take before the stop-loss
-within **20 trading sessions** - a BUY may be held up to 20 sessions - on every interval (intraday: through the same
-time of day 20 sessions later; weekly: 4 bars). Intraday analyses load 20 extra sessions of bars so the models still
-learn from outcomes that are already known. A bar
-touching both counts as a stop.
-
-### 8.1b BUY S = BUY for the sell-signal strategy
-
-A **second, separately trained BUY model** (`quant/targets.py` `ACCUM`, `quant/accum.py`) for the strategy where every
-BUY adds a lot and the next SELL sells everything - no profit-take, stop-loss or time limit, so the profit-take /
-stop-loss label of 8.1 does not describe its outcome.
-
-- **Label:** a lot bought at the bar's close is sold at a **profit at the next SELL decision** (1) or at a loss (0);
-  unknown until that SELL comes. The SELL decisions are the SELL model's own walk-forward decisions (interim top AND
-  P ≥ its threshold, one per cooldown) - no hindsight. For that, the SELL model's walk-forward also covers 1,260 bars
-  before the model-check window, retrained 3× less often there (its decisions inside the window are unchanged), so BUY S has labelled history
-  over its own 1,260-bar training window. Before the SELL model's first decision (it needs its own 250 known
-  outcomes first - about 5 years on weekly bars), the **interim-top setup** (rule on past prices only, same
-  cooldown) stands in for SELL in BUY S's labels (`accum.label_sells`), so BUY S starts learning as early as the
-  other models; payload `targets.accum.proxy_until` = that date (shown on the BUY S card). Trades and simulations
-  always exit at real SELL decisions. VOO 10Y Weekly: BUY S went from 1 decision (first model Jan 2026) to 28
-  (first model Nov 2020).
-- **Decision:** rebound or trend setup AND P(profit at the next SELL) ≥ its own threshold (base rate + 10 pts, capped
-  at 85% - on SPY Daily the base rate is ~72%, so the threshold is ~82–85%).
-- **Shown:** its own card, decisions table, chart markers ("BUY S"), current-K line, row in Training dates.
-- **Used by:** the sell-signal strategy of the simulation (8.7) and of the Backtests page; the profit-take / stop-loss
-  strategy keeps using BUY. The projection (8.4) uses BUY.
-
-Observed (SPY 1Y Daily, Nov 2026): 40 BUY S decisions, 74% sold at a profit vs 72% for any bar, AUC 0.44 (no edge -
-in a rising market most purchases are profitable at the next SELL anyway). Sell-signal simulation: +$70.04 over 30
-lots ($100 each), 90% of sold lots in profit.
-
-### 8.2 SELL (take profit) = interim-top setup AND model
-
-| Setup | Rule |
-|---|---|
-| `top`: bullish momentum easing / interim top | extended (above SMA20 and up over 10 bars, or RSI > 65 recently) plus ≥ 2 of: MACD histogram > 0 but falling · RSI turning down from a high · lower high or long-upper-wick candle · close back below the prior close right after a new 20-bar high |
-
-**Model:** P(1.5 daily-ATR pullback before a 1 ATR rise within 5 sessions) ≥ base rate + 10 pts. The SELL's
-"Pullback to" / "Invalid above" levels are always these fixed multiples.
-
 Momentum-shift values and the setup flags are also model features (group "Momentum shift & setups").
 
-### 8.3 Profit-take / stop-loss levels
+### 8.2 Short-term BUY = setup AND model
 
-The BUY card's **Fixed ATR / Optimized ATR** switch (remembered) selects the levels.
+**Label** (`quant/targets.py` `SHORT`, `HORIZON_SESSIONS = 5`; triple barrier): price reaches the profit-take
+(+tp × daily ATR, default **1**) before the stop-loss (−sl × daily ATR, default **1.5**) within the next **5 trading
+sessions** = 1; the stop-loss first, or neither within 5 sessions = 0; unknown until then = NaN. On every interval
+(intraday: through the same time of day 5 sessions later; weekly: 1 bar). A bar touching both counts as a stop.
 
-| Mode | Profit-take / stop-loss |
+**Decision:** rebound or trend setup AND P ≥ training base rate + 10 pts (bounded 0.30–0.85), one per cooldown.
+
+**Levels:** the BUY card's profit-take / stop-loss editor (remembered; 0.5–5 / 0.25–5 × daily ATR) retrains the
+model on the new levels. The card shows reward : risk and the break-even win rate.
+
+**Trade** (`quant/trades.py`, called with the last bar as the end and `complete=False`): sold at the profit-take or the
+stop-loss, whichever is hit first (intrabar; a gap fills at the open; a bar touching both = the stop). **No time
+limit**: a BUY that did not reach its profit-take within the 5 sessions the model looked at is still held, until it
+reaches either level. Compared with **any-bar entry** (the same exits on every bar).
+
+### 8.3 Long-term BUY L = panic selling, or rebound AND reward ≥ 2× risk
+
+`quant/longterm.py`, a rule on past prices only (no model, **no success label**: the user's design - the backtest's
+unrealized gain / loss shows how the held lots did). At bar t, in price points:
+
+| | Definition |
 |---|---|
-| **Fixed ATR** | entry + tp × daily ATR / entry − sl × daily ATR (defaults 1.5 / 1, adjustable 0.5–5 / 0.25–5) |
-| **Optimized ATR** | the combination with the best backtested profit (`quant/optimize.py`), walk-forward |
+| reward | highest high of the last 60 bars − close (the way back up to the recent high) |
+| risk | close − lowest low of the last 20 bars, at least 0.5 × daily ATR (the way down to the rebound's low) |
+| panic | the stock's **daily** RSI(14) < 30 AND VIX ≥ 25 (oversold while the market is afraid) |
+| BUY L | panic OR (rebound setup AND reward ≥ 2 × risk), one per cooldown |
 
-**Optimized ATR, step by step:**
+Why the panic path: the rebound path cannot fire at a sharp V-bottom. Its easing signs (MACD / RSI turning, higher
+low) appear only after the turn, and by then the bounce has moved the close far off the 20-bar low, so reward / risk
+drops under 2 (SPY, Nov 2026: reward / risk 13.5 at the 689.81 low with no rebound setup; 1.67 on the first bounce day
+with one). Panic is always judged on daily data: daily bars the same day, weekly bars any panic day of the week,
+intraday the first bar of the session after a panic day.
 
-1. Grid: profit-take 1 / 1.5 / 2 / 3 × daily ATR × stop-loss 0.75 / 1 / 1.5 × daily ATR = 12 combinations.
-2. For each one: label every bar with it, **retrain the BUY model walk-forward** on those labels (20 retrains, about
-   every quarter on Daily; starting 252 bars before the model-check window), and trade its BUY decisions (the usual
-   trade: profit-take / stop-loss / SELL signal in profit / close after 20 sessions).
-3. At the start of every block (= retrain), choose the combination with the **best total return over the trades that
-   had already closed in the previous 252 bars** (default 1.5 / 1 until one has 3 such trades). Only past outcomes
-   are used, so the reported result is out-of-sample.
-4. The BUY model is then one composite: in each block its probabilities, levels and outcomes come from the
-   combination chosen for that block. Today's decision uses the combination that is best today (same rule, all
-   trades closed so far) and that combination's latest model.
-
-The BUY card shows the combination in use now, the optimized result vs fixed 1.5 / 1 with the same retraining vs the
-best combination in hindsight (optimistic: picked after the fact), every combination's total return, and when the
-choice changed. Each decision's levels say `optimized`. Cost: 12 full walk-forward retrains, so a run takes 40–90 s.
-
-Observed (SPY 1Y Daily, Nov 2026, 5-year window): optimized −6.4% over 45 trades vs fixed 1.5 / 1 −4.6% (same
-retraining) and +4.5% (normal 60 retrains); best in hindsight 2.0 / 1.0 +4.8%. The chosen combination changed at
-most re-optimizations - no combination stayed best, so choosing by recent profit chased noise here.
-
-- Each decision shows its levels' distance in ATR and what set them.
-- The model is retrained on the chosen levels, so **AUC and hit rates are not comparable between the modes** (the
-  labels differ). Compare trade results and the $100 simulation instead.
+Settings fixed in advance (not tuned on any stock): `REWARD_BARS = 60`, `RISK_BARS = 20`, `MIN_RISK_ATR = 0.5`,
+`MIN_RR = 2`, `PANIC_RSI = 30`, `PANIC_VIX = 25`. Check on 68 stocks / ETFs, daily 2016-2026: panic BUYs' median
+60-day return +8.3% (rebound BUY L +3.5%), ahead of buying on any day at the same VIX level in both 2016-2020 and
+2021-2026, 38% of entries within 1 ATR of the dip's low (22%); the cost is depth - 17% fell another 20%+ within 60
+days (10%), clustered in crash months. The BUY L card shows, per chart range and model-check window, how many BUY L lots are above their entry
+now and their average / median held return next to buy & hold.
 
 ### 8.4 Current K line
 
 Component: `components/analysis/CurrentKPanel.tsx`.
 
-- **Decision** on the newest candle (model from all outcomes known now + the setup on that candle), shown even
-  inside a marker cooldown; drawn on the chart as "BUY" / "SELL" (black) or "BUY –" / "SELL –" (grey).
-- **BUY plan:** entry = the candle's price when the model decided; profit-take, stop-loss, chase limit (entry +
-  0.25 daily ATR). The live price (quote stream) is classified as: inside the entry zone · below the entry (better
-  price, reward:risk shown) · above the chase limit (wait) · at / above profit-take · at / below stop-loss. Drawn as
-  dashed "BUY entry" / "Profit-take" / "Stop-loss" price lines.
+- **Decisions** on the newest candle, shown even inside a marker cooldown; drawn on the chart as "BUY" / "BUY L"
+  (black) or "BUY –" / "BUY L –" (grey).
+- **Short-term BUY plan:** entry = the candle's price when the model decided; profit-take, stop-loss, chase limit
+  (entry + 0.25 daily ATR). The live price (quote stream) is classified as: inside the entry zone · below the entry
+  (better price, reward:risk shown) · above the chase limit (wait) · at / above profit-take · at / below stop-loss. Drawn
+  as dashed "BUY entry" / "Profit-take" / "Stop-loss" price lines.
+- **BUY L box:** reward and risk in points (to the 60-bar high / 20-bar low), reward / risk vs 2×, panic-selling and
+  rebound checklists.
 - **Today's 5-minute check** (`quant/intraday.py`, refreshed every minute via `/api/analysis/{sym}/intraday`):
-  VWAP, last hour, 5-min RSI direction, lows, day-range position → score.
-
-  | Model decision | 5-minute verdict | Shown as |
-  |---|---|---|
-  | BUY | supports / mixed / against | confirmed / unconfirmed / WAIT |
-  | SELL | supports / mixed / against (sign flipped) | confirmed / unconfirmed / HOLD |
-
-  The 5-minute check is not part of the backtest (historical markers use setup + model only).
-- **Momentum vs previous K lines** (`MomentumBox.tsx`, top of the panel; payload `current.recent`, `k_momentum`):
-  each model's P on the last `MOMENTUM_BARS` (10) K lines, all scored by **today's** model (so the change comes from
-  the K lines, not from a retrain), vs its threshold; change vs the previous K and vs 5 K lines ago; status per model
-  (BUY / SELL now · approaching (P up ≥ 2 pts, still below the threshold) · moving away · flat). Overall verdict from
-  the BUY models' average 5-K change minus the SELL model's: ≥ +3 pts **toward BUY**, ≤ −3 pts **toward SELL**, else
-  no clear shift. Plus RSI(14) and MACD-histogram price momentum.
-- **Projection** (`quant/projection.py`, top of the panel): the decision depends on where the K line closes, so the
-  same decision (setup AND current model) is re-run as if the bar closed at other prices, from −3 to +3 daily ATR
-  around the current close (bar rebuilt with close = p, high / low extended; on daily / weekly bars the latest daily
-  close = p too). Per side, the price nearest to now that triggers it:
-
-  | Side | Shown as | Details |
-  |---|---|---|
-  | BUY | projected entry price | zone of closes that trigger it, setup, model P vs threshold, profit-take / stop-loss at that entry (Fixed multiples, or the optimized combination in use now) |
-  | SELL | projected selling price | zone, model P vs threshold, expected pullback |
-
-  The scenario closer to the live price (else the analysed close) is shown first, the other below it; "BUY now" /
-  "SELL now" when the K line already is one; a note when neither occurs within ±3 ATR. Both are drawn as dashed
-  "Proj. BUY" / "Proj. SELL" price lines. It is a what-if on the close, not a forecast. Adds ~1–2 s per analysis.
-- **When is a daily BUY decided?** At the **close**: features, setups and labels use the bar's close, and the backtest
-  buys at that close. While the current daily K line is still forming, the panel checks the **live price** against
-  the projected BUY / SELL zones on every tick; inside a zone it shows "BUY (SELL) signal reached intraday": acting then
-  is an intraday entry / exit at about the live price, **provisional** (the K line becomes a BUY / SELL only if it
-  closes in the zone). Zones use the bar as it was at analysis time. Intraday entries are not backtested on daily
-  bars (that would need intraday history per day); for backtested decisions during the day, analyse an intraday
-  interval (1 hour, 15 or 5 minutes): decisions are then made at each of those bars' closes with the same 20-session
-  targets and daily ATR.
-- The model decision is not re-run automatically as the live K line develops; press **Find entry points** again.
+  VWAP, last hour, 5-min RSI direction, lows, day-range position → score; confirms / does not confirm the short-term
+  BUY. Not part of the backtest.
+- **Momentum vs previous K lines** (`MomentumBox.tsx`; payload `current.recent`, `k_momentum`): the short-term model's P
+  on the last 10 K lines, all scored by **today's** model, vs its threshold; ≥ +3 pts over 5 K lines = toward a BUY,
+  ≤ −3 = away. Plus RSI(14) and MACD-histogram price momentum.
+- **Projection** (`quant/projection.py`): each decision rule (`Rule`: short = setup AND model, long = rebound AND
+  reward / risk) is re-run as if the bar closed at other prices, from −3 to +3 daily ATR around the current close (bar
+  rebuilt with close = p, high / low extended; on daily / weekly bars the latest daily close = p too). Per strategy the
+  price nearest to now that triggers it (payload `projection.sides.short` / `.long`), with its zone; the closer one is
+  shown first. Drawn as dashed "Proj. BUY" / "Proj. BUY L" lines. Inside a zone during the session the panel says the
+  signal is reached intraday (provisional until the close). A what-if on the close, not a forecast.
 
 ### 8.5 Chart range vs model check
 
@@ -607,42 +558,19 @@ Component: `components/analysis/CurrentKPanel.tsx`.
 
 | Window | Bars | Used for |
 |---|---|---|
-| **Chart range** `[r0, w1)` | exactly the bars on the chart (1D = the latest session, 1Y = the last year) | chart markers, the "This chart range" block, highlighted rows in the decision tables. Payload: `range_window`, per target `range_stats` and `trades.range_*`; each signal has `in_range`. |
-| **Model check** `[w0, w1)` | the chart range widened to at least 1,260 bars of the same interval (5 years on Daily, ~3 weeks on 5-minute) | verdict, AUC, by-setup results, the window backtest, so a 1D chart is not judged on a handful of decisions |
+| **Chart range** `[r0, w1)` | exactly the bars on the chart (1D = the latest session, 1Y = the last year) | chart markers, the "This chart range" blocks, highlighted rows in the decision tables. Payload: `range_window`, `range_stats`, `trades.range_*`, `long.summary.range`; each signal has `in_range`. |
+| **Model check** `[w0, w1)` | the chart range widened to at least 1,260 bars of the same interval (5 years on Daily, ~3 weeks on 5-minute) | verdict, AUC, by-setup results, the window backtest, the BUY L window summary |
 
-### 8.6 Trade exits (20-session backtest)
+### 8.6 $100 simulation (decision logs)
 
-Every BUY is traded (`quant/trades.py`) and sold at the first of: profit-take · stop-loss · a SELL signal while in
-profit · the close after 20 sessions. Gaps fill at the open. Compared with **any-bar entry** (the same exits on
-every bar).
+`quant/portfolio.py` `simulate_decisions()`, each strategy's **30 most recent BUYs** (own period) and both together;
+shown in the sim columns of the decision tables on the Backtests page.
 
-### 8.7 $100 simulation
+- **Every BUY buys a lot** at that close, also while lots are already held: **$100** (fractional shares) or **1 share**.
+- Short-term lots are sold at their profit-take / stop-loss (still held if neither was hit); long-term lots are held.
+- Lots still held are valued at the last close (unrealized). Win rate counts sold lots. P&L is before costs.
 
-`quant/portfolio.py` (shown in the decision tables' sim columns on the Backtests page), over the **30 most recent BUYs**:
-
-- **Two strategies, each with its own BUY model and its own 30 most recent BUYs (own period):**
-  - **Sell-signal strategy** - BUYs from **BUY S** (8.1b); sold only at the next SELL decision.
-  - **Profit-take / stop-loss strategy** - BUYs from **BUY** (8.1); sold at its own levels / time limit or the next SELL.
-- **Every BUY buys a lot** at that close, also while lots are already held. Lot size (switch, default $100):
-  **$100** (fractional shares) or **1 share** (cost = the price). Win rate is the same; P&L and capital differ.
-- **Sell-signal strategy**: the next SELL sells every lot held, at that SELL's close (no time
-  limit). A SELL and a BUY on the same bar: the SELL sells what was held before, then the BUY opens a new lot.
-- **Profit-take / stop-loss strategy**: a lot is also sold on its own at its
-  BUY's profit-take / stop-loss if that is hit first (intrabar, so before a SELL at the same bar's close; gaps fill
-  at the open), or at the close when its 20-session window ends.
-- Lots still held are valued at the last close. P&L is before costs.
-
-| Shown | Meaning |
-|---|---|
-| Lots bought, max at once | every BUY = one lot; the most lots held at the same time (max money at work) |
-| Win rate | sold lots with a profit / all sold lots |
-| Realized / still held / total P&L | sold lots / lots valued at the last close / both; total % is on the max capital at work |
-| Win rate and P&L by BUY setup | the same numbers for the lots bought by **rebound** BUYs and by **trend** BUYs, plus all BUYs (avg per sold lot, return per $ invested) |
-| Same BUYs, never sold | baseline: the same lots held to the last close; also one lot bought at the first BUY and held |
-
-Each BUY row in the decision tables shows its lot's result; each SELL row shows how many lots it sold and their P&L.
-
-### 8.8 Data
+### 8.7 Data
 
 | Source | Used for |
 |---|---|
@@ -654,45 +582,26 @@ Each BUY row in the decision tables shows its lot's result; each SELL row shows 
 Factor alignment (no look-ahead): daily bars use that day's values, weekly bars the end of the week, intraday bars
 the previous day's.
 
-### 8.9 Model and validation
+### 8.8 Model and validation (short-term)
 
 - 54 features per bar, all computable at that bar's close (tested).
-- **Speed:** one Daily analysis fits ~200 models (BUY, BUY S, SELL walk-forwards). The folds run in parallel worker
-  processes, one thread each, and the rest of the analysis runs single-threaded (many tiny fits / predictions lose
-  more to thread start-up and contention than they gain) - same results, ~6x faster on a busy machine (SPY 1Y Daily:
-  455 s -> 54-74 s while another program used ~6 of 8 cores; ~10-15 s on an idle machine). Optimized ATR adds 12
-  more walk-forwards.
 - **Walk-forward:** every max(21, window / 60) bars a gradient-boosted-trees model is trained on the preceding
-  1,260 bars whose outcome was **already known**, and predicts the next block, so every marker is out-of-sample.
-- One signal per cooldown (5 bars on Daily, one hour intraday).
+  1,260 bars whose outcome was **already known** (`resolved_at` before the block), and predicts the next block, so
+  every marker is out-of-sample. Folds run in parallel worker processes, one thread each.
+- **Training data:** daily / weekly bars are fetched from Jan 2016 (Alpaca's start); intraday bars only as far back
+  as training + warm-up + model check need. Each fold learns from at most the 1,260 preceding bars (5 years of daily
+  bars; on weekly bars that is all of them), never from all history at once.
+- **Extra history for the Backtests page:** sparser folds (`pre_start` / `pre_step`, ≤ 60) also score the bars before
+  the model-check window, from 260 bars (warm-up) on, as soon as ≥ 250 outcomes are known. The folds from the window
+  on, and every number of the analysis, are unchanged by them (`WalkForward.pre_folds` is left out of the counts).
+- One signal per cooldown (5 bars on Daily, one hour intraday). BUY L uses the same cooldown.
 - **Verdict:** "reliable" only if AUC ≥ 0.53 **and** signals hit more often than the base rate (AUC < 0.47 = worse
   than chance). Stats also show **Setup only** (every setup bar, no model) to see what the model adds over the rules.
-- **Markers** (every decision of the analysed window; they stay when only the range changes) by default: BUY, SELL and trade-exit dots all on after every run (the SELL card
-  still says "no reliable edge here" when that model failed its check). The current K line's decision is always drawn.
-- **Training dates** (payload `training`, `components/analysis/TrainingDates.tsx`), returned and shown after every
-  retrain: `trained_at`; the interval's bars, the daily bars and the Yahoo factors used (date ranges); per target the
-  rows today's model learned from (`current`: start, end, bars, sessions, calendar days) and the first walk-forward
-  model's rows (`first`, with `predicts_from`), number of retrains and the step. A warning is shown when today's model
-  covers less than a year (e.g. ~17 sessions on 5-minute bars), plus a disclaimer that other dates give other results.
-- The Backtests page's **Decision logs** list the 30 most recent BUY, BUY S and SELL decisions (`DecisionTable.tsx`), including those before the chart
-  range (dimmed, tagged "before chart range"). Clicking a row shows what supported it (`quant/explain.py`):
-
-  | Part | How it is computed |
-  |---|---|
-  | Decision | P of the walk-forward fold model that made the decision vs its threshold; that model's training base rate |
-  | Setup conditions | `setups.explain()` on that bar (BUY: rebound + trend, the one that fired marked; SELL: interim top) |
-  | What moved the model | per factor group: P with the bar's real values − P with that group's features at the fold's training medians (occlusion, in points of P; they do not add up exactly) |
-  | Key values | RSI, MACD histogram, 5 / 20-bar returns, close vs SMA20/50/200, from the 252-bar high, ADX, volume z, SPY 20-day return and vs its 200-day average, VIX and its 5-day change, T-bill yield |
-
-### 8.10 Observed results
-
-Daily, 5-year windows, Nov 2026; SPY, QQQ, AAPL, MSFT, NVDA, JPM; fixed levels:
-
-- The setups alone hit at about the base rate (~30%).
-- Setup + model adds a few points at best, and not consistently (SPY 32–33% vs 31% setup-only vs 30% any bar;
-  MSFT worse).
-- Trend BUYs beat rebound BUYs on most symbols (SPY 38% vs 24%).
-- SELL is near chance for most.
+- **Training dates** (payload `training`, `TrainingDates.tsx`): the rows today's short-term model and the first
+  walk-forward model learned from, retrains, data ranges; a warning when today's model covers less than a year.
+- **Decision details** (click a row in the decision logs, `quant/explain.py`): short-term - P vs threshold, setup
+  conditions, per factor group the points of P from its real values vs the fold's training medians (occlusion), key
+  values; long-term (`explain_rule`) - reward / risk in points, rebound conditions, key values.
 
 *Research output, not advice.*
 
@@ -705,40 +614,41 @@ Find entry points run, or **Train now** on the chart as shown); nothing is retra
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Decisions | All available (max 100) | all qualifying BUY decisions (the most recent 100 at most); type a number for the most recent N (the field shows what is actually used), **All** goes back |
-| Strategy | Both | BUY setup: rebound, trend or both |
-| Buy when P ≥ | Model | the BUY model's out-of-sample P on that bar ≥ the model's own threshold (training base rate + 10 pts, per retrain), or a custom % |
-| Sell when P ≥ | Model | the same for the SELL model (interim-top bars), or a custom % |
+| Period | All | **1M 3M 6M YTD 1Y 3Y 5Y 10Y All** (intraday: also 1D 5D), like the chart's ranges, or **Custom** dates. Every strategy and every baseline covers the same period: its first bar → its last close. A preset that starts before the training's first out-of-sample bar is greyed out (a custom start is moved to it). |
+| Strategy | Long-term + short-term | which strategy is shown in full: **Long-term** (BUY L, held), **Short-term** (BUY, profit-take / stop-loss) or both together |
+| Short-term setups | Both | rebound, trend or both |
+| Short-term BUY when P ≥ | Default | the model's own threshold (base rate + 10 pts, per retrain), or a custom % |
+| Long-term BUY when reward ≥ | Default | 2× risk (the analysis' rule), or a custom multiple (0–20) |
+| Long-term lot size by SMA | Off | **On**: a BUY L whose close is below the SMA (default 200 bars of the chart's interval, 5–400) buys **below ×** the usual lot (default 2), at or above it **above ×** (default 0.5; both 0.1–10); 1× while the SMA does not exist yet. Short-term lots are unchanged. The same-money baselines spend what the sized lots spent; a table compares the lots bought below vs above the SMA (`backtest.size_by_sma()`, lot `scale` / `sma` / `sma_side`, `by_sma`). |
 | Each BUY | $100 | $100 worth or 1 share per BUY |
-| Sell | Sell-signal | **Sell-signal strategy** (BUY S decisions, sell everything at the next SELL) or **Profit-take / stop-loss strategy** (BUY decisions, each lot also at its own levels / time limit) |
-| Max shares held | No limit | sell-signal strategy only: most shares held at once. A BUY that would take the holding above it is skipped (listed under **Skipped BUYs** with the shares held then); the next SELL empties the holding, so BUYs resume. With $100 per BUY the lots are fractional shares. Overall shows the most shares held vs the cap and how many BUYs were skipped; "Same BUYs, never sold" counts only the BUYs actually made (`portfolio.admit`, `max_shares` query parameter) |
 
-How decisions are chosen (`quant/backtest.py`): every bar of the model-check window that was in the chosen setup with
-P ≥ the BUY threshold, at most one per cooldown (5 bars on Daily, one hour intraday), the most recent N; SELLs are the
-interim-top bars with the SELL model's P ≥ the SELL threshold, one per cooldown. With the default **Model** thresholds
-these are exactly the analysis' BUY and SELL decisions (tested); **Custom** replaces them with a fixed % (pre-filled
-with today's model threshold). The page shows the model's threshold range over the window, how many BUYs qualify and how
-many SELLs there are; with a high custom threshold there can be fewer BUYs than N. A longer training range (MAX) gives
-more candidates. Saved settings from before (a fixed 60%) switch to Model.
+Which bars can be tested: every bar with an out-of-sample P, from the first walk-forward fold (see 8.8, "Extra
+history") to the last bar - on Daily bars since 2016 about 2017 → today; the periods covered come with the analysis
+(`backtest_periods`, `backtest_earliest`).
 
-Results (`quant/portfolio.py`), for the chosen sell rule:
+How decisions are chosen (`quant/backtest.py`), inside the period: short-term - every bar in the chosen setup with
+P ≥ the threshold, one per cooldown (`short_candidates` carry each bar's profit-take / stop-loss exit); long-term -
+every rebound bar with reward / risk ≥ the bar, one per cooldown (`long_candidates`). Over the analysis' model-check
+window with the defaults these are exactly the analysis' decisions (tested). **Combined** runs both lists together,
+each lot by its own rule. A short-term lot whose profit-take / stop-loss comes after the period's end is still held
+at its end.
+
+Results (`quant/portfolio.py`):
 
 | Block | Contents |
 |---|---|
-| Overall | total P&L and return on $ invested, win rate, lots (sold / held), realized / still held, max money at work, the same BUYs never sold, one lot at the first BUY held |
-| YTD | P&L since Jan 1 of the last bar's year (lots held over the year end count from the previous year's last close), return on the money at work this year, lots held / sold this year, win rate, average return per sold lot |
-| Per transaction | average return per trade, average gain of winners and loss of losers (% and $), best / worst, average holding time |
-| By setup | the same per rebound / trend lots |
-| Rebound vs trend vs both | the three strategies with the same N, threshold and lot size (click a row to show it) |
-| Trades | every lot: bought, setup, P, size, prices, exit reason, holding time, P&L, return |
+| The three strategies | long-term, short-term, both: BUYs, sold / held, win rate (sold lots), realized, unrealized, total P&L, return on $ invested, the best-weekday weekly DCA of the same money (click a row to show it) |
+| Overall | total P&L and return on $ invested, win rate, lots (sold / held / up), realized / unrealized, max money at work, average cost |
+| Same money, other ways | over the same period: weekly DCA, all at its first bar, and (short-term) the same BUYs never sold. Weekly DCA (`backtest.dca_schedules()` + `portfolio.best_dca()`): equal amounts once a week at the stock's **daily session close** (regular session, from the daily bars, also on intraday / weekly charts) of one weekday - a holiday buys on the next session of that week, or its last one; Monday to Friday are all simulated and the **best** is shown (picked with hindsight: a demanding benchmark), with every weekday's result below the table |
+| YTD | P&L since Jan 1 of the period's last year (lots held over the year end count from the previous year's last close) |
+| Per transaction | sold lots only: average return, winners / losers, best / worst, average holding time (long-term: none sold) |
+| By strategy / by setup | combined: long vs short lots; every view: rebound vs trend lots |
+| Short-term setups | rebound vs trend vs both with the same period, threshold and lot size |
+| Trades | every lot: bought, strategy, setup, P or reward / risk, size, prices, exit, holding time, P&L |
 
-**Decision logs** (below the results, `DecisionLogs.tsx`; moved here from the analysis card): the models' own decisions
-as the analysis made them (model thresholds, rebound + trend, the 30 most recent per strategy) - not changed by the
-Decisions / Strategy / threshold / max-shares settings. The BUY, BUY S and SELL tables with what the analysis'
-simulation did with each decision (lot size from **Each BUY**); click a row for what supported it. (The separate
-simulation & trade-log panel was removed: the backtest's own Trades table covers it.) The SELL table is the
-sell-signal strategy's ("SELL decisions (sell-signal strategy)": the lots each SELL sold and their P&L) with a second
-column for the lots the profit-take / stop-loss strategy still held at that SELL.
+**Decision logs** (below the results, `DecisionLogs.tsx`): the analysis' own decisions (model threshold, rebound +
+trend, 2× bar, the 30 most recent per strategy) - the short-term BUY and the long-term BUY L tables with what the
+analysis' simulation did with each decision (lot size from **Each BUY**); click a row for what supported it.
 
 Training runs live in server memory (the last 30); after a server restart the page asks to retrain.
 

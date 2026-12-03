@@ -1,4 +1,4 @@
-"""GET /api/analysis/{symbol} : entry / take-profit analysis retrained on the chart's range and interval."""
+"""GET /api/analysis/{symbol} : short-term (model) and long-term (rule) BUY analysis on the chart's range and interval."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Query
@@ -18,14 +18,12 @@ async def analysis(
     start: str | None = Query(None, description="CUSTOM range start, YYYY-MM-DD"),
     end: str | None = Query(None, description="CUSTOM range end (inclusive), YYYY-MM-DD"),
     extended: bool = Query(False, description="intraday: include pre/post-market bars"),
-    tp_atr: float = Query(1.5, description="short-term profit-take, x daily ATR (0.5-5)"),
-    sl_atr: float = Query(1.0, description="short-term stop-loss, x daily ATR (0.25-5)"),
-    bracket: str = Query("fixed", description="BUY profit-take / stop-loss: 'fixed' (tp_atr / sl_atr) or "
-                                              "'optimal' (chosen by backtested profit, walk-forward; slower)"),
+    tp_atr: float = Query(1.0, description="short-term profit-take, x daily ATR (0.5-5)"),
+    sl_atr: float = Query(1.5, description="short-term stop-loss, x daily ATR (0.25-5)"),
     refresh: bool = Query(False, description="ignore the few-minute result cache (retrain)"),
 ):
     req = AnalysisRequest(symbol=require_symbol(symbol), range=range, timeframe=timeframe,
-                          start=start, end=end, extended=extended, tp_atr=tp_atr, sl_atr=sl_atr, bracket=bracket)
+                          start=start, end=end, extended=extended, tp_atr=tp_atr, sl_atr=sl_atr)
     return await analysis_service.run_analysis(req, refresh=refresh)
 
 

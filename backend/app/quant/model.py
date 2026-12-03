@@ -68,6 +68,7 @@ class WalkForward:
     folds: int
     # keep=True: (start, end, model, training medians per feature) for every fold - to explain single decisions
     models: list = field(default_factory=list)
+    pre_folds: int = 0      # of `folds`, those before `start` (the extra history from pre_start)
 
     def fold_at(self, i: int):
         """The fold whose model predicted bar i (None if not kept / no model)."""
@@ -96,7 +97,7 @@ def walk_forward(X: np.ndarray, y: np.ndarray, resolved_at: np.ndarray, start: i
     n = len(y)
     prob = np.full(n, np.nan)
     base = np.full(n, np.nan)
-    folds = 0
+    folds = pre_folds = 0
     kept: list = []
     bounds = []
     if pre_start is not None and pre_step:
@@ -117,11 +118,12 @@ def walk_forward(X: np.ndarray, y: np.ndarray, resolved_at: np.ndarray, start: i
         prob[s:e] = p
         base[s:e] = y[m].mean()
         folds += 1
+        pre_folds += s < start
         if keep:
             with np.errstate(all="ignore"):
                 kept.append((s, e, model, np.nanmedian(X[m], axis=0)))
     thr = np.array([threshold_for(b) if np.isfinite(b) else np.nan for b in base])
-    return WalkForward(prob, base, thr, folds, kept)
+    return WalkForward(prob, base, thr, folds, kept, pre_folds)
 
 
 def fit_latest(X: np.ndarray, y: np.ndarray, resolved_at: np.ndarray, window: int, kind: str = "hgb"):

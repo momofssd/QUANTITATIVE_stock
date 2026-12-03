@@ -1,4 +1,4 @@
-"""What counts as an entry point or a take-profit point, and how outcomes are labelled (ATR "triple barrier")."""
+"""What counts as a successful short-term BUY, and how outcomes are labelled (ATR "triple barrier")."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -30,17 +30,10 @@ class TargetSpec:
     # highest close at trail_atr x ATR (see quant/trades.py).
     trail_after_atr: float = 0.0  # 0 = no trailing stop (plain bracket: target / stop / time)
     trail_atr: float = 0.0
-    exit_with: str = ""  # key of the take-profit target whose signal can close this entry's trade ("" = none)
     # "bars": horizon counts bars of the analysed interval; "sessions": trading sessions (days) on every interval.
     horizon_mode: str = "bars"
     # "bar": ATR(14) of the analysed interval; "daily": daily ATR(14) known at the bar (previous day intraday).
     atr_basis: str = "bar"
-    # BUY levels: "fixed" = target_atr / stop_atr x ATR; "optimal" = the multiples chosen by backtested profit,
-    # walk-forward (quant/optimize.py; target_atr / stop_atr then show the combination in use now).
-    bracket: str = "fixed"
-    # How bars are labelled: "bracket" = target before stop within the horizon (triple barrier);
-    # "next_sell" = profit at the next SELL decision of the `exit_with` target (quant/accum.py).
-    label_rule: str = "bracket"
 
     @property
     def sign(self) -> int:
@@ -54,26 +47,16 @@ class TargetSpec:
         return asdict(self)
 
 
-# Model choice from an out-of-sample comparison on SPY, QQQ, AAPL, MSFT, NVDA, JPM: for 5-day outcomes
-# gradient-boosted trees found a modest edge (mean AUC 0.55). (Long-term entries are being redesigned separately.)
-# BUY (short-term entry): justified when price reaches the profit-take (+1.5 daily ATR, adjustable) before the
-# stop-loss (-1 daily ATR, adjustable) within HOLD_SESSIONS (20) trading sessions, on any candle interval - a
-# BUY may be held up to 20 sessions for its profit-take / stop-loss. Only marked in a
-# "rebound" or "trend" setup (quant/setups.py). Traded as a bracket order that also exits on a SELL while in profit.
-HOLD_SESSIONS = 20
-SHORT = TargetSpec("short", "BUY - short-term entry", "entry", "up", horizon=HOLD_SESSIONS, target_atr=1.5,
-                   stop_atr=1.0,
-                   cooldown=5, model="hgb", horizon_mode="sessions", atr_basis="daily", exit_with="tp_short")
-# SELL (take profit): a pullback of 1.5 daily ATR comes before a 1 ATR rise within 5 sessions; only marked in an
-# "interim top" setup (bullish momentum easing).
-TP_SHORT = TargetSpec("tp_short", "SELL - take profit", "take_profit", "down", horizon=5, target_atr=1.5,
-                      stop_atr=1.0, cooldown=5, model="hgb", horizon_mode="sessions", atr_basis="daily")
-# BUY for the sell-signal strategy (every BUY adds a lot, the next SELL sells everything): justified when the lot is
-# sold at a profit at the next SELL decision. No profit-take / stop-loss / time limit (quant/accum.py).
-ACCUM = TargetSpec("accum", "BUY - sell-signal strategy", "entry", "up", horizon=0, target_atr=0.0, stop_atr=0.0,
-                   cooldown=5, model="hgb", horizon_mode="sessions", atr_basis="daily", exit_with="tp_short",
-                   label_rule="next_sell")
-TARGETS = (SHORT, ACCUM, TP_SHORT)
+# BUY (short-term): the model predicts whether, within the next HORIZON_SESSIONS (5) trading sessions, price reaches
+# the profit-take (+1 daily ATR, adjustable) before the stop-loss (-1.5 daily ATR, adjustable) - triple-barrier label
+# (a bar that only expires counts as not reached). Only marked in a "rebound" or "trend" setup (quant/setups.py).
+# The trade itself has no time limit: a BUY that has not reached its profit-take is held until it reaches it or the
+# stop-loss (quant/trades.py with no horizon end).
+# The long-term BUY is a rule, not a model (quant/longterm.py).
+HORIZON_SESSIONS = 5
+SHORT = TargetSpec("short", "BUY - short-term", "entry", "up", horizon=HORIZON_SESSIONS, target_atr=1.0,
+                   stop_atr=1.5, cooldown=5, model="hgb", horizon_mode="sessions", atr_basis="daily")
+TARGETS = (SHORT,)
 
 # outcome codes
 PENDING, TARGET, STOP, EXPIRED = "pending", "target", "stop", "expired"

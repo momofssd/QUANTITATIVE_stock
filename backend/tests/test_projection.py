@@ -21,13 +21,12 @@ def market():
 
 
 class Stub:
-    """P = 1 when the 1-bar log return passes a level (buy: <= level, sell: >= level)."""
-    def __init__(self, col: int, level: float, below: bool):
-        self.col, self.level, self.below = col, level, below
+    """P = 1 when the 1-bar log return is at or below a level."""
+    def __init__(self, col: int, level: float):
+        self.col, self.level = col, level
 
     def predict_proba(self, x):
-        r = x[0, self.col]
-        p = float(r <= self.level if self.below else r >= self.level)
+        p = float(x[0, self.col] <= self.level)
         return np.array([[1 - p, p]])
 
 
@@ -36,28 +35,34 @@ def run(monkeypatch, now=None):
     names = list(qf.build_features(df.iloc[-qp.TAIL:], f, daily_close=df["close"].iloc[-qp.TAIL:],
                                    bar_dates=df.index[-qp.TAIL:], mode="same").columns)
     col = names.index("ret_1")
-    # every bar is in a rebound (BUY) setup and an interim-top (SELL) setup: only the models decide
+    # every bar is in a rebound setup: only the decision rules decide
     monkeypatch.setattr(qp, "compute_setups", lambda b: pd.DataFrame(
-        {"rebound": True, "trend": False, "top": True}, index=b.index))
-    return qp.project(df, df["close"], f, df.index, "same", 2.0,
-                      qp.Side(Stub(col, -0.02, True), 0.5), qp.Side(Stub(col, 0.03, False), 0.5),
-                      now or {"buy": False, "sell": False},
-                      lambda b, setup: {"target": 110.0, "stop": 90.0}, lambda p: {"target": p - 3, "stop": p + 2})
+        {"rebound": True, "trend": False, "top": False}, index=b.index))
+
+    def far_up(b, x, s):            # a second rule: a close at least 3% above 100
+        return {"hit": float(b["close"].iloc[-1]) >= 103.0, "setup": "rebound", "rr": 2.5}
+
+    rules = {
+        "short": qp.Rule(qp.model_rule(qp.Side(Stub(col, -0.02), 0.5), lambda s: "rebound"),
+                         lambda b, setup: {"target": 110.0, "stop": 90.0}),
+        "long": qp.Rule(far_up, lambda b, setup: {}),
+    }
+    return qp.project(df, df["close"], f, df.index, "same", 2.0, rules, now or {"short": False, "long": False})
 
 
 def test_projected_prices_are_the_nearest_trigger(monkeypatch):
     pj = run(monkeypatch)
-    buy_at, sell_at = 100 * np.exp(-0.02), 100 * np.exp(0.03)          # 98.02 / 103.05
-    b, s = pj["buy"], pj["sell"]
-    assert b["price"] <= buy_at < b["price"] + qp.FINE_ATR * 2.0 + 1e-9  # within one fine step (0.1)
-    assert s["price"] >= sell_at > s["price"] - qp.FINE_ATR * 2.0 - 1e-9
-    assert b["move_atr"] < 0 < s["move_atr"] and b["setup"] == "rebound"
-    assert b["zone_open"] and b["zone"][0] < b["price"]                  # still a BUY further down
-    assert pj["closer"] == "buy"                                         # -2% is nearer than +3%
-    assert b["target"] == 110.0 and s["target"] == pytest.approx(s["price"] - 3)
+    buy_at = 100 * np.exp(-0.02)                                         # 98.02
+    s, lo = pj["sides"]["short"], pj["sides"]["long"]
+    assert s["price"] <= buy_at < s["price"] + qp.FINE_ATR * 2.0 + 1e-9  # within one fine step (0.1)
+    assert s["move_atr"] < 0 and s["setup"] == "rebound" and s["prob"] >= s["threshold"]
+    assert s["zone_open"] and s["zone"][0] < s["price"]                  # still a BUY further down
+    assert s["target"] == 110.0 and s["stop"] == 90.0
+    assert lo["price"] == pytest.approx(103.0, abs=qp.FINE_ATR * 2.0) and lo["move_atr"] > 0 and lo["rr"] == 2.5
+    assert pj["closer"] == "short"                                       # -2% is nearer than +3%
 
 
 def test_current_signal_is_reported_as_now(monkeypatch):
-    pj = run(monkeypatch, now={"buy": False, "sell": True})
-    assert pj["sell"]["now"] and pj["sell"]["price"] == 100.0 and pj["closer"] == "sell"
-    assert not pj["buy"]["now"]
+    pj = run(monkeypatch, now={"short": False, "long": True})
+    assert pj["sides"]["long"]["now"] and pj["sides"]["long"]["price"] == 100.0 and pj["closer"] == "long"
+    assert not pj["sides"]["short"]["now"]

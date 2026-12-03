@@ -1,44 +1,56 @@
 /**
  * Backtest scenarios on the current training (run_id of the analysis result): the user's settings (remembered),
  * a debounced request whenever they or the training change, superseded requests aborted.
+ * Period: like the chart's ranges (1M ... 10Y, All) or custom dates. A remembered preset the training does not cover
+ * (periods from the analysis result) falls back to All.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { load, save } from "../lib/storage";
 import { api, isAbort, type ApiError } from "../services/api";
-import type { BacktestResult, BacktestSetups, SimSizing } from "../types/api";
-
-export type SellRule = "sell_only" | "with_bracket";
+import type { BacktestPeriod, BacktestResult, BacktestSetups, BacktestStrategy, RangeKey, SimSizing } from "../types/api";
 
 export interface BacktestSettings {
-  nCustom: number | null; // most recent BUY decisions (1-100); null = all available (default, max 100)
-  setups: BacktestSetups; // rebound / trend / both
-  minProb: number | null;     // BUY when P >= this, in % (0-100); null = the model's own threshold (default)
-  sellMinProb: number | null; // SELL when P >= this, in %; null = the model's own threshold (default)
+  period: RangeKey;          // every strategy and baseline covers it; "MAX" = all out-of-sample bars
+  customStart: string | null; // CUSTOM: YYYY-MM-DD
+  customEnd: string | null;   // CUSTOM: YYYY-MM-DD, inclusive; null = the last bar
+  setups: BacktestSetups; // short-term BUYs: rebound / trend / both
+  minProb: number | null; // short-term BUY when P >= this, in % (0-100); null = the model's own threshold (default)
+  minRr: number | null;   // long-term BUY when reward >= this x risk; null = the analysis' 2 (default)
   sizing: SimSizing;      // $100 or 1 share per BUY
-  sell: SellRule;         // sell rule shown
-  maxShares: number | null; // sell-signal strategy: most shares held at once; null = no limit (default)
+  smaOn: boolean;         // long-term sizing by SMA (off by default)
+  smaLen: number;         // ... SMA length in bars of the chart's interval
+  smaBelow: number;       // ... lot multiplier when the BUY L closes below the SMA
+  smaAbove: number;       // ... and at or above it
+  strategy: BacktestStrategy; // the strategy shown: long-term, short-term or both together
 }
 
 export const DEFAULT_BACKTEST: BacktestSettings = {
-  nCustom: null, setups: "both", minProb: null, sellMinProb: null, sizing: "usd", sell: "sell_only", maxShares: null,
+  period: "MAX", customStart: null, customEnd: null,
+  setups: "both", minProb: null, minRr: null, sizing: "usd", strategy: "combined",
+  smaOn: false, smaLen: 200, smaBelow: 2, smaAbove: 0.5,
 };
-export const MAX_SHARES_LIMIT = 1_000_000;
-export const validMaxShares = (v: number | null) =>
-  v === null || (Number.isFinite(v) && v > 0 && v <= MAX_SHARES_LIMIT);
-export const N_RANGE: [number, number] = [1, 100];
+export const SMA_LEN_RANGE: [number, number] = [5, 400];
+export const SMA_SCALE_RANGE: [number, number] = [0.1, 10];
+export const RR_RANGE: [number, number] = [0, 20];
 const DEBOUNCE_MS = 250;
+const KEY = "backtest3";   // "backtest2" held a decisions count instead of a period
 
-export const validN = (n: number) => Number.isInteger(n) && n >= N_RANGE[0] && n <= N_RANGE[1];
+export const validDate = (d: string | null): d is string => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
 export const validProb = (p: number | null) => p === null || (Number.isFinite(p) && p >= 0 && p <= 100);
+export const validSmaLen = (v: number) => Number.isInteger(v) && v >= SMA_LEN_RANGE[0] && v <= SMA_LEN_RANGE[1];
+export const validScale = (v: number) => Number.isFinite(v) && v >= SMA_SCALE_RANGE[0] && v <= SMA_SCALE_RANGE[1];
+export const validRr = (v: number | null) => v === null || (Number.isFinite(v) && v >= RR_RANGE[0] && v <= RR_RANGE[1]);
 
-export function useBacktest(runId: string | null, onError: (e: ApiError) => void) {
+/** The period actually requested: the setting, or All when this training does not cover that preset. */
+export function effectivePeriod(period: RangeKey, periods: BacktestPeriod[] | undefined): RangeKey {
+  if (period === "CUSTOM" || !periods) return period;
+  return periods.find((p) => p.key === period)?.available ? period : "MAX";
+}
+
+export function useBacktest(runId: string | null, periods: BacktestPeriod[] | undefined,
+                            onError: (e: ApiError) => void) {
   const [settings, setSettingsState] = useState<BacktestSettings>(
-    () => {
-      const { n: _old, ...saved } = load<Partial<BacktestSettings> & { n?: number }>("backtest", {});
-      const s = { ...DEFAULT_BACKTEST, ...saved };   // an old fixed count ("n") starts as "all available"
-      // 60% was the old fixed default, not a user choice: use the model's threshold instead
-      return s.minProb === 60 ? { ...s, minProb: null } : s;
-    });
+    () => ({ ...DEFAULT_BACKTEST, ...load<Partial<BacktestSettings>>(KEY, {}) }));
   const [result, setResult] = useState<BacktestResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,19 +59,22 @@ export function useBacktest(runId: string | null, onError: (e: ApiError) => void
   const setSettings = useCallback((patch: Partial<BacktestSettings>) => {
     setSettingsState((s) => {
       const next = { ...s, ...patch };
-      save("backtest", next);
+      save(KEY, next);
       return next;
     });
   }, []);
 
-  const { nCustom, setups, minProb, sellMinProb, sizing, maxShares } = settings;
-  const n = nCustom ?? N_RANGE[1];   // all available = the most recent 100 at most
+  const { customStart, customEnd, setups, minProb, minRr, sizing, smaOn, smaLen, smaBelow, smaAbove } = settings;
+  const smaOk = !smaOn || (validSmaLen(smaLen) && validScale(smaBelow) && validScale(smaAbove));
+  const period = effectivePeriod(settings.period, periods);
+  const custom = period === "CUSTOM";
+  const datesOk = !custom || (validDate(customStart) && (customEnd === null || (validDate(customEnd) && customEnd >= customStart)));
   useEffect(() => {
     if (!runId) {
       setResult(null);
       return;
     }
-    if (!validN(n) || !validProb(minProb) || !validProb(sellMinProb) || !validMaxShares(maxShares)) return;
+    if (!datesOk || !smaOk || !validProb(minProb) || !validRr(minRr)) return;
     const id = window.setTimeout(async () => {
       ctrl.current?.abort();
       const c = new AbortController();
@@ -68,23 +83,26 @@ export function useBacktest(runId: string | null, onError: (e: ApiError) => void
       setError(null);
       try {
         setResult(await api.backtest(runId, {
-          n, setups, sizing,
+          period, setups, sizing,
+          start: custom ? customStart ?? undefined : undefined,
+          end: custom ? customEnd ?? undefined : undefined,
           min_prob: minProb === null ? undefined : minProb / 100,
-          sell_min_prob: sellMinProb === null ? undefined : sellMinProb / 100,
-          max_shares: maxShares ?? undefined,
+          min_rr: minRr ?? undefined,
+          ...(smaOn ? { sma_len: smaLen, sma_below: smaBelow, sma_above: smaAbove } : {}),
         }, c.signal));
       } catch (e) {
         if (isAbort(e)) return;
         const err = e as ApiError;
         setResult(null);
         setError(err.message);
-        if (err.status !== 404) onError(err);
+        if (err.status !== 404 && err.status !== 422) onError(err);
       } finally {
         if (ctrl.current === c) setLoading(false);
       }
     }, DEBOUNCE_MS);
     return () => window.clearTimeout(id);
-  }, [runId, n, setups, minProb, sellMinProb, sizing, maxShares, onError]);
+  }, [runId, period, custom, customStart, customEnd, datesOk, setups, minProb, minRr, sizing,
+    smaOn, smaLen, smaBelow, smaAbove, smaOk, onError]);
 
-  return { settings, setSettings, result, loading, error };
+  return { settings, setSettings, period, datesOk, result, loading, error };
 }

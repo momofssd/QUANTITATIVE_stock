@@ -1,15 +1,20 @@
 /**
- * The current K line: model + setup decision for BUY and SELL, the BUY entry plan checked against the live price,
- * the setup checklists, and today's 5-minute action (refreshed every minute) as confirmation.
+ * The current K line: the short-term BUY (model + setup) with its entry plan checked against the live price, the
+ * long-term BUY L (rebound + reward / risk in points), the projected entries, the setup checklists, and today's
+ * 5-minute action (refreshed every minute) as confirmation.
  */
 import { SETUP_LABEL } from "../../chart/markers";
 import { TF_LABEL } from "../../config/timeframes";
 import { isNum, price } from "../../lib/format";
-import type { AnalysisResult, CurrentSignal, IntradayCheck, Projection, ProjectedSide, SetupExplain } from "../../types/api";
+import type {
+  AnalysisResult, CurrentSignal, IntradayCheck, LongResult, Projection, ProjectedSide, SetupExplain, StrategyKey,
+} from "../../types/api";
 import { MomentumBox } from "./MomentumBox";
 
 const pct = (v: number | null | undefined) => (isNum(v) ? `${Math.round(v * 100)}%` : "—");
 type Tone = "ok" | "soft" | "warn" | "bad" | "none";
+const NAME: Record<StrategyKey, string> = { short: "short-term BUY", long: "long-term BUY L" };
+const TAG: Record<StrategyKey, string> = { short: "BUY", long: "BUY L" };
 
 function Checklist({ title, s }: { title: string; s: SetupExplain }) {
   return (
@@ -20,7 +25,7 @@ function Checklist({ title, s }: { title: string; s: SetupExplain }) {
   );
 }
 
-/** Where the live price stands relative to a BUY plan. */
+/** Where the live price stands relative to a short-term BUY plan. */
 function liveStatus(c: CurrentSignal, live: number): { tone: Tone; text: string } {
   const a = c.atr || 1;
   const chase = c.chase_limit ?? c.entry;
@@ -36,26 +41,55 @@ function liveStatus(c: CurrentSignal, live: number): { tone: Tone; text: string 
   };
 }
 
-function decisionText(kind: "buy" | "sell", c: CurrentSignal, iv: IntradayCheck | null): { tone: Tone; title: string; sub: string } {
-  const v = iv?.available ? (kind === "buy" ? iv.buy?.verdict : iv.sell?.verdict) : undefined;
+function shortText(c: CurrentSignal, iv: IntradayCheck | null): { tone: Tone; title: string; sub: string } {
+  const v = iv?.available ? iv.buy?.verdict : undefined;
   if (!c.signal) {
     const why = [
       !c.ml_signal && `model ${pct(c.prob)} is below its ${pct(c.threshold)} threshold`,
-      !c.setup && (kind === "buy" ? "no rebound or trend setup on this bar" : "no interim-top setup on this bar"),
+      !c.setup && "no rebound or trend setup on this bar",
     ].filter(Boolean).join("; ");
-    return { tone: "none", title: kind === "buy" ? "NO BUY" : "HOLD — no take-profit signal", sub: why };
+    return { tone: "none", title: "NO short-term BUY", sub: why };
   }
   const setup = c.setup ? SETUP_LABEL[c.setup] : "";
-  if (kind === "buy") {
-    if (v === "supports") return { tone: "ok", title: "BUY — confirmed", sub: `${setup} setup; today's 5-minute action supports it` };
-    if (v === "against") return { tone: "warn", title: "WAIT — 5-minute action is against the BUY", sub: `${setup} setup; the model says BUY but today's tape disagrees` };
-    if (v === "mixed") return { tone: "soft", title: "BUY — unconfirmed", sub: `${setup} setup; today's 5-minute action is mixed` };
-    return { tone: "soft", title: "BUY", sub: `${setup} setup; no 5-minute check available` };
-  }
-  if (v === "supports") return { tone: "bad", title: "SELL / take profit — confirmed", sub: "Interim top; today's 5-minute action is weakening" };
-  if (v === "against") return { tone: "warn", title: "HOLD for now — 5-minute action still strong", sub: "Interim-top signal, but today's tape is not weakening yet" };
-  if (v === "mixed") return { tone: "soft", title: "SELL / take profit — unconfirmed", sub: "Interim top; today's 5-minute action is mixed" };
-  return { tone: "soft", title: "SELL / take profit", sub: "Interim top; no 5-minute check available" };
+  if (v === "supports") return { tone: "ok", title: "BUY — confirmed", sub: `${setup} setup; today's 5-minute action supports it` };
+  if (v === "against") return { tone: "warn", title: "WAIT — 5-minute action is against the BUY", sub: `${setup} setup; the model says BUY but today's tape disagrees` };
+  if (v === "mixed") return { tone: "soft", title: "BUY — unconfirmed", sub: `${setup} setup; today's 5-minute action is mixed` };
+  return { tone: "soft", title: "BUY", sub: `${setup} setup; no 5-minute check available` };
+}
+
+function LongBox({ l, s }: { l: LongResult; s: SetupExplain }) {
+  const c = l.current;
+  if (!c) return null;
+  const sp = l.spec;
+  const why = [
+    "no panic selling",
+    !c.rebound && "no rebound setup on this bar",
+    isNum(c.rr) && c.rr < sp.min_rr && `reward / risk ${c.rr.toFixed(2)} is below ${sp.min_rr}`,
+  ].filter(Boolean).join("; ");
+  const yes = c.panic
+    ? `panic selling: daily RSI ${c.rsi?.toFixed(1)} < ${sp.panic_rsi} with VIX ${c.vix?.toFixed(1)} ≥ ${sp.panic_vix}; the lot is held`
+    : "rebound setup with a high reward against the risk; the lot is held";
+  return (
+    <div className="ck-box">
+      <div className={`ck-decision ${c.signal ? "ok" : "none"}`}>
+        <b>{c.signal ? "BUY L — long-term buy" : "NO long-term BUY"}</b>
+        <small>{c.signal ? yes : why}</small>
+      </div>
+      <table className="kv ck-plan">
+        <tbody>
+          <tr>
+            <th>Reward</th><td className="up">+{isNum(c.reward) ? c.reward.toFixed(2) : "—"} pts <small className="lvl-basis">to the {sp.reward_bars}-bar high {price(c.target)}</small></td>
+            <th>Risk</th><td className="down">−{isNum(c.risk) ? c.risk.toFixed(2) : "—"} pts <small className="lvl-basis">to the {sp.risk_bars}-bar low {price(c.stop)}</small></td>
+          </tr>
+          <tr><th>Reward / risk</th><td><b>{isNum(c.rr) ? `${c.rr.toFixed(2)}×` : "—"}</b> (needs ≥ {sp.min_rr}×)</td><th>Price</th><td>{price(c.entry)}</td></tr>
+        </tbody>
+      </table>
+      <p className="ta-note">A rule, not a model. A BUY L is held (no sell rule yet); the Backtests page shows how held
+        BUY L lots did.</p>
+      <Checklist title="Panic selling (oversold while the market is afraid)" s={l.panic_now} />
+      <Checklist title="Rebound (falling momentum easing)" s={s} />
+    </div>
+  );
 }
 
 const signed = (v: number, d = 2) => `${v > 0 ? "+" : ""}${v.toFixed(d)}`;
@@ -67,35 +101,32 @@ function zoneText(v: ProjectedSide): string {
   return `closes between ${price(v.zone[0])} and ${price(v.zone[1])}`;
 }
 
-function ScenarioLine({ side, v, live, main }: { side: "buy" | "sell"; v: ProjectedSide; live: number | null; main: boolean }) {
-  const isBuy = side === "buy";
-  const name = isBuy ? "BUY" : "SELL / take profit";
+function ScenarioLine({ side, v, live, main }: { side: StrategyKey; v: ProjectedSide; live: number | null; main: boolean }) {
   if (v.now) {
     return (
-      <div className={`ck-proj-s ${side} ${main ? "main" : ""}`}>
-        <span className={`ck-proj-tag ${side}`}>{isBuy ? "BUY" : "SELL"}</span>
-        <b>{name} now</b> at {price(v.price)}: this K line already is a {isBuy ? "BUY" : "SELL"} (see below).
+      <div className={`ck-proj-s buy ${main ? "main" : ""}`}>
+        <span className={`ck-proj-tag ${side}`}>{TAG[side]}</span>
+        <b>{NAME[side]} now</b> at {price(v.price)}: this K line already is a {TAG[side]} (see below).
       </div>
     );
   }
   const fromLive = isNum(live) ? (v.price / live - 1) * 100 : null;
   return (
-    <div className={`ck-proj-s ${side} ${main ? "main" : ""}`}>
-      <span className={`ck-proj-tag ${side}`}>{isBuy ? "BUY" : "SELL"}</span>
-      <b>{isBuy ? "Projected entry" : "Projected selling price"} {price(v.price)}</b>{" "}
+    <div className={`ck-proj-s buy ${main ? "main" : ""}`}>
+      <span className={`ck-proj-tag ${side}`}>{TAG[side]}</span>
+      <b>Projected {NAME[side]} entry {price(v.price)}</b>{" "}
       <span className={v.move_pct >= 0 ? "up" : "down"}>
         ({signed(v.move_pct)}% · {signed(v.move_atr)} ATR from the close{fromLive !== null && <>; {signed(fromLive)}% from live</>})
       </span>
       {main && (
         <div className="ck-proj-d">
-          The K line becomes a {isBuy ? "BUY" : "SELL"} if it {zoneText(v)}
-          {isBuy && v.setup ? ` (${SETUP_LABEL[v.setup as Exclude<typeof v.setup, "">]} setup` : " (interim-top setup"}
-          {isNum(v.prob) && isNum(v.threshold) && <>, model {pct(v.prob)} ≥ {pct(v.threshold)}</>}).
-          {isBuy && isNum(v.target) && isNum(v.stop) && (
-            <> At that entry: profit-take <b className="up">{price(v.target)}</b>{v.target_basis && <small> ({v.target_basis})</small>},
-              stop-loss <b className="down">{price(v.stop)}</b>{v.stop_basis && <small> ({v.stop_basis})</small>}.</>
+          The K line becomes a {TAG[side]} if it {zoneText(v)}
+          {v.setup ? ` (${SETUP_LABEL[v.setup as Exclude<typeof v.setup, "">]} setup` : " ("}
+          {side === "short" && isNum(v.prob) && isNum(v.threshold) && <>, model {pct(v.prob)} ≥ {pct(v.threshold)}</>}
+          {side === "long" && v.setup !== "panic" && isNum(v.rr) && <>, reward / risk {v.rr.toFixed(2)} ≥ {v.min_rr}</>}).
+          {side === "short" && isNum(v.target) && isNum(v.stop) && (
+            <> At that entry: profit-take <b className="up">{price(v.target)}</b>, stop-loss <b className="down">{price(v.stop)}</b>.</>
           )}
-          {!isBuy && isNum(v.target) && <> Expected pullback to <b className="down">{price(v.target)}</b>.</>}
         </div>
       )}
     </div>
@@ -109,15 +140,13 @@ function inZone(v: ProjectedSide | null, live: number | null): boolean {
   return !!v.zone && live >= v.zone[0] && live <= v.zone[1];
 }
 
-/** Live price inside a BUY / SELL zone during the session: the signal is reached now (provisional until the close). */
-function IntradayTrigger({ side, v, live, unit }: { side: "buy" | "sell"; v: ProjectedSide; live: number; unit: string }) {
-  const isBuy = side === "buy";
+/** Live price inside a BUY zone during the session: the signal is reached now (provisional until the close). */
+function IntradayTrigger({ side, v, live, unit }: { side: StrategyKey; v: ProjectedSide; live: number; unit: string }) {
   return (
-    <div className={`ck-trigger ${side}`}>
-      <b>{isBuy ? "BUY" : "SELL"} signal reached intraday</b>: live {price(live)} is inside the {isBuy ? "BUY" : "SELL"} zone
-      ({zoneText(v).replace(/^closes /, "")}). {isBuy ? "Buying" : "Selling"} now = an intraday {isBuy ? "entry" : "exit"} at
-      about {price(live)} instead of waiting for the close. Provisional: the {unit} K line becomes a{" "}
-      {isBuy ? "BUY" : "SELL"} only if it <i>closes</i> in the zone; if the price leaves the zone before the close, the signal is gone.
+    <div className="ck-trigger buy">
+      <b>{TAG[side]} signal reached intraday</b>: live {price(live)} is inside the {NAME[side]} zone
+      ({zoneText(v).replace(/^closes /, "")}). Buying now = an intraday entry at about {price(live)} instead of waiting
+      for the close. Provisional: the {unit} K line becomes a {TAG[side]} only if it <i>closes</i> in the zone.
     </div>
   );
 }
@@ -126,36 +155,35 @@ function IntradayTrigger({ side, v, live, unit }: { side: "buy" | "sell"; v: Pro
 function ProjectionBox({ pj, live, unit }: { pj: Projection; live: number | null; unit: string }) {
   const ref = isNum(live) ? live : pj.close;
   const dist = (v: ProjectedSide | null) => (v ? (v.now ? 0 : Math.abs(v.price - ref)) : Infinity);
-  const sides = (["buy", "sell"] as const).filter((s) => pj[s]);
+  const sides = (["short", "long"] as const).filter((s) => pj.sides[s]);
   const lo = pj.close - pj.range_atr * pj.atr, hi = pj.close + pj.range_atr * pj.atr;
   if (sides.length === 0) {
     return (
       <div className="ck-proj none">
-        <b>Projection:</b> no BUY or SELL within ±{pj.range_atr} daily ATR of the close ({price(lo)} – {price(hi)}): no close
-        in that range would turn this K line into a BUY or a SELL.
+        <b>Projection:</b> no BUY within ±{pj.range_atr} daily ATR of the close ({price(lo)} – {price(hi)}): no close in
+        that range would turn this K line into a short-term or a long-term BUY.
       </div>
     );
   }
-  const closer = dist(pj.buy) <= dist(pj.sell) ? "buy" : "sell";
-  const other = closer === "buy" ? "sell" : "buy";
+  const closer: StrategyKey = dist(pj.sides.short) <= dist(pj.sides.long) ? "short" : "long";
+  const other: StrategyKey = closer === "short" ? "long" : "short";
   return (
-    <div className={`ck-proj ${closer}`}>
+    <div className="ck-proj buy">
       <div className="ck-proj-h">
-        <b>Projection · closer scenario: {closer === "buy" ? "BUY" : "SELL"}</b>
+        <b>Projection · closer scenario: {TAG[closer]}</b>
         <small>closes from {price(lo)} to {price(hi)} (±{pj.range_atr} daily ATR) tested; closer to {isNum(live) ? "the live price" : "the close"}</small>
       </div>
-      {(["buy", "sell"] as const).map((s) => inZone(pj[s], live) && (
-        <IntradayTrigger key={s} side={s} v={pj[s]!} live={live!} unit={unit} />
+      {(["short", "long"] as const).map((s) => inZone(pj.sides[s], live) && (
+        <IntradayTrigger key={s} side={s} v={pj.sides[s]!} live={live!} unit={unit} />
       ))}
-      <ScenarioLine side={closer} v={pj[closer]!} live={live} main />
-      {pj[other]
-        ? <ScenarioLine side={other} v={pj[other]!} live={live} main={false} />
-        : <div className="ck-proj-s muted">No {other === "buy" ? "BUY" : "SELL"} within ±{pj.range_atr} ATR.</div>}
+      <ScenarioLine side={closer} v={pj.sides[closer]!} live={live} main />
+      {pj.sides[other]
+        ? <ScenarioLine side={other} v={pj.sides[other]!} live={live} main={false} />
+        : <div className="ck-proj-s muted">No {NAME[other]} within ±{pj.range_atr} ATR.</div>}
       <p className="ta-note ck-proj-note">
-        Decisions are made on the K line's <b>close</b> (the backtest buys / sells at that close). While the {unit} K line
-        is still forming, the live price is checked against these zones on every tick, so a BUY / SELL can be acted on
-        during the session (provisional until the close). Zones use the bar as it was at analysis time; press Find entry
-        points to refresh them.
+        Decisions are made on the K line's <b>close</b> (the backtest buys at that close). While the {unit} K line is still
+        forming, the live price is checked against these zones on every tick (provisional until the close). Zones use the
+        bar as it was at analysis time; press Find entry points to refresh them.
       </p>
     </div>
   );
@@ -164,13 +192,12 @@ function ProjectionBox({ pj, live, unit }: { pj: Projection; live: number | null
 function IntradayBox({ iv }: { iv: IntradayCheck | null }) {
   if (!iv) return null;
   if (!iv.available) return <div className="ck-intraday"><b>Today's 5-minute check:</b> unavailable — {iv.reason}</div>;
-  const v = (x?: { score: number; verdict: string }) => (x ? `${x.verdict} (${x.score > 0 ? "+" : ""}${x.score})` : "—");
   return (
     <div className="ck-intraday">
       <div className="ck-intraday-h">
         <b>Today's 5-minute check</b> · session {iv.session}, {iv.bars} bars, as of {iv.asof} ET
         {isNum(iv.day_change_pct) && <> · day {iv.day_change_pct > 0 ? "+" : ""}{iv.day_change_pct.toFixed(2)}%</>}
-        <span className="ck-scores">BUY: <b>{v(iv.buy)}</b> · SELL: <b>{v(iv.sell)}</b></span>
+        <span className="ck-scores">BUY: <b>{iv.buy ? `${iv.buy.verdict} (${iv.buy.score > 0 ? "+" : ""}${iv.buy.score})` : "—"}</b></span>
       </div>
       <table className="grid ck-checks">
         <tbody>
@@ -179,7 +206,7 @@ function IntradayBox({ iv }: { iv: IntradayCheck | null }) {
               <td className="l">{c.label}</td>
               <td>{c.detail}</td>
               <td className={`l sig ${c.signal > 0 ? "up" : c.signal < 0 ? "down" : ""}`}>
-                {c.signal > 0 ? "▲ supports BUY" : c.signal < 0 ? "▼ supports SELL" : "– neutral"}
+                {c.signal > 0 ? "▲ supports BUY" : c.signal < 0 ? "▼ against BUY" : "– neutral"}
               </td>
             </tr>
           ))}
@@ -198,13 +225,9 @@ interface Props {
 
 export function CurrentKPanel({ r, intraday, livePrice }: Props) {
   const buy = r.targets.short;
-  const sell = r.targets.tp_short;
   const cb = buy.current;
-  const ca = r.targets.accum?.current ?? null;   // BUY for the sell-signal strategy
-  const cs = sell.current;
-  if (!cb || !cs) return null;
-  const db = decisionText("buy", cb, intraday);
-  const ds = decisionText("sell", cs, intraday);
+  if (!cb) return null;
+  const db = shortText(cb, intraday);
   const status = cb.signal && isNum(livePrice) ? liveStatus(cb, livePrice) : null;
   return (
     <div className="ck">
@@ -220,7 +243,8 @@ export function CurrentKPanel({ r, intraday, livePrice }: Props) {
           <div className={`ck-decision ${db.tone}`}>
             <b>{db.title}</b><small>{db.sub}{!buy.stats.reliable && " · model had no reliable edge for this stock"}</small>
           </div>
-          <div className="ck-prob">Model P(profit-take first) <b>{pct(cb.prob)}</b> vs threshold {pct(cb.threshold)} · base rate {pct(cb.base_rate)}</div>
+          <div className="ck-prob">Model P(profit-take first within {cb.horizon_days} sessions) <b>{pct(cb.prob)}</b> vs
+            threshold {pct(cb.threshold)} · base rate {pct(cb.base_rate)}</div>
           {cb.signal && (
             <>
               <table className="kv ck-plan">
@@ -228,9 +252,9 @@ export function CurrentKPanel({ r, intraday, livePrice }: Props) {
                   <tr><th>Entry</th><td>{price(cb.entry)}</td><th>Chase limit</th><td>{price(cb.chase_limit)}</td></tr>
                   <tr>
                     <th>Profit-take</th>
-                    <td className="up">{price(cb.target)} <small className="lvl-basis">+{cb.tp_atr?.toFixed(2)} ATR · {cb.target_basis}</small></td>
+                    <td className="up">{price(cb.target)} <small className="lvl-basis">+{cb.tp_atr?.toFixed(2)} ATR</small></td>
                     <th>Stop-loss</th>
-                    <td className="down">{price(cb.stop)} <small className="lvl-basis">−{cb.sl_atr?.toFixed(2)} ATR · {cb.stop_basis}</small></td>
+                    <td className="down">{price(cb.stop)} <small className="lvl-basis">−{cb.sl_atr?.toFixed(2)} ATR</small></td>
                   </tr>
                   <tr>
                     <th>Daily ATR</th><td>{price(cb.atr)}</td>
@@ -241,42 +265,18 @@ export function CurrentKPanel({ r, intraday, livePrice }: Props) {
               {status && <div className={`ck-live ${status.tone}`}>{status.text}</div>}
               <p className="ta-note">
                 Entry = the K line's price when the model decided. Enter at or below the chase limit (entry + {r.chase_atr} ATR);
-                exit at the profit-take, the stop-loss, a SELL signal while in profit, or after {cb.horizon_days} trading
-                sessions (the most a BUY is held).
+                exit at the profit-take or the stop-loss - no time limit, the BUY is held until one is hit.
               </p>
             </>
-          )}
-          {ca && (
-            <div className={`ck-accum ${ca.signal ? "on" : ""}`}>
-              <span className="mark-chip mark-accum">BUY S</span>{" "}
-              <b>{ca.signal ? "BUY for the sell-signal strategy" : "No BUY for the sell-signal strategy"}</b>
-              <small>
-                {" "}· model P(profit at the next SELL) {pct(ca.prob)} vs threshold {pct(ca.threshold)}
-                {!ca.setup && " · no rebound / trend setup on this bar"}
-              </small>
-            </div>
           )}
           <Checklist title="Rebound (falling momentum easing)" s={r.setups_now.rebound} />
           <Checklist title="Trend (clear bullish trend)" s={r.setups_now.trend} />
         </div>
-        <div className="ck-box">
-          <div className={`ck-decision ${ds.tone}`}>
-            <b>{ds.title}</b><small>{ds.sub}{!sell.stats.reliable && " · model had no reliable edge for this stock"}</small>
-          </div>
-          <div className="ck-prob">Model P(pullback first) <b>{pct(cs.prob)}</b> vs threshold {pct(cs.threshold)} · base rate {pct(cs.base_rate)}</div>
-          {cs.signal && (
-            <table className="kv ck-plan">
-              <tbody>
-                <tr><th>Price</th><td>{price(cs.entry)}</td><th>Pullback to</th><td className="down">{price(cs.target)}</td></tr>
-              </tbody>
-            </table>
-          )}
-          <Checklist title="Interim top (bullish momentum easing)" s={r.setups_now.top} />
-        </div>
+        <LongBox l={r.long} s={r.setups_now.rebound} />
       </div>
       <IntradayBox iv={intraday} />
       <p className="ta-note">
-        The model decision uses the K line as it was when you pressed <b>Find entry points</b>; press it again to re-decide
+        The decisions use the K line as it was when you pressed <b>Find entry points</b>; press it again to re-decide
         as the live K line develops.
       </p>
     </div>

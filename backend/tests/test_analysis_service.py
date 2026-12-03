@@ -57,14 +57,11 @@ def test_align_modes():
     assert align(daily, week, "week_end")["x"].tolist() == [3.0]
 
 
-@pytest.mark.parametrize("tf, rng, start, bracket", [("1Day", "5Y", "2016-01-04T00:00:00Z", "fixed"),
-                                                      ("1Day", "1Y", "2016-01-04T00:00:00Z", "optimal"),
-                                                      ("1Hour", "1M", "2025-06-01T00:00:00Z", "optimal")])
-def test_compute_payload(monkeypatch, tf, rng, start, bracket):
+@pytest.mark.parametrize("tf, rng, start", [("1Day", "5Y", "2016-01-04T00:00:00Z"),
+                                             ("1Day", "1Y", "2016-01-04T00:00:00Z"),
+                                             ("1Hour", "1M", "2025-06-01T00:00:00Z")])
+def test_compute_payload(monkeypatch, tf, rng, start):
     monkeypatch.setattr(svc, "MIN_RETRAIN_EVERY", 126)
-    from backend.app.quant import optimize as qo
-    monkeypatch.setattr(qo, "GRID_TP", (1.5, 2.0))     # a small grid keeps the test fast (default 1.5 / 1.0 inside)
-    monkeypatch.setattr(qo, "GRID_SL", (0.75, 1.0))
     df, session = frame(tf, start)
     if tf != "1Day":  # regular-hours bars only, like the chart
         et = df.index.tz_convert(ET)
@@ -75,132 +72,122 @@ def test_compute_payload(monkeypatch, tf, rng, start, bracket):
     now = pd.Timestamp.now(tz=ET)
     start_view, end_view = svc.display_window(rng, None, None, now)
     r = svc.compute("TEST", df, session, daily, factors, rng=rng, tf=tf, intraday=tf != "1Day",
-                    display_start=start_view, display_end=end_view, tp_atr=2.0, sl_atr=0.8, bracket=bracket)
-    assert r["params"]["tp_atr"] == 2.0
-    if bracket == "fixed":
-        assert r["targets"]["short"]["spec"]["target_atr"] == 2.0
-    assert r["params"]["bracket"] == bracket and r["targets"]["short"]["spec"]["bracket"] == bracket
-    buys = r["targets"]["short"]["signals"]
+                    display_start=start_view, display_end=end_view, tp_atr=2.0, sl_atr=0.8)
+    assert set(r["targets"]) == {"short"}
+    t = r["targets"]["short"]
+    assert r["params"]["tp_atr"] == 2.0 and t["spec"]["target_atr"] == 2.0 and t["spec"]["stop_atr"] == 0.8
+    assert t["spec"]["horizon"] == 5 and t["trades"]["rules"]["time_limit"] is False
+    buys = t["signals"]
     for s in buys:
-        assert {"tp_atr", "sl_atr", "target_basis", "stop_basis"} <= set(s)
-        if bracket == "fixed":
-            assert s["tp_atr"] == pytest.approx(2.0, abs=0.02) and s["sl_atr"] == pytest.approx(0.8, abs=0.02)
-        else:   # every decision uses one of the grid's combinations
-            assert any(abs(s["tp_atr"] - tp) < 0.02 and abs(s["sl_atr"] - sl) < 0.02
-                       for tp in qo.GRID_TP for sl in qo.GRID_SL), (s["tp_atr"], s["sl_atr"])
-            assert s["target_basis"] == "optimized"
-    if bracket == "optimal":
-        o = r["params"]["optimization"]
-        assert len(o["grid"]) == len(qo.GRID_TP) * len(qo.GRID_SL) and o["choices"]
-        assert (o["current"]["tp"], o["current"]["sl"]) in [(g["tp"], g["sl"]) for g in o["grid"]]
-        spec = r["targets"]["short"]["spec"]
-        assert (spec["target_atr"], spec["stop_atr"]) == (o["current"]["tp"], o["current"]["sl"])
-        assert "strategy" in o and o["strategy"]["trades"] >= 0
-        cur = r["targets"]["short"]["current"]
-        assert abs(cur["tp_atr"] - o["current"]["tp"]) < 0.02 and abs(cur["sl_atr"] - o["current"]["sl"]) < 0.02
-    for key, t in r["targets"].items():         # every decision explains itself
-        for s in t["signals"]:
-            w = s["why"]
-            assert set(w["setups"]) == ({"top"} if key == "tp_short" else {"rebound", "trend"})
-            assert w["setups"].get(s["setup"], {"active": True})["active"]       # its setup held on that bar
-            assert w["factors"] and {f["group"] for f in w["factors"]} <= set(GROUPS.values())
-            assert any(v["label"] == "RSI(14)" for v in w["values"])
+        assert s["tp_atr"] == pytest.approx(2.0, abs=0.02) and s["sl_atr"] == pytest.approx(0.8, abs=0.02)
+        assert s["target"] > s["entry"] > s["stop"]
+        tr = s["trade"]
+        assert tr["status"] in ("closed", "open")
+        if tr["status"] == "closed":                    # no time limit: only the profit-take or the stop-loss
+            assert tr["reason"] in ("target", "stop")
+        w = s["why"]                                    # every decision explains itself
+        assert set(w["setups"]) == {"rebound", "trend"} and w["setups"][s["setup"]]["active"]
+        assert w["factors"] and {f["group"] for f in w["factors"]} <= set(GROUPS.values())
+        assert any(v["label"] == "RSI(14)" for v in w["values"])
+    assert {"reliable", "verdict", "base_rate", "auc", "signals", "hit_rate"} <= set(t["stats"])
+    assert t["current"] is not None and 0 <= t["current"]["prob"] <= 1
+    rec = t["current"]["recent"]          # momentum: today's model on the last K lines, ending at the current one
+    assert len(rec) == svc.MOMENTUM_BARS and rec[-1]["date"] == t["current"]["date"]
+    assert rec[-1]["prob"] == t["current"]["prob"]
+    bar_times = set(svc.et_epoch(df.index).tolist())
+    times = [s["time"] for s in buys]
+    assert times == sorted(times) and set(times) <= bar_times   # markers land on the chart's bars
+
+    # long-term BUY: (rebound AND reward >= 2x risk) OR panic selling (daily RSI < 30 AND VIX >= 25), held
+    lg = r["long"]
+    assert lg["spec"]["min_rr"] == 2.0 and lg["spec"]["panic_rsi"] == 30 and lg["spec"]["panic_vix"] == 25
+    ltimes = [s["time"] for s in lg["signals"]]
+    assert ltimes == sorted(ltimes) and set(ltimes) <= bar_times
+    for s in lg["signals"]:
+        if s["setup"] == "panic":
+            assert s["panic"] and s["why"]["setups"]["panic"]["active"]
+            assert all(c["ok"] for c in s["why"]["setups"]["panic"]["checks"])
+            if tf == "1Day":    # weekly: any panic day in the week; intraday: the previous day's values
+                assert s["rsi"] < 30 and s["vix"] >= 25
+        else:
+            assert s["setup"] == "rebound" and s["rr"] >= 2.0 and s["why"]["setups"]["rebound"]["active"]
+            assert s["reward"] == pytest.approx(s["rr"] * s["risk"], rel=0.02, abs=0.02)
+        assert s["stop"] <= s["entry"] <= s["target"] and s["held"]["days"] >= 0
+    assert lg["summary"]["decisions"] == len(lg["signals"])
+    assert lg["current"] is not None and "i" not in lg["current"]
+
+    # backtests: over the model-check window, the default settings reproduce the analysis' decisions exactly
     from backend.app.quant import backtest as qbt
     run = r["_backtest"]
-    assert all(c["setup"] in ("rebound", "trend") and 0 <= c["prob"] <= 1 for c in run["candidates"])
-    # default thresholds = the model's own: the backtest reproduces the analysis' BUY and SELL decisions exactly
-    default = qbt.backtest(run, n=qbt.MAX_DECISIONS)
-    buy_dates = [s["date"] for s in r["targets"]["short"]["signals"]][-qbt.MAX_DECISIONS:]
-    if default["variants"]["with_bracket"]["result"]:
-        assert [t["buy_date"] for t in default["variants"]["with_bracket"]["result"]["trades"]][::-1] == buy_dates
-    acc_dates = [s["date"] for s in r["targets"]["accum"]["signals"]][-qbt.MAX_DECISIONS:]
-    if default["variants"]["sell_only"]["result"]:
-        assert [t["buy_date"] for t in default["variants"]["sell_only"]["result"]["trades"]][::-1] == acc_dates
-    assert default["sell_decisions"] == len(r["targets"]["tp_short"]["signals"])
-    out = qbt.backtest(run, n=10, setups="both", min_prob=0.0, sizing="usd")
-    if out["variants"]["sell_only"]["result"]:
-        res = out["variants"]["sell_only"]["result"]
-        assert res["decisions"] == min(10, out["variants"]["sell_only"]["pool"]["both"]["qualified"])
-        sm = res["summary"]
-        assert sm["lots"] == res["decisions"] and "ytd" in sm
-        # weekly DCA with the same money, from the first BUY to the last bar
-        assert res["dca"]["cost"] == sm["invested"] and res["dca"]["buys"] >= 1
-        assert all(b["i"] >= 0 for b in run["weekly"]) and len({b["date"][:10] for b in run["weekly"]}) == len(run["weekly"])
+    bars = run["bars"]
+    assert len(bars["date"]) == len(df) and bars["date"][-1] == r["asof"]
+    assert all(c["setup"] in ("rebound", "trend") and 0 <= c["prob"] <= 1 for c in run["short_candidates"])
+    w0 = bars["date"].index(r["window"]["start"])
+    w1 = bars["date"].index(r["window"]["end"]) + 1
+    assert run["first"] <= w0                                   # out-of-sample history reaches before the window
+    st = qbt.backtest(run, w0, w1)["strategies"]
+    if st["short"]:
+        assert [x["buy_date"] for x in st["short"]["trades"]][::-1] == [s["date"] for s in buys]
+    if st["long"]:
+        assert [x["buy_date"] for x in st["long"]["trades"]][::-1] == [s["date"] for s in lg["signals"]]
+        assert st["long"]["summary"]["closed"] == 0
+    if st["combined"]:
+        assert st["combined"]["summary"]["lots"] == sum(st[k]["summary"]["lots"] for k in ("long", "short") if st[k])
+        sm = st["combined"]["summary"]
+        dc = st["combined"]["dca"]
+        assert dc["cost"] == sm["invested"] and dc["buys"] >= 1 and dc["day"] in qbt.WEEKDAYS
+        assert dc["first_buy_date"] >= r["window"]["start"][:10] and dc["last_buy_date"] <= r["asof"][:10]
+        assert dc["pnl"] == max(d["pnl"] for d in st["combined"]["dca_days"])
+        assert all(st[k]["start_date"] == r["window"]["start"] for k in qbt.STRATEGIES if st[k])   # one period
+    # the analysis' own numbers count only the model check's folds
+    assert t["stats"]["folds"] == r["training"]["targets"]["short"]["folds"]
+    assert r["training"]["targets"]["short"]["first"]["predicts_from"] >= r["window"]["start"]
+    full = qbt.backtest(run, run["first"], len(bars["date"]))["strategies"]
+    if st["short"] and full["short"]:
+        assert full["short"]["decisions"] >= st["short"]["decisions"]
+
     assert len(r["k_momentum"]) == svc.MOMENTUM_BARS and r["k_momentum"][-1]["rsi"] is not None
     tr = r["training"]
-    assert tr["data"]["bars"] == len(df) and tr["train_bars"] == svc.TRAIN_BARS
-    for key in ("short", "tp_short"):
-        t = tr["targets"][key]
-        cur = t["current"]
-        assert cur["rows"] <= svc.TRAIN_BARS and cur["start"] <= cur["end"] <= tr["data"]["end"]
-        if t["first"]:
-            f = t["first"]
-            assert f["end"] < f["predicts_from"]                                   # no look-ahead
-            if key == "accum" or (key == "short" and bracket == "fixed"):  # SELL / optimizer start earlier
-                assert f["predicts_from"] >= r["window"]["start"]
-            assert f["rows"] >= tr["min_train"]
+    assert tr["data"]["bars"] == len(df) and tr["train_bars"] == svc.TRAIN_BARS and set(tr["targets"]) == {"short"}
+    cur = tr["targets"]["short"]["current"]
+    assert cur["rows"] <= svc.TRAIN_BARS and cur["start"] <= cur["end"] <= tr["data"]["end"]
+    first = tr["targets"]["short"]["first"]
+    if first:
+        assert first["end"] < first["predicts_from"] and first["predicts_from"] >= r["window"]["start"]  # no look-ahead
+        assert first["rows"] >= tr["min_train"]
     pj = r["projection"]
     if pj:
-        assert pj["closer"] in ("buy", "sell", None)
-        for side in ("buy", "sell"):
-            v = pj[side]
+        assert pj["closer"] in ("short", "long", None) and set(pj["sides"]) == {"short", "long"}
+        for v in pj["sides"].values():
             if v and not v["now"]:
                 assert abs(v["move_atr"]) <= 3.0 + 1e-9 and v["zone"][0] <= v["price"] <= v["zone"][1]
-                assert v["prob"] >= v["threshold"]
-        if pj["buy"] and not pj["buy"]["now"]:
-            assert pj["buy"]["target"] > pj["buy"]["price"] > pj["buy"]["stop"]
+        v = pj["sides"]["short"]
+        if v and not v["now"]:
+            assert v["prob"] >= v["threshold"] and v["target"] > v["price"] > v["stop"]
+        v = pj["sides"]["long"]
+        if v and not v["now"]:
+            assert v["setup"] == "panic" or (v["rr"] >= 2.0 and v["setup"] == "rebound")
     sim = r["simulation"]
-    # sell-signal BUY model: labelled by profit at the next SELL decision, traded until that SELL
-    acc = r["targets"]["accum"]
-    assert acc["spec"]["label_rule"] == "next_sell" and "proxy_until" in acc
-    # BUY S starts learning about as early as the other models (the setup stands in for SELL before the SELL model)
-    tr_t = r["training"]["targets"]
-    if tr_t["accum"]["first"] and tr_t["tp_short"]["first"]:
-        assert tr_t["accum"]["first"]["predicts_from"] <= r["window"]["end"]
-    sell_dates = {s["date"] for s in r["targets"]["tp_short"]["signals"]}
-    for s in acc["signals"]:
-        assert s["target"] is None and s["stop"] is None
-        if s["trade"]["status"] == "closed":
-            assert s["trade"]["reason"] == "sell decision" and s["trade"]["exit_date"] in sell_dates
-            assert s["outcome"] == ("target" if s["trade"]["return_pct"] > 0 else "stop")
-    if buys:
-        wb = sim["usd"]["with_bracket"]
-        assert wb["buys"] == min(len(buys), 30) and wb["start_date"] == buys[-wb["buys"]]["date"]
-        for sz, v in [(sz, v) for sz in ("usd", "share") for v in ("sell_only", "with_bracket")]:
-            if sim[sz][v] is None:
-                continue
-            sm = sim[sz][v]["summary"]
-            assert sm["lots"] == sim[sz][v]["buys"] and sm["closed"] + sm["open"] == sm["lots"]
-            assert sum(t["lots"] for t in sim[sz][v]["by_setup"].values()) == sm["lots"]  # every BUY has a setup
-            assert sm["total_pnl"] == pytest.approx(sum(t["pnl"] for t in sim[sz][v]["trades"]), abs=0.05)
-            assert all(t["buy_time"] >= sim[sz][v]["start_time"] for t in sim[sz][v]["trades"])
+    if sim:
+        for sz in ("usd", "share"):
+            for k in ("long", "short", "combined"):
+                v = sim[sz][k]
+                if v is None:
+                    continue
+                sm = v["summary"]
+                assert sm["lots"] == v["buys"] and sm["closed"] + sm["open"] == sm["lots"]
+                assert sum(x["lots"] for x in v["by_setup"].values()) == sm["lots"]  # every BUY has a setup
+                assert sm["total_pnl"] == pytest.approx(sum(x["pnl"] for x in v["trades"]), abs=0.05)
+            if sim[sz]["long"]:
+                assert sim[sz]["long"]["summary"]["closed"] == 0
     assert r["timeframe"] == tf and r["window"]["bars"] >= min(svc.MIN_EVAL_BARS, len(df) - 1)
     assert {f["factor"] for f in r["relations"]} == set(FACTORS)
-    assert set(r["targets"]) == {"short", "accum", "tp_short"}
     assert r["window"]["start_time"] <= r["range_window"]["start_time"]   # the trained window covers the range
     rw = r["range_window"]
     assert 0 < rw["bars"] <= r["window"]["bars"]
-    for t in r["targets"].values():
-        in_range = [s for s in t["signals"] if s["in_range"]]
+    for rows in (buys, lg["signals"]):
+        in_range = [s for s in rows if s["in_range"]]
         assert all(s["time"] >= rw["start_time"] for s in in_range)
-        assert all(s["time"] < rw["start_time"] for s in t["signals"] if not s["in_range"])
-        assert t["range_stats"]["signals"] == len(in_range) and t["range_stats"]["bars"] == rw["bars"]
-    bar_times = set(svc.et_epoch(df.index).tolist())
-    for key, t in r["targets"].items():
-        assert t["spec"]["key"] == key
-        assert {"reliable", "verdict", "base_rate", "auc", "signals", "hit_rate"} <= set(t["stats"])
-        assert t["current"] is not None and 0 <= t["current"]["prob"] <= 1
-        rec = t["current"]["recent"]          # momentum: today's model on the last K lines, ending at the current one
-        assert len(rec) == svc.MOMENTUM_BARS and rec[-1]["date"] == t["current"]["date"]
-        assert rec[-1]["prob"] == t["current"]["prob"]
-        times = [s["time"] for s in t["signals"]]
-        assert times == sorted(times) and set(times) <= bar_times   # markers land on the chart's bars
-        up = t["spec"]["direction"] == "up"
-        for s in t["signals"]:
-            if t["spec"]["label_rule"] == "next_sell":    # sell-signal strategy: no profit-take / stop-loss
-                continue
-            assert (s["target"] > s["entry"] > s["stop"]) if up else (s["target"] < s["entry"] < s["stop"])
-            if t["spec"]["kind"] == "entry":
-                assert s["trade"]["status"] in ("closed", "open")
-        if t["spec"]["kind"] == "entry":
-            assert {"signals", "every_day", "buy_hold_pct", "rules"} <= set(t["trades"])
+        assert all(s["time"] < rw["start_time"] for s in rows if not s["in_range"])
+    assert t["range_stats"]["signals"] == len([s for s in buys if s["in_range"]])
+    assert {"signals", "every_day", "buy_hold_pct", "rules"} <= set(t["trades"])

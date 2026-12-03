@@ -1,5 +1,5 @@
 /**
- * "Training dates for this run": the actual date ranges every model of this analysis learned from (shown after each
+ * "Training dates for this run": the actual date ranges the short-term model of this analysis learned from (shown after each
  * retrain), the data used, and a disclaimer.
  */
 import { TF_LABEL } from "../../config/timeframes";
@@ -16,11 +16,7 @@ function length(s: TrainSpan): string {
 export function TrainingDates({ r }: { r: AnalysisResult }) {
   const t = r.training;
   if (!t) return null;
-  const rows = [
-    { key: "short" as const, label: "BUY", chip: "mark-short" },
-    { key: "accum" as const, label: "BUY S", chip: "mark-accum" },
-    { key: "tp_short" as const, label: "SELL", chip: "mark-tp_short" },
-  ];
+  const rows = [{ key: "short" as const, label: "BUY", chip: "mark-short" }];
   const cur = t.targets.short.current;
   const short = cur !== null && cur.days < 365;
   return (
@@ -73,9 +69,9 @@ export function TrainingDates({ r }: { r: AnalysisResult }) {
         </div>
       )}
       <p className="ta-train-disc">
-        <b>Disclaimer:</b> each model learns only from the latest {n(t.train_bars)} bars whose outcome (within the{" "}
-        {r.targets.short.spec.horizon}-session BUY / {r.targets.tp_short.spec.horizon}-session SELL window) was already
-        known before the bars it predicts. Every click of <b>Find entry points</b> retrains on the dates above;
+        <b>Disclaimer:</b> the short-term model learns only from the latest {n(t.train_bars)} bars whose outcome (within
+        the {r.targets.short.spec.horizon}-session window) was already known before the bars it predicts. The long-term
+        BUY L is a rule on past prices and is not trained. Every click of <b>Find entry points</b> retrains on the dates above;
         another day, range or interval uses different dates and can give different decisions. Past results do not
         guarantee future results. Research output, not investment advice.
       </p>

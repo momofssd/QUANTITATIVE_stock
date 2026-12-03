@@ -1,14 +1,15 @@
 /**
- * "Short-term BUY & SELL Analysis" card: progress, marker legend, current K, BUY + SELL cards (chart range + model
- * check), factor relations, method. The decision logs (most recent decisions + simulation) are on the Backtests page.
+ * "BUY Analysis" card: progress, marker legend, current K, the short-term BUY card (model: chart range + model check)
+ * and the long-term BUY L card (rule), factor relations, method. The decision logs and backtests (long-term,
+ * short-term, both) are on the Backtests page.
  */
 import { useEffect, useState } from "react";
-import { BLUE, GREEN, RED } from "../../chart/markers";
+import { BLUE, GREEN, PURPLE, RED } from "../../chart/markers";
 import type { AnalysisApi } from "../../hooks/useAnalysis";
 import { TF_LABEL } from "../../config/timeframes";
-import type { TargetKey } from "../../types/api";
 import { CurrentKPanel } from "./CurrentKPanel";
 import { FactorRelations } from "./FactorRelations";
+import { LongCard } from "./LongCard";
 import { ReadingGuide } from "./ReadingGuide";
 import { TargetCard } from "./TargetCard";
 import { TrainingDates } from "./TrainingDates";
@@ -38,17 +39,16 @@ interface Props {
 export function AnalysisPanel({ a, mismatch, chartRange, onRetrain, livePrice }: Props) {
   const r = a.result;
   if (!r && !a.loading) return null;
-  const card = (k: TargetKey) => (
+  const shortCard = () => (
     <TargetCard
-      t={r!.targets[k]} barUnit={r!.bar_unit} rangeWindow={r!.range_window} window={r!.window}
-      showMarkers={a.visible[k]} onToggle={(on) => a.toggle(k, on)}
-      optimization={k === "short" ? r!.params.optimization : null}
-      bracket={k === "short" ? {
+      t={r!.targets.short} barUnit={r!.bar_unit} rangeWindow={r!.range_window} window={r!.window}
+      showMarkers={a.visible.short} onToggle={(on) => a.toggle("short", on)}
+      bracket={{
         value: a.bracket,
-        used: { mode: r!.params.bracket, tp: r!.params.tp_atr, sl: r!.params.sl_atr },
+        used: { tp: r!.params.tp_atr, sl: r!.params.sl_atr },
         ranges: { tp: r!.params.tp_range, sl: r!.params.sl_range },
         onChange: a.setBracket, onRetrain, busy: a.loading,
-      } : undefined}
+      }}
     />
   );
 
@@ -56,7 +56,7 @@ export function AnalysisPanel({ a, mismatch, chartRange, onRetrain, livePrice }:
     <section className="card analysis-card" id="analysis">
       <div className="card-title">
         <h2>
-          Short-term BUY &amp; SELL Analysis{" "}
+          BUY Analysis · short-term &amp; long-term{" "}
           <small>
             {r ? `${r.symbol} · ${rangeLabel(r.range)} · ${TF_LABEL[r.timeframe]} K-lines · chart range ${r.range_window.start} → ${r.range_window.end} (${r.range_window.bars.toLocaleString()} bars) · as of ${r.asof}` : ""}
           </small>
@@ -74,11 +74,9 @@ export function AnalysisPanel({ a, mismatch, chartRange, onRetrain, livePrice }:
       {a.loading && (
         <div className="ta-loading">
           <div className="spinner" />
-          {a.bracket.mode === "optimal"
-            ? <>Optimizing ATR: retraining the BUY model for 12 profit-take × stop-loss combinations…</>
-            : <>Retraining walk-forward models on this chart's K-lines + Yahoo factors…</>}{" "}
+          Retraining the short-term model walk-forward on this chart's K-lines + Yahoo factors…{" "}
           {a.startedAt && <Elapsed since={a.startedAt} />}
-          <small>{a.bracket.mode === "optimal" ? "Usually 40–90 seconds." : "Usually 5–30 seconds depending on the interval."}</small>
+          <small>Usually 5–30 seconds depending on the interval.</small>
         </div>
       )}
 
@@ -86,11 +84,10 @@ export function AnalysisPanel({ a, mismatch, chartRange, onRetrain, livePrice }:
         <>
           <div className="ta-legend">
             Chart:
-            <span><b className="mark-chip mark-short">BUY</b> entry (profit-take / stop-loss) ▲ below the bar</span>
-            <span><b className="mark-chip mark-accum">BUY S</b> entry for the sell-signal strategy ▲</span>
-            <span><b className="mark-chip mark-tp_short">SELL</b> take profit ▼ above the bar</span>
-            <span><i className="dot-o" style={{ background: GREEN }} />signal was right</span>
-            <span><i className="dot-o" style={{ background: RED }} />wrong / expired</span>
+            <span><b className="mark-chip mark-short">BUY</b> short-term (profit-take / stop-loss) ▲ below the bar</span>
+            <span><b className="mark-chip mark-long">BUY L</b> long-term (held) ▲ <i className="dot-o" style={{ background: PURPLE }} /></span>
+            <span><i className="dot-o" style={{ background: GREEN }} />BUY: profit-take first</span>
+            <span><i className="dot-o" style={{ background: RED }} />stop-loss first / not reached</span>
             <span><i className="dot-o" style={{ background: BLUE }} />still open</span>
             <label className="check">
               <input type="checkbox" checked={a.visible.exits} onChange={(e) => a.toggle("exits", e.target.checked)} />
@@ -114,12 +111,16 @@ export function AnalysisPanel({ a, mismatch, chartRange, onRetrain, livePrice }:
           )}
           <TrainingDates r={r} />
           <CurrentKPanel r={r} intraday={a.intraday} livePrice={livePrice} />
-          <ReadingGuide buyHold={r.targets.short.spec.horizon} sellHold={r.targets.tp_short.spec.horizon} />
-          <div className="ta-group">Short-term</div>
-          <div className="ta-grid">{card("short")}{card("accum")}{card("tp_short")}</div>
+          <ReadingGuide horizon={r.targets.short.spec.horizon} minRr={r.long.spec.min_rr} />
+          <div className="ta-group">Strategies</div>
+          <div className="ta-grid">
+            {shortCard()}
+            <LongCard l={r.long} rangeWindow={r.range_window} window={r.window}
+              showMarkers={a.visible.long} onToggle={(on) => a.toggle("long", on)} />
+          </div>
           <p className="ta-moved">
-            Decision logs (the most recent BUY, BUY S and SELL decisions) are on the{" "}
-            <a href="#/backtests">Backtests</a> page.
+            Decision logs (the most recent BUY and BUY L decisions) and the backtests (long-term, short-term and both
+            together) are on the <a href="#/backtests">Backtests</a> page.
           </p>
           <FactorRelations relations={r.relations} years={r.window.years} />
           <details className="ta-method">
@@ -128,8 +129,9 @@ export function AnalysisPanel({ a, mismatch, chartRange, onRetrain, livePrice }:
               <li><b>Data:</b> {r.sources.stock} ({TF_LABEL[r.timeframe]}) for {r.symbol}; {r.sources.factors} for{" "}
                 {Object.values(r.sources.factor_tickers).join(", ")} (^IRX, the 13-week T-bill yield, stands in for the Fed rate).
                 Factors are daily; each bar uses {r.method.factor_alignment}.</li>
-              <li><b>Labels:</b> {r.method.atr}. A signal at a day's close succeeds if price moves the ATR target in its direction
-                before moving the ATR stop against it within the horizon; a day touching both counts as a stop.</li>
+              <li><b>Short-term label:</b> {r.method.atr}. A BUY at a bar's close succeeds if price reaches the profit-take
+                before the stop-loss within {r.targets.short.spec.horizon} trading sessions; a bar touching both counts as a
+                stop. The long-term BUY L has no label (a rule).</li>
               <li><b>Model:</b> {r.method.model}; {r.method.features} features (stock trend, momentum, volatility, and its
                 relation to SPY, QQQ, VIX, oil, gasoline and rates).</li>
               <li><b>Validation:</b> {r.method.training}</li>

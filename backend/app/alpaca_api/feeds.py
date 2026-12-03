@@ -72,23 +72,27 @@ def merge_tail(hist: list[dict], live: list[dict]) -> list[dict]:
     return out
 
 
-async def get_bars(symbol: str, timeframe: str, start: str, end: str | None = None, max_bars: int = 20000) -> list[dict]:
-    """Bars with the deepest history the plan allows, plus live data up to now."""
+async def get_bars(symbol: str, timeframe: str, start: str, end: str | None = None, max_bars: int = 20000,
+                   adjustment: str = "split") -> list[dict]:
+    """Bars with the deepest history the plan allows, plus live data up to now.
+    adjustment: "split" (the chart) or "all" (splits + dividends: total-return prices, e.g. for DCA comparisons)."""
     mode = await resolve_feed_mode()
     if mode in ("iex", "sip"):
-        return await market_data.fetch_bars(symbol, timeframe, start, end, feed=mode, max_bars=max_bars)
+        return await market_data.fetch_bars(symbol, timeframe, start, end, feed=mode, max_bars=max_bars,
+                                            adjustment=adjustment)
 
     # Hybrid: SIP up to the delay cutoff, IEX after it.
     cutoff = pd.Timestamp.now(tz="UTC") - SIP_DELAY
     if end and pd.Timestamp(end) <= cutoff:
         return await market_data.fetch_bars(symbol, timeframe, start, end, feed="sip", max_bars=max_bars,
-                                            sip_fallback=False)
+                                            sip_fallback=False, adjustment=adjustment)
     hist: list[dict] = []
     if pd.Timestamp(start) < cutoff:
         hist = await market_data.fetch_bars(symbol, timeframe, start, cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                            feed="sip", max_bars=max_bars, sip_fallback=False)
+                                            feed="sip", max_bars=max_bars, sip_fallback=False, adjustment=adjustment)
     live_start = hist[-1]["t"] if hist else start
-    live = await market_data.fetch_bars(symbol, timeframe, live_start, end, feed="iex", max_bars=max_bars)
+    live = await market_data.fetch_bars(symbol, timeframe, live_start, end, feed="iex", max_bars=max_bars,
+                                        adjustment=adjustment)
     return merge_tail(hist, live)[-max_bars:]
 
 

@@ -1,6 +1,7 @@
 /** REST client for the FastAPI backend. Errors carry the HTTP status and the server's `detail` message. */
 import type {
-  AnalysisResult, Asset, BacktestResult, BacktestSetups, BarsPayload, Clock, Health, IntradayCheck, Quote, SimSizing,
+  AnalysisResult, Asset, BacktestResult, BacktestSetups, BarsPayload, Clock, DcaResult, Health, DropMeasure, IntradayCheck, InvestMode, OptGoal,
+  OptimizeResult, Quote, RangeKey, SimSizing,
 } from "../types/api";
 
 export class ApiError extends Error {
@@ -59,7 +60,6 @@ export interface AnalysisQuery {
   extended?: boolean;
   tp_atr?: number;   // short-term profit-take, x daily ATR
   sl_atr?: number;   // short-term stop-loss, x daily ATR
-  bracket?: "fixed" | "optimal"; // BUY levels: fixed multiples or optimized by backtested profit
   refresh?: boolean;
 }
 
@@ -70,14 +70,22 @@ export const api = {
   quote: (symbol: string) => get<Quote>(`/api/quote/${encodeURIComponent(symbol)}`),
   bars: (symbol: string, query: BarsQuery, signal?: AbortSignal) =>
     get<BarsPayload>(`/api/bars/${encodeURIComponent(symbol)}`, { ...query }, signal),
-  /** Entry / take-profit analysis retrained on the chart's range + interval (~5-30 s). */
+  /** Short-term (model) + long-term (rule) BUY analysis retrained on the chart's range + interval (~5-30 s). */
   analysis: (symbol: string, query: AnalysisQuery, signal?: AbortSignal) =>
     get<AnalysisResult>(`/api/analysis/${encodeURIComponent(symbol)}`, { ...query }, signal),
   /** Backtest scenarios on a training run (run_id from the analysis). */
-  backtest: (runId: string, q: { n: number; setups: BacktestSetups; min_prob?: number; sell_min_prob?: number;
-    sizing: SimSizing; max_shares?: number },
+  backtest: (runId: string, q: { period: RangeKey; start?: string; end?: string; setups: BacktestSetups;
+    min_prob?: number; min_rr?: number; sizing: SimSizing; sma_len?: number; sma_below?: number; sma_above?: number },
     signal?: AbortSignal) =>
     get<BacktestResult>(`/api/backtest/${encodeURIComponent(runId)}`, { ...q }, signal),
+  /** Portfolio Strategy: weekly DCA of a mix ("AAPL:60,MSFT:40") vs 100% SPY and 100% QQQ. */
+  portfolioDca: (q: { holdings: string; years: number; mode: InvestMode; amount?: number; weekday?: string; lump?: number },
+    signal?: AbortSignal) =>
+    get<DcaResult>("/api/portfolio/dca", { ...q }, signal),
+  /** The best weights of 2-10 stocks for a goal under weekly DCA, with a 70/30 holdout check (~1-10 s). */
+  portfolioOptimize: (q: { symbols: string; amount: number; years: number; weekday: string; goal: OptGoal; mode: InvestMode;
+    max_dd?: number; measure?: DropMeasure },
+    signal?: AbortSignal) => get<OptimizeResult>("/api/portfolio/optimize", { ...q }, signal),
   /** Today's 5-minute check for the current K line (cheap). */
   intraday: (symbol: string) => get<IntradayCheck>(`/api/analysis/${encodeURIComponent(symbol)}/intraday`),
 };

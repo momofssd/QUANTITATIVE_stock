@@ -1,14 +1,14 @@
 /**
- * "Momentum vs previous K lines" (Current K panel): is the current K line moving toward a BUY or a SELL compared
- * with the K lines before it? Each model's P on the last K lines - all scored by TODAY's model, so the change comes
- * from the K lines, not from a retrain - against its threshold, plus RSI / MACD price momentum and an overall verdict.
+ * "Momentum vs previous K lines" (Current K panel): is the current K line moving toward a short-term BUY compared
+ * with the K lines before it? The model's P on the last K lines - all scored by TODAY's model, so the change comes
+ * from the K lines, not from a retrain - against its threshold, plus RSI / MACD price momentum and a verdict.
  */
 import { MARK } from "../../chart/markers";
 import type { AnalysisResult, CurrentSignal, TargetKey } from "../../types/api";
 
 const LOOK = 5;          // compare with the K line this many bars back
 const MOVE = 0.02;       // a model's P must move at least 2 pts to count as moving
-const VERDICT = 3;       // overall: BUY push minus SELL push of at least 3 pts
+const VERDICT = 3;       // overall: the BUY model's P moved at least 3 pts
 
 const pts = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(1)}`;
 const pc = (v: number) => `${Math.round(v * 100)}%`;
@@ -52,21 +52,14 @@ function Spark({ c, side }: { c: CurrentSignal; side: "buy" | "sell" }) {
 }
 
 export function MomentumBox({ r }: { r: AnalysisResult }) {
-  const rows: Row[] = ([
-    ["short", "BUY", "buy"], ["accum", "BUY S", "buy"], ["tp_short", "SELL", "sell"],
-  ] as const).flatMap(([key, label, side]) => {
-    const c = r.targets[key]?.current;
-    return c && c.recent?.length ? [{ key, label, side, c }] : [];
-  });
+  const c0 = r.targets.short?.current;
+  const rows: Row[] = c0 && c0.recent?.length ? [{ key: "short", label: "BUY", side: "buy", c: c0 }] : [];
   if (rows.length === 0) return null;
-  const buyRows = rows.filter((x) => x.side === "buy");
-  const sellRow = rows.find((x) => x.side === "sell");
-  const buyPush = buyRows.reduce((a, x) => a + stats(x.c).d5, 0) / Math.max(1, buyRows.length);
-  const sellPush = sellRow ? stats(sellRow.c).d5 : 0;
-  const score = (buyPush - sellPush) * 100;
-  const verdict = score >= VERDICT ? { tone: "buy", text: "Momentum is moving toward BUY" }
-    : score <= -VERDICT ? { tone: "sell", text: "Momentum is moving toward SELL" }
-      : { tone: "flat", text: "No clear shift toward BUY or SELL" };
+  const buyPush = stats(rows[0].c).d5;
+  const score = buyPush * 100;
+  const verdict = score >= VERDICT ? { tone: "buy", text: "Momentum is moving toward a short-term BUY" }
+    : score <= -VERDICT ? { tone: "sell", text: "Momentum is moving away from a short-term BUY" }
+      : { tone: "flat", text: "No clear shift toward or away from a short-term BUY" };
 
   const km = r.k_momentum ?? [];
   const kNow = km[km.length - 1];
@@ -80,8 +73,8 @@ export function MomentumBox({ r }: { r: AnalysisResult }) {
       <div className="mom-h">
         <b>{verdict.text}</b>
         <small>
-          compared with the previous K lines (last {rows[0].c.recent.length}, all scored by today's models) · BUY models
-          {" "}{pts(buyPush)} pts vs SELL {pts(sellPush)} pts over the last {LOOK} K lines
+          compared with the previous K lines (last {rows[0].c.recent.length}, all scored by today's model) · BUY model
+          {" "}{pts(buyPush)} pts over the last {LOOK} K lines
         </small>
       </div>
       <div className="table-scroll">
@@ -117,8 +110,8 @@ export function MomentumBox({ r }: { r: AnalysisResult }) {
           {rsiDir !== null && <> ({rsiDir >= 0 ? "up" : "down"} {Math.abs(rsiDir).toFixed(1)} vs {LOOK} K ago)</>}
           {" "}· MACD histogram <b>{kNow.macd_hist_atr?.toFixed(2) ?? "—"} ATR</b>
           {macdDir !== null && <> ({macdDir >= 0 ? "rising" : "falling"} vs the previous K)</>}.
-          {" "}For BUY / BUY S a rising P is toward buying; for SELL a rising P is toward selling. A BUY / SELL still needs
-          its setup on the K line.
+          {" "}A rising P is toward a short-term BUY; a BUY still needs its setup on the K line. (The long-term BUY L
+          is a rule on reward / risk, shown below.)
         </p>
       )}
     </div>

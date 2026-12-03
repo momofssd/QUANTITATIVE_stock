@@ -6,6 +6,7 @@ import {
 } from "../../chart/markers";
 import { feedName } from "../../config/feeds";
 import { TF_LABEL } from "../../config/timeframes";
+import type { YearReturn } from "../../hooks/useAnnualReturns";
 import type { BarsState, ChartOverlay } from "../../hooks/useBars";
 import type { ChartSettings } from "../../hooks/useChartSettings";
 import { barTime, dirClass, pct, price, signed } from "../../lib/format";
@@ -21,6 +22,7 @@ function RangeBadge({ rc }: { rc: RangeChange }) {
     </span>
   );
 }
+import { AnnualReturns } from "./AnnualReturns";
 import { ChartToolbar } from "./ChartToolbar";
 import { PriceChart, type PriceChartHandle } from "./PriceChart";
 
@@ -68,6 +70,8 @@ interface Props {
   onAnalyze: () => void;
   /** BUY setup filter; null while no analysis markers are on the chart. */
   buyFilter: BuyFilterProps | null;
+  /** Last 10 calendar years' returns (null until loaded). */
+  annual: { rows: YearReturn[] | null; loading: boolean };
 }
 
 function chartNote(bars: BarsState | null): string {
@@ -83,7 +87,7 @@ function chartNote(bars: BarsState | null): string {
 }
 
 export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
-  { settings, bars, overlay, busyNote, onNeedOlder, onDateError, markers, priceLines, analyzing, onAnalyze, buyFilter },
+  { settings, bars, overlay, busyNote, onNeedOlder, onDateError, markers, priceLines, analyzing, onAnalyze, buyFilter, annual },
   ref,
 ) {
   const p = bars?.payload.params;
@@ -111,6 +115,7 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
         markers={markers} priceLines={priceLines}
         onNeedOlder={onNeedOlder} onRange={setRange}
       />
+      <AnnualReturns rows={annual.rows} loading={annual.loading} />
     </section>
   );
 });

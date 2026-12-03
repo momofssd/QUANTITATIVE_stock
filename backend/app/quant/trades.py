@@ -1,4 +1,4 @@
-"""Trade simulation for entry signals: where would profit have been taken (or the loss cut)?
+"""Trade simulation for BUY signals: where would profit have been taken (or the loss cut)?
 
 A long trade opens at the signal bar's close. Each following bar, in this order:
   1. low  <= stop    -> exit at the stop (or at the open if it gapped below)          "stop" / "trailing stop"
@@ -7,8 +7,10 @@ A long trade opens at the signal bar's close. Each following bar, in this order:
   3. (only if trail_after_atr > 0) at the close: once the close is trail_after_atr x ATR above entry, the stop
      trails the highest close by trail_atr x ATR (never moves down)
   4. (only if a take-profit signal array is given) take-profit signal at the close while in profit -> exit at close
-  5. last bar of the horizon -> exit at the close                                              "time limit"
-Short-term entries are plain bracket orders (steps 1, 2, 5). ATR is fixed at entry. Returns are before costs.
+  5. last bar of the horizon -> exit at the close (only when `complete`)                        "time limit"
+Short-term BUYs are plain bracket orders with no time limit (steps 1, 2): the analysis passes the last bar as `end`
+and complete=False, so a trade that has hit neither level is still open. ATR is fixed at entry. Returns are before
+costs.
 """
 from __future__ import annotations
 
@@ -17,9 +19,8 @@ import numpy as np
 from .targets import TargetSpec
 
 STOP, TRAIL, TARGET, TP_SIGNAL, TIME = "stop", "trailing stop", "target", "take-profit signal", "time limit"
-SELL_DECISION = "sell decision"   # sell-signal strategy: sold at the next SELL decision (quant/accum.py)
 _NEVER = 1 << 62
-REASONS = (TARGET, TRAIL, TP_SIGNAL, SELL_DECISION, TIME, STOP)
+REASONS = (TARGET, TRAIL, TP_SIGNAL, TIME, STOP)
 
 
 def simulate(i: int, open_, high, low, close, atr_entry: float, spec: TargetSpec, tp_signal: np.ndarray | None,

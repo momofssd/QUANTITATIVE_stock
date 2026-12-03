@@ -92,3 +92,44 @@ def fetch_vix(start: str) -> pd.Series:
         series = series.sort_index()
         _vix_cache.update(at=time.time(), start=start, series=series)
         return series.copy()
+
+
+TR_TTL = 4 * 3600  # seconds
+_tr_cache: dict[str, tuple[float, str, pd.Series]] = {}
+_tr_lock = threading.Lock()
+
+
+def yahoo_symbol(symbol: str) -> str:
+    """Alpaca / exchange ticker -> Yahoo's spelling (share classes use a dash: BRK.B -> BRK-B)."""
+    return symbol.replace(".", "-")
+
+
+def fetch_total_return(symbol: str, start: str) -> pd.Series:
+    """Daily closes adjusted for splits AND dividends (auto_adjust=True: total return) from `start` (YYYY-MM-DD),
+    indexed by (naive) trading date - long look-backs on the Portfolio Strategy page (Alpaca starts in 2016).
+
+    Cached per symbol for TR_TTL. Raises ApiError(404) when Yahoo has no prices for the symbol, 502 if unreachable.
+    """
+    with _tr_lock:
+        hit = _tr_cache.get(symbol)
+        if hit is not None and hit[1] <= start and time.time() - hit[0] < TR_TTL:
+            return hit[2].loc[start:].copy()
+        try:
+            import yfinance as yf
+
+            raw = yf.download(yahoo_symbol(symbol), start=start, interval="1d", auto_adjust=True, progress=False,
+                              threads=False)
+        except Exception as exc:  # noqa: BLE001 - network / parsing issues inside yfinance
+            raise ApiError(502, f"Yahoo Finance request failed: {exc}") from exc
+        if raw is None or raw.empty or "Close" not in raw:
+            raise ApiError(404, f"No daily prices for {symbol} on Yahoo Finance.")
+        close = raw["Close"]
+        if isinstance(close, pd.DataFrame):  # newer yfinance: one column per ticker even for one ticker
+            close = close.iloc[:, 0]
+        series = close.dropna().astype(float)
+        if series.empty:
+            raise ApiError(404, f"No daily prices for {symbol} on Yahoo Finance.")
+        series.index = pd.to_datetime(series.index).tz_localize(None).normalize()
+        series = series.sort_index()
+        _tr_cache[symbol] = (time.time(), start, series)
+        return series.copy()

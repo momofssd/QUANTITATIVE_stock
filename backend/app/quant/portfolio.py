@@ -1,77 +1,52 @@
-"""Simulation over the most recent decisions: buy a lot at every BUY, sell everything at the next SELL.
+"""Simulation of the BUY decisions: every BUY buys a lot; each lot is sold by its own strategy's rule, or held.
 
-Rules (long only, before costs):
-  - every BUY decision buys a new lot at that bar's close, also while already holding:
-      sizing "usd"    $100 worth (fractional shares)
-      sizing "share"  1 share
-  - the next SELL decision sells everything held (all open lots) at that bar's close
-  - variant "with_bracket": each lot is also sold on its own at its BUY's profit-take / stop-loss, or at the close
-    when its holding window (20 sessions) ends - whichever comes first, if before the next SELL (a profit-take /
-    stop-loss is intrabar, so before a SELL at the same bar's close; filled at the level or at the open on a gap)
-  - lots still held at the end are valued at the last close ("open")
-  - optional cap (max_shares): a BUY that would take the shares held above the cap is skipped (logged in
-    "skipped"); holdings drop when lots are sold, so BUYs resume after the next SELL
-A SELL and a BUY on the same bar: the SELL sells what was held before; the BUY then opens a new lot.
-Win rate and P&L are counted per lot, so they split exactly by the setup of the BUY that bought the lot.
+Strategies (long only, before costs):
+  long      long-term BUYs (quant/longterm.py): the lot is held - valued at the last close ("open", unrealized)
+  short     short-term BUYs (the model): the lot is sold at its profit-take or stop-loss, whichever is hit first
+            (intrabar; filled at the level, or at the open on a gap); no time limit - still held until one is hit
+  combined  both of them together: every long-term and every short-term lot, each by its own rule
+Sizing: "usd" = $100 worth per BUY (fractional shares), "share" = 1 share per BUY, times the BUY's "scale" (default 1;
+the Backtests page's optional long-term sizing by SMA: more below the SMA, less above). Every BUY buys, also while
+holding.
+Win rate and realized P&L count the sold lots; open lots are marked to the last close. P&L splits exactly by the setup
+of the BUY that bought the lot (rebound / trend / panic) and, in "combined", by strategy.
 """
 from __future__ import annotations
 
 STAKE = 100.0
-LISTED = 30            # the simulation covers the 30 most recent BUY decisions
-SETUPS = ("rebound", "trend")
+LISTED = 30            # the analysis' own simulation covers each strategy's 30 most recent BUY decisions
+SETUPS = ("rebound", "trend", "panic")   # panic: long-term BUYs into panic selling
 SIZINGS = ("usd", "share")
+STRATEGIES = ("long", "short")
 
-SELL, TARGET, STOP, OPEN = "sell", "target", "stop", "open"
-
-
-def _qty(price: float, sizing: str) -> float:
-    return STAKE / price if sizing == "usd" else 1.0
+TARGET, STOP, OPEN = "target", "stop", "open"
 
 
-def _lot(b: dict, sells: list[dict], last: dict, use_bracket: bool, sizing: str) -> dict:
-    """One lot bought at BUY `b`: sold at the first SELL after it, or (use_bracket) at its own profit-take /
-    stop-loss if that comes first; otherwise still open."""
-    sell = next((s for s in sells if s["i"] > b["i"]), None)       # sells are sorted by bar
-    ex = b.get("exit") if use_bracket else None
-    if ex is not None and (sell is None or ex["i"] <= sell["i"]):
+def _qty(price: float, sizing: str, scale: float = 1.0) -> float:
+    return (STAKE / price if sizing == "usd" else 1.0) * scale
+
+
+def _lot(b: dict, last: dict, sizing: str) -> dict:
+    """One lot bought at BUY `b`: sold at its exit (b["exit"], short-term profit-take / stop-loss) or still held -
+    also when that exit comes after `last` (the end of a backtest period)."""
+    ex = b.get("exit")
+    if ex is not None and ex["i"] <= last["i"]:
         at, reason, status = ex, ex["reason"], "closed"
-    elif sell is not None:
-        at, reason, status = sell, SELL, "closed"
     else:
         at, reason, status = last, OPEN, "open"
-    qty = _qty(b["price"], sizing)
+    qty = _qty(b["price"], sizing, b.get("scale", 1.0))
     cost = qty * b["price"]
     pnl = qty * at["price"] - cost
     return {
-        "status": status, "reason": reason, "setup": b.get("setup", ""), "prob": b.get("prob"),
+        "status": status, "reason": reason, "strategy": b.get("strategy", ""), "setup": b.get("setup", ""),
+        "prob": b.get("prob"), "rr": b.get("rr"),
+        "scale": b.get("scale", 1.0), "sma": b.get("sma"), "sma_side": b.get("sma_side"),
         "qty": round(qty, 6), "cost": round(cost, 2),
         "buy_time": b["time"], "buy_date": b["date"], "buy_price": round(b["price"], 2),
         "sell_time": at["time"], "sell_date": at["date"], "sell_price": round(at["price"], 2),
         "bars": at["i"] - b["i"], "pnl": round(pnl, 2), "pnl_pct": round(pnl / cost * 100, 2),
         "_buy_i": b["i"], "_exit_i": at["i"],
     }
-
-
-def admit(buys: list[dict], sells: list[dict], last: dict, use_bracket: bool, sizing: str,
-          max_shares: float | None) -> tuple[list[dict], list[dict]]:
-    """The BUYs actually bought under a cap on shares held at once (None = no cap), and the ones skipped
-    (chronological). Lots sold on a bar (SELL at its close, profit-take / stop-loss intrabar) are gone before a
-    BUY at that bar's close."""
-    if max_shares is None:
-        return list(buys), []
-    sells = sorted(sells, key=lambda s: s["i"])
-    taken, skipped, held = [], [], []          # held: (exit bar, still open at the end, qty)
-    for b in buys:
-        lot = _lot(b, sells, last, use_bracket, sizing)
-        on_hand = sum(q for x, still, q in held if still or x > b["i"])
-        if on_hand + lot["qty"] > max_shares + 1e-9:
-            skipped.append({"time": b["time"], "date": b["date"], "price": round(b["price"], 2),
-                            "setup": b.get("setup", ""), "prob": b.get("prob"), "qty": lot["qty"],
-                            "held": round(on_hand, 6)})
-            continue
-        taken.append(b)
-        held.append((lot["_exit_i"], lot["status"] == "open", lot["qty"]))
-    return taken, skipped
 
 
 def _tally(lots: list[dict]) -> dict:
@@ -91,12 +66,15 @@ def _tally(lots: list[dict]) -> dict:
     return {
         "lots": len(lots), "closed": len(closed), "open": len(still), "wins": wins, "losses": len(closed) - wins,
         "win_rate": round(wins / len(closed), 3) if closed else None,
+        # open lots now in profit (the long-term strategy's lots are all open)
+        "open_up": sum(t["pnl"] > 0 for t in still),
         "realized_pnl": round(realized, 2), "open_pnl": round(open_pnl, 2), "total_pnl": round(realized + open_pnl, 2),
         "invested": round(invested, 2),
         # average cost per share: of every share bought, and of the shares still held
         "shares": round(shares, 6), "avg_cost": round(invested / shares, 2) if shares else None,
         "open_shares": round(open_shares, 6), "open_cost": round(open_cost, 2),
         "open_avg_cost": round(open_cost / open_shares, 2) if open_shares else None,
+        "open_return_pct": round(open_pnl / open_cost * 100, 2) if open_cost else None,
         "return_on_invested_pct": round((realized + open_pnl) / invested * 100, 2) if invested else None,
         "avg_pnl": round(realized / len(closed), 2) if closed else None,
         "best_pnl": max((t["pnl"] for t in closed), default=None),
@@ -150,33 +128,30 @@ def _peak(lots: list[dict]) -> tuple[int, float, float]:
     return peak, round(peak_money, 2), round(peak_shares, 6)
 
 
-def run(buys: list[dict], sells: list[dict], last: dict, use_bracket: bool, sizing: str = "usd",
-        year_start: dict | None = None, max_shares: float | None = None) -> dict:
-    """buys:  {i, time, date, price, setup, exit: {i, time, date, price, reason} | None}  (exit = first
-              profit-take / stop-loss hit after the entry, no time limit)
-    sells: {i, time, date, price}
-    last:  {i, time, date, price} = the last bar
-    max_shares: most shares held at once (None = no cap); BUYs over it are skipped
-    """
-    sells = sorted(sells, key=lambda s: s["i"])
-    taken, skipped = admit(buys, sells, last, use_bracket, sizing, max_shares)
-    lots = [_lot(b, sells, last, use_bracket, sizing) for b in taken]
+def run(buys: list[dict], last: dict, sizing: str = "usd", year_start: dict | None = None) -> dict:
+    """buys: {i, time, date, price, setup, strategy, exit: {i, time, date, price, reason} | None} (chronological;
+             exit = the short-term profit-take / stop-loss hit, None = held)
+    last: {i, time, date, price} = the last bar"""
+    lots = [_lot(b, last, sizing) for b in buys]
     peak, peak_money, peak_shares = _peak(lots)
     summary = _tally(lots)
     summary |= {
         "max_lots": peak, "max_capital": peak_money, "max_shares_held": peak_shares,
-        "max_shares": max_shares, "skipped": len(skipped),
         # return on the most money that was ever at work at the same time
         "return_pct": round(summary["total_pnl"] / peak_money * 100, 2) if peak_money else None,
-        "sells_used": len({t["sell_time"] for t in lots if t["reason"] == SELL}),
     }
     if year_start is not None:
         summary["ytd"] = _ytd(lots, year_start)
     by_setup = {name: _tally([t for t in lots if t["setup"] == name]) for name in SETUPS}
+    by_strategy = {name: _tally([t for t in lots if t["strategy"] == name]) for name in STRATEGIES}
+    # sizing by SMA: the lots bought below vs above it (None when it is off)
+    sided = [t for t in lots if t["sma_side"]]
+    by_sma = {side: _tally([t for t in sided if t["sma_side"] == side]) for side in ("below", "above")} if sided else None
     for t in lots:
         del t["_buy_i"], t["_exit_i"]
     # newest first
-    return {"trades": lots[::-1], "summary": summary, "by_setup": by_setup, "skipped": skipped[::-1]}
+    return {"trades": lots[::-1], "summary": summary, "by_setup": by_setup, "by_strategy": by_strategy,
+            "by_sma": by_sma}
 
 
 def _held(cost: float, shares: float, last: dict, **extra) -> dict:
@@ -187,57 +162,67 @@ def _held(cost: float, shares: float, last: dict, **extra) -> dict:
             "pnl": round(value - cost, 2), "pnl_pct": round((value / cost - 1) * 100, 2) if cost else None}
 
 
-def dca(start: dict, weekly: list[dict], last: dict, total: float) -> dict | None:
-    """Weekly dollar-cost averaging with the same money: `total` in equal amounts, bought at the first BUY's close and
-    then at the first close of every later week up to the last bar (weekly = the first bar of each week), held to the
-    last close."""
-    if total <= 0:
+def dca(plan: list[dict], last: dict, total: float) -> dict | None:
+    """Dollar-cost averaging with the same money: `total` in equal amounts, one at every purchase of `plan`
+    ({date, price}: e.g. every Tuesday's session close), held to the last close."""
+    if total <= 0 or not plan:
         return None
-    bars = [start] + [w for w in weekly if start["i"] < w["i"] <= last["i"]]
-    per = total / len(bars)
-    shares = sum(per / b["price"] for b in bars)
-    return _held(total, shares, last, buys=len(bars), per_buy=round(per, 2), last_buy_date=bars[-1]["date"])
+    per = total / len(plan)
+    shares = sum(per / b["price"] for b in plan)
+    return _held(total, shares, last, buys=len(plan), per_buy=round(per, 2), first_buy_date=plan[0]["date"],
+                 last_buy_date=plan[-1]["date"])
 
 
-def _variant(buys: list[dict], sells: list[dict], last: dict, use_bracket: bool, sizing: str,
-             year_start: dict | None = None, limit: int | None = LISTED, max_shares: float | None = None,
-             weekly: list[dict] | None = None) -> dict | None:
+def best_dca(weekly: dict[str, list[dict]], last: dict, total: float) -> tuple[dict | None, list[dict]]:
+    """Weekly DCA on each weekday's schedule (weekday -> purchases): (the best one by P&L + its "day", all of them)."""
+    days = [{"day": day, **d} for day, plan in weekly.items() if (d := dca(plan, last, total))]
+    return (max(days, key=lambda d: d["pnl"]) if days else None), days
+
+
+def _variant(buys: list[dict], last: dict, sizing: str, year_start: dict | None = None,
+             limit: int | None = LISTED, weekly: dict[str, list[dict]] | None = None,
+             start: dict | None = None) -> dict | None:
     """One strategy over the `limit` most recent BUYs (None = all given): the run + its period, counts, baselines.
-    With a cap (max_shares) the baselines use the BUYs actually bought. weekly (the first bar of each week) adds the
-    weekly DCA baseline."""
+    weekly (weekday -> that weekday's session closes in the period) adds the weekly DCA baseline: the best weekday. start = the period's first bar {i, time, date,
+    price} (Backtests page: every baseline starts there, like the period); None = the first BUY."""
+    buys = sorted(buys, key=lambda b: b["i"])
     if limit is not None:
         buys = buys[-limit:]
     if not buys:
         return None
-    start = buys[0]
-    sells = [s for s in sells if s["i"] >= start["i"]]
-    taken, _ = admit(buys, sells, last, use_bracket, sizing, max_shares)
+    start = start or buys[0]
     q0 = _qty(start["price"], sizing)
-    cost_all = sum(_qty(b["price"], sizing) * b["price"] for b in taken)
-    shares_all = sum(_qty(b["price"], sizing) for b in taken)
+    cost_all = sum(_qty(b["price"], sizing, b.get("scale", 1.0)) * b["price"] for b in buys)
+    best, by_day = best_dca(weekly, last, cost_all) if weekly is not None else (None, [])
+    shares_all = sum(_qty(b["price"], sizing, b.get("scale", 1.0)) for b in buys)
     return {
-        **run(buys, sells, last, use_bracket, sizing, year_start, max_shares),
-        "start_time": start["time"], "start_date": start["date"], "buys": len(buys), "sells": len(sells),
+        **run(buys, last, sizing, year_start),
+        "start_time": start["time"], "start_date": start["date"], "buys": len(buys),
         "last_price": round(last["price"], 2),
-        # baselines with the same money (what the BUYs bought): the same BUYs never sold - every lot kept, shares on
-        # hand, what they cost, what they are worth at the last close; all of it at the first BUY; weekly DCA
+        # baselines with the same money (what the BUYs bought), from `start` to the last close: the same BUYs never
+        # sold - every lot kept, shares on hand, what they cost, what they are worth; all of it at `start`; weekly DCA
         "hold_all": _held(cost_all, shares_all, last),
         "lump_sum": _held(cost_all, cost_all / start["price"], last) if cost_all else None,
-        "dca": dca(start, weekly, last, cost_all) if weekly is not None else None,
-        # one lot bought at the first BUY and held
+        "dca": best, "dca_days": by_day,
+        # one lot bought at `start` and held
         "buy_hold": {"pnl": round(q0 * (last["price"] - start["price"]), 2),
                      "pnl_pct": round((last["price"] / start["price"] - 1) * 100, 2)},
     }
 
 
-def simulate_decisions(buys_by_variant: dict[str, list[dict]], sells: list[dict], last: dict) -> dict | None:
-    """Both strategies x both sizings. buys_by_variant: "sell_only" = the sell-signal BUY model's decisions (every
-    BUY adds a lot, the next SELL sells everything); "with_bracket" = the profit-take / stop-loss BUY model's (each
-    lot also sold at its own profit-take / stop-loss / time limit)."""
-    if not any(buys_by_variant.values()):
+def tag(buys: list[dict], strategy: str) -> list[dict]:
+    return [{**b, "strategy": strategy} for b in buys]
+
+
+def simulate_decisions(long_buys: list[dict], short_buys: list[dict], last: dict) -> dict | None:
+    """The analysis' own simulation: each strategy's LISTED most recent BUYs, and both of them together, x both
+    sizings. long_buys / short_buys: the decisions (chronological), short ones with their profit-take / stop-loss
+    exit."""
+    if not long_buys and not short_buys:
         return None
+    lb, sb = tag(long_buys, "long")[-LISTED:], tag(short_buys, "short")[-LISTED:]
     return {
         "stake": STAKE, "listed": LISTED, "end_date": last["date"],
-        **{sz: {v: _variant(buys_by_variant.get(v, []), sells, last, v == "with_bracket", sz)
-                for v in ("sell_only", "with_bracket")} for sz in SIZINGS},
+        **{sz: {"long": _variant(lb, last, sz), "short": _variant(sb, last, sz),
+                "combined": _variant(lb + sb, last, sz, limit=None)} for sz in SIZINGS},
     }

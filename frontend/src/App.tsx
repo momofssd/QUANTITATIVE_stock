@@ -13,6 +13,7 @@ import { BacktestPage } from "./components/backtest/BacktestPage";
 import { ChartCard } from "./components/chart/ChartCard";
 import type { PriceChartHandle } from "./components/chart/PriceChart";
 import { HistoryTable } from "./components/history/HistoryTable";
+import { PortfolioPage } from "./components/portfolio/PortfolioPage";
 import { Banner } from "./components/layout/Banner";
 import { SiteFooter } from "./components/layout/SiteFooter";
 import { SiteHeader } from "./components/layout/SiteHeader";
@@ -22,6 +23,7 @@ import { RecentSymbols } from "./components/quote/RecentSymbols";
 import { DataSource } from "./components/sidebar/DataSource";
 import { KeyStatistics } from "./components/sidebar/KeyStatistics";
 import { useAnalysis } from "./hooks/useAnalysis";
+import { useAnnualReturns } from "./hooks/useAnnualReturns";
 import { useBanner } from "./hooks/useBanner";
 import { isLiveRange, useBars } from "./hooks/useBars";
 import { useChartSettings } from "./hooks/useChartSettings";
@@ -51,6 +53,7 @@ export default function App() {
   const recent = useRecentSymbols(symbol);
 
   const quote = useQuote(symbol, ready, banner.showApiError, banner.clear);
+  const annual = useAnnualReturns(symbol, ready, quote.quote?.price ?? null);
   const barsApi = useBars({ symbol, range, timeframe, from, to, extended, params }, ready, banner.showApiError);
 
   // Entry / take-profit analysis: retrained on exactly the chart being viewed (range, interval, extended hours).
@@ -158,7 +161,8 @@ export default function App() {
       </header>
 
       <main className="wrap">
-        <Banner banner={banner.banner} />
+        {/* a page's own message (source "portfolio-…") shows on that page only */}
+        <Banner banner={banner.banner?.source?.startsWith("portfolio") && page !== "portfolio" ? null : banner.banner} />
         {health && !health.configured && !banner.banner && (
           <Banner banner={{ kind: "error", title: "Alpaca credentials missing.", message: "", envHint: true }} />
         )}
@@ -167,6 +171,11 @@ export default function App() {
           <BacktestPage a={analysis} chart={{ symbol, range, timeframe }} stale={mismatch !== null}
             onTrain={onAnalyze} onError={banner.showApiError} />
         )}
+        {/* Mounted from the start and kept (settings, results) - it runs its defaults the first time it is shown. */}
+        <div hidden={page !== "portfolio"}>
+          <PortfolioPage symbol={symbol} active={page === "portfolio"} onError={banner.showApiError}
+            onOk={banner.clearFrom} />
+        </div>
         {/* The chart page stays mounted (live stream, chart state, training) while Backtests is shown. */}
         <div hidden={page !== "chart"}>
         <QuoteHeader symbol={symbol} quote={quote.quote} stream={stream} marketOpen={marketOpen} />
@@ -180,6 +189,7 @@ export default function App() {
             onDateError={(msg) => (msg ? banner.show({ kind: "warn", message: msg }) : banner.clear())}
             markers={markers} priceLines={priceLines}
             analyzing={analysis.loading} onAnalyze={onAnalyze} buyFilter={buyFilter}
+            annual={annual}
           />
           <aside className="side">
             <KeyStatistics quote={quote.quote} />

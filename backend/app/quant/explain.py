@@ -1,4 +1,4 @@
-"""Why a BUY / SELL decision was made (shown when a decision row is expanded in the UI).
+"""Why a BUY decision was made (shown when a decision row is expanded in the UI).
 
 For one decision bar:
   - model     P(success) of the walk-forward model that made the decision, its threshold and training base rate
@@ -65,10 +65,10 @@ def group_effects(model, medians: np.ndarray, x: np.ndarray, names: list[str], g
     return sorted(out, key=lambda r: -abs(r["delta"]))
 
 
-def explain_decision(wf: WalkForward, i: int, X: np.ndarray, names: list[str], groups: dict[str, str],
-                     setups: pd.DataFrame, setup_names: tuple[str, ...], bar_word: str) -> dict:
-    x = X[i]
-    feat = dict(zip(names, x))
+def explain_rule(i: int, X: np.ndarray, names: list[str], setups: pd.DataFrame, setup_names: tuple[str, ...],
+                 bar_word: str) -> dict:
+    """What a rule decision (no model) rests on: the setup conditions and the key values on that bar."""
+    feat = dict(zip(names, X[i]))
     values = []
     for key, label, kind in VALUES:
         if key not in feat:
@@ -78,10 +78,15 @@ def explain_decision(wf: WalkForward, i: int, X: np.ndarray, names: list[str], g
             values.append({"label": label.format(bars=f"{bar_word}s", bar=bar_word), "value": v, "unit": unit,
                            "digits": digits, "signed": kind in ("logret", "frac", "atr")})
     ex = explain_setups(setups, i)
+    return {"base_rate": None, "factors": [], "setups": {k: ex[k] for k in setup_names if k in ex}, "values": values}
+
+
+def explain_decision(wf: WalkForward, i: int, X: np.ndarray, names: list[str], groups: dict[str, str],
+                     setups: pd.DataFrame, setup_names: tuple[str, ...], bar_word: str) -> dict:
+    out = explain_rule(i, X, names, setups, setup_names, bar_word)
     fold = wf.fold_at(i)
     return {
+        **out,
         "base_rate": None if not np.isfinite(wf.base[i]) else round(float(wf.base[i]), 3),
-        "factors": group_effects(fold[2], fold[3], x, names, groups) if fold is not None else [],
-        "setups": {k: ex[k] for k in setup_names if k in ex},
-        "values": values,
+        "factors": group_effects(fold[2], fold[3], X[i], names, groups) if fold is not None else [],
     }
