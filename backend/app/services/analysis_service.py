@@ -36,7 +36,6 @@ from ..core.errors import ApiError
 from ..core.timeutil import EARLIEST, ET, et_epoch, iso, now_et
 from ..quant import backtest as qbt
 from ..quant import brackets as qb
-from ..quant import daytrade as qd
 from ..quant import explain as qe
 from ..quant import features as qf
 from ..quant import longterm as ql
@@ -67,7 +66,6 @@ CHASE_ATR = 0.25         # BUY entry stays valid up to entry + this x daily ATR 
 TP_RANGE = (0.5, 5.0)    # allowed short-term profit-take, in daily ATR
 SL_RANGE = (0.25, 5.0)   # allowed short-term stop-loss, in daily ATR
 
-DAYTRADE_TFS = ("1Min", "5Min", "15Min", "30Min", "1Hour")   # the day-trade strategy replaces the short-term BUY
 ALIGN_MODE = {"1Day": "same", "1Week": "week_end"}  # intraday -> "previous"
 BAR_WORD = {"1Day": "day", "1Week": "week"}  # intraday -> "bar"
 BAR_UNIT = {
@@ -115,23 +113,8 @@ async def run_analysis(req: AnalysisRequest, refresh: bool = False) -> dict:
         fetch_start = max(display_start - pd.Timedelta(days=warmup_days(tf_min, need, req.extended)), EARLIEST)
     else:
         fetch_start = EARLIEST
-    day_trade = tf in DAYTRADE_TFS
-    load_from, max_bars = fetch_start, None
-    if day_trade:
-        # the day-trade models: WARMUP + TRAIN sessions before an evaluation window of at least MIN_EVAL sessions
-        sess_days = lambda k: pd.Timedelta(days=math.ceil(k * 7 / 5) + 4)  # noqa: E731 - weekends + holidays
-        eval_from = min(display_start, now_et() - sess_days(qd.MIN_EVAL_SESSIONS))
-        dt_start = max(eval_from - sess_days(qd.WARMUP_SESSIONS + qd.TRAIN_SESSIONS), EARLIEST)
-        load_from = min(fetch_start, dt_start)
-        sessions = (now_et() - load_from).days * 5 / 7 + 5
-        # the raw bars include pre- and after-market (4:00-20:00) even when the chart drops them
-        max_bars = int(sessions * 960 / tf_min * 1.1) + 1000
     # Fetch through today even for a custom range that ends earlier: outcomes need the bars after it.
-    df, session, _ = await fetch_frame(req.symbol, tf, load_from, None, req.extended, max_bars=max_bars)
-    full_df, full_session = df, session
-    if day_trade:   # the rest of the analysis keeps its own window
-        keep = df.index >= fetch_start
-        df, session = df[keep], session[keep]
+    df, session, _ = await fetch_frame(req.symbol, tf, fetch_start, None, req.extended)
     if len(df) < MIN_BARS:
         raise ApiError(422, f"{req.symbol} has only {len(df)} {BAR_UNIT[tf]} available here; the analysis needs "
                             f"at least {MIN_BARS}. Try a longer range or a shorter interval.")
@@ -148,15 +131,7 @@ async def run_analysis(req: AnalysisRequest, refresh: bool = False) -> dict:
         tp_atr=req.tp_atr, sl_atr=req.sl_atr)
     result["extended"] = bool(req.extended and intraday)
     result["intraday_check"] = await intraday_snapshot(req.symbol)
-    dt_run = None
-    result["daytrade"] = None
-    if day_trade:
-        result["daytrade"] = await asyncio.to_thread(
-            _daytrade, full_df, full_session, daily, factors, tf_min, display_start, display_end)
-        dt_run = result["daytrade"].pop("_backtest", None)
     run = result.pop("_backtest")
-    if dt_run:
-        run["daytrade"] = dt_run
     run_id = uuid.uuid4().hex[:12]
     _runs[run_id] = {**run, "symbol": req.symbol, "timeframe": tf, "range": rng}
     while len(_runs) > MAX_RUNS:
@@ -274,24 +249,6 @@ async def intraday_snapshot(symbol: str) -> dict:
 
 def _num(v, nd: int = 4):
     return None if v is None or not np.isfinite(v) else round(float(v), nd)
-
-
-def _daytrade(df: pd.DataFrame, session: pd.Series, daily: pd.DataFrame, factors: pd.DataFrame, tf_min: int,
-              display_start, display_end) -> dict:
-    """The day-trade strategy (quant/daytrade.py) on the regular-hours bars of `df`."""
-    et_naive = df.index.tz_convert(ET).tz_localize(None)
-    mins = et_naive.hour * 60 + et_naive.minute
-    reg = (mins < 16 * 60) & (mins + tf_min > 9 * 60 + 30)
-    df, session = df[reg], session[reg]
-    have, need = session.nunique(), qd.WARMUP_SESSIONS + qd.TRAIN_SESSIONS + 5
-    if have < need:
-        return {"available": False,
-                "reason": f"Only {have} trading sessions of intraday bars here; the day-trade models need at least "
-                          f"{need} (Alpaca intraday history starts in 2016)."}
-    et_naive = df.index.tz_convert(ET).tz_localize(None)
-    out = qd.analyze(df, session, daily, factors, tf_min, display_start, display_end, et_epoch(df.index),
-                     list(et_naive.strftime("%Y-%m-%d %H:%M")))
-    return {"available": True, **out}
 
 
 def _signals(spec: TargetSpec, cooldown: int, stamps, times, close, atr_v, wf, resolved, outcome,
@@ -477,95 +434,90 @@ def _compute(symbol: str, df: pd.DataFrame, session: pd.Series, daily: pd.DataFr
     spec = dataclasses.replace(SHORT, target_atr=tp_atr, stop_atr=sl_atr)
     hz = _horizons(spec, tf, session, et_naive)
 
-    # On intraday bars the day-trade strategy (quant/daytrade.py, run_analysis) replaces the short-term BUY.
-    use_short = tf not in DAYTRADE_TFS
-    signals: list[dict] = []
-    short = current = wf = label = resolved = None
+    # ---- short-term BUY: label (profit-take before stop-loss within 5 sessions) + walk-forward probabilities
+    lv = qb.fixed_levels(close, a, spec.target_atr, spec.stop_atr, spec.sign)
+    label, resolved, outcome = triple_barrier(high, low, close, a, spec, hz.end, hz.complete,
+                                              levels=(lv.target, lv.stop))
+    # + extra folds before the model-check window, so the Backtests page can test periods further back (all
+    # out-of-sample: every fold still learns only from outcomes known before it); the folds from w0 on are unchanged
+    pre0 = min(WARMUP_BARS, w0)
+    pre_step = max(step, math.ceil((w0 - pre0) / MAX_FOLDS)) if w0 > pre0 else None
+    wf = qm.walk_forward(X, label, resolved, start=w0, window=TRAIN_BARS, step=step, kind=spec.model, keep=True,
+                         pre_start=pre0 if pre_step else None, pre_step=pre_step)
+
+    def trade(i: int) -> dict:
+        """The short-term trade from bar i: profit-take / stop-loss, no time limit (open until one is hit)."""
+        return simulate(i, open_, high, low, close, a[i], spec, None, n - 1, False, lv.at(i))
+
+    def exit_of(t: dict) -> dict | None:
+        j = t.get("exit_index")
+        return ({"i": j, "time": int(times[j]), "date": stamps[j], "price": t["price"], "reason": t["reason"]}
+                if t["status"] == "closed" else None)
+
+    signals = _signals(spec, hz.cooldown, stamps, times, close, a, wf, resolved, outcome, w0, w1, buy_names, lv)
+    sims = []
+    for sgl in signals:
+        i = sgl["i"]
+        sgl["in_range"] = i >= r0
+        sgl["why"] = qe.explain_decision(wf, i, X, names, qf.GROUPS, setups, ("rebound", "trend"), bar_word)
+        t = trade(i)
+        sgl["trade"] = _trade_view(t, stamps, times, None, hz.unit)
+        sgl["_exit"] = exit_of(t)
+        sims.append(t)
+    # Baseline: the same exits for an entry on EVERY bar of the window.
+    every_idx = [i for i in range(w0, min(w1, n - 1)) if np.isfinite(a[i]) and a[i] > 0]
+    every = [trade(i) for i in every_idx]
+    trades = {
+        "signals": summarize(sims),
+        "every_day": summarize(every),
+        "buy_hold_pct": _num((close[w1 - 1] / close[w0] - 1) * 100, 2),
+        # The chart's own range
+        "range_signals": summarize([t for t, sg in zip(sims, signals) if sg["in_range"]]),
+        "range_every_day": summarize([t for t, i in zip(every, every_idx) if i >= r0]),
+        "range_buy_hold_pct": _num((close[w1 - 1] / close[r0] - 1) * 100, 2),
+        "rules": {"stop_atr": spec.stop_atr, "target_atr": spec.target_atr, "horizon": spec.horizon,
+                  "horizon_mode": spec.horizon_mode, "atr_basis": spec.atr_basis, "time_limit": False},
+    }
+
+    # today's short-term model
+    latest, base_now = qm.fit_latest(X, label, resolved, TRAIN_BARS, kind=spec.model)
+    current = None
     side_now = qp.Side(None, float("nan"))
     k_m = min(MOMENTUM_BARS, n)
-    if use_short:
-        # ---- short-term BUY: label (profit-take before stop-loss within 5 sessions) + walk-forward probabilities
-        lv = qb.fixed_levels(close, a, spec.target_atr, spec.stop_atr, spec.sign)
-        label, resolved, outcome = triple_barrier(high, low, close, a, spec, hz.end, hz.complete,
-                                                  levels=(lv.target, lv.stop))
-        # + extra folds before the model-check window, so the Backtests page can test periods further back (all
-        # out-of-sample: every fold still learns only from outcomes known before it); the folds from w0 on are unchanged
-        pre0 = min(WARMUP_BARS, w0)
-        pre_step = max(step, math.ceil((w0 - pre0) / MAX_FOLDS)) if w0 > pre0 else None
-        wf = qm.walk_forward(X, label, resolved, start=w0, window=TRAIN_BARS, step=step, kind=spec.model, keep=True,
-                             pre_start=pre0 if pre_step else None, pre_step=pre_step)
-
-        def trade(i: int) -> dict:
-            """The short-term trade from bar i: profit-take / stop-loss, no time limit (open until one is hit)."""
-            return simulate(i, open_, high, low, close, a[i], spec, None, n - 1, False, lv.at(i))
-
-        def exit_of(t: dict) -> dict | None:
-            j = t.get("exit_index")
-            return ({"i": j, "time": int(times[j]), "date": stamps[j], "price": t["price"], "reason": t["reason"]}
-                    if t["status"] == "closed" else None)
-
-        signals = _signals(spec, hz.cooldown, stamps, times, close, a, wf, resolved, outcome, w0, w1, buy_names, lv)
-        sims = []
-        for sgl in signals:
-            i = sgl["i"]
-            sgl["in_range"] = i >= r0
-            sgl["why"] = qe.explain_decision(wf, i, X, names, qf.GROUPS, setups, ("rebound", "trend"), bar_word)
-            t = trade(i)
-            sgl["trade"] = _trade_view(t, stamps, times, None, hz.unit)
-            sgl["_exit"] = exit_of(t)
-            sims.append(t)
-        # Baseline: the same exits for an entry on EVERY bar of the window.
-        every_idx = [i for i in range(w0, min(w1, n - 1)) if np.isfinite(a[i]) and a[i] > 0]
-        every = [trade(i) for i in every_idx]
-        trades = {
-            "signals": summarize(sims),
-            "every_day": summarize(every),
-            "buy_hold_pct": _num((close[w1 - 1] / close[w0] - 1) * 100, 2),
-            # The chart's own range
-            "range_signals": summarize([t for t, sg in zip(sims, signals) if sg["in_range"]]),
-            "range_every_day": summarize([t for t, i in zip(every, every_idx) if i >= r0]),
-            "range_buy_hold_pct": _num((close[w1 - 1] / close[r0] - 1) * 100, 2),
-            "rules": {"stop_atr": spec.stop_atr, "target_atr": spec.target_atr, "horizon": spec.horizon,
-                      "horizon_mode": spec.horizon_mode, "atr_basis": spec.atr_basis, "time_limit": False},
+    if latest is not None and np.isfinite(a[-1]):
+        p_now = float(latest.predict_proba(X[-1:])[0, 1])
+        thr_now = qm.threshold_for(base_now)
+        side_now = qp.Side(latest, thr_now)
+        setup_now = str(buy_names[-1])
+        ml = bool(p_now >= thr_now)
+        current = {
+            "date": stamps[-1], "time": int(times[-1]),
+            "prob": _num(p_now, 3), "threshold": _num(thr_now, 3), "base_rate": _num(base_now, 3),
+            "ml_signal": ml,                       # model alone
+            "setup": setup_now,                    # "rebound" / "trend" / ""
+            "signal": bool(ml and setup_now),      # BUY = model AND setup
+            "entry": _num(close[-1], 2), "atr": _num(a[-1], 2),
+            **_level_view(lv, n - 1, close, a),
+            "chase_limit": _num(close[-1] + CHASE_ATR * a[-1], 2),
+            "horizon_days": spec.horizon,
+            # momentum: today's model on the last K lines (same model, so the change is the K lines', not a
+            # retrain's) - is P moving toward or away from the threshold?
+            "recent": [{"date": stamps[i], "prob": _num(float(pr), 3), "setup": str(buy_names[i]),
+                        "signal": bool(buy_names[i]) and bool(pr >= thr_now)}
+                       for i, pr in zip(range(n - k_m, n), latest.predict_proba(X[n - k_m:])[:, 1])],
         }
-
-        # today's short-term model
-        latest, base_now = qm.fit_latest(X, label, resolved, TRAIN_BARS, kind=spec.model)
-        current = None
-        if latest is not None and np.isfinite(a[-1]):
-            p_now = float(latest.predict_proba(X[-1:])[0, 1])
-            thr_now = qm.threshold_for(base_now)
-            side_now = qp.Side(latest, thr_now)
-            setup_now = str(buy_names[-1])
-            ml = bool(p_now >= thr_now)
-            current = {
-                "date": stamps[-1], "time": int(times[-1]),
-                "prob": _num(p_now, 3), "threshold": _num(thr_now, 3), "base_rate": _num(base_now, 3),
-                "ml_signal": ml,                       # model alone
-                "setup": setup_now,                    # "rebound" / "trend" / ""
-                "signal": bool(ml and setup_now),      # BUY = model AND setup
-                "entry": _num(close[-1], 2), "atr": _num(a[-1], 2),
-                **_level_view(lv, n - 1, close, a),
-                "chase_limit": _num(close[-1] + CHASE_ATR * a[-1], 2),
-                "horizon_days": spec.horizon,
-                # momentum: today's model on the last K lines (same model, so the change is the K lines', not a
-                # retrain's) - is P moving toward or away from the threshold?
-                "recent": [{"date": stamps[i], "prob": _num(float(pr), 3), "setup": str(buy_names[i]),
-                            "signal": bool(buy_names[i]) and bool(pr >= thr_now)}
-                           for i, pr in zip(range(n - k_m, n), latest.predict_proba(X[n - k_m:])[:, 1])],
-            }
-        open_trade = next((s for s in reversed(signals) if s.get("trade", {}).get("status") == "open"), None)
-        short = {
-            "spec": spec.to_dict(),
-            "current": current,
-            "signals": signals,
-            "stats": _stats(wf, label, signals, w0, w1, buy_names),
-            "range_stats": _range_stats(label, signals, r0, w1, buy_names),
-            "trades": trades,
-            "open_trade": open_trade,
-            "importance": qm.group_importance(X, label, resolved, TRAIN_BARS, min(IMPORTANCE_BARS, w1 - w0),
-                                              names, qf.GROUPS, kind=spec.model),
-        }
+    open_trade = next((s for s in reversed(signals) if s.get("trade", {}).get("status") == "open"), None)
+    short = {
+        "spec": spec.to_dict(),
+        "current": current,
+        "signals": signals,
+        "stats": _stats(wf, label, signals, w0, w1, buy_names),
+        "range_stats": _range_stats(label, signals, r0, w1, buy_names),
+        "trades": trades,
+        "open_trade": open_trade,
+        "importance": qm.group_importance(X, label, resolved, TRAIN_BARS, min(IMPORTANCE_BARS, w1 - w0),
+                                          names, qf.GROUPS, kind=spec.model),
+    }
 
     # ---- long-term BUY: [rebound AND reward >= 2x risk (points)] OR panic selling, held - a rule, no model
     lt = ql.levels(high, low, close, a)
@@ -604,10 +556,10 @@ def _compute(symbol: str, df: pd.DataFrame, session: pd.Series, daily: pd.DataFr
     # Backtests page: from the first bar with an out-of-sample P (bt0) to the last bar - every BUY-setup bar with
     # its P, the model's own threshold there and its profit-take / stop-loss exit; every rebound bar with its reward /
     # risk; every bar's close (periods, held lots' value); the stock's daily session closes (weekly DCA).
-    scored = np.flatnonzero(np.isfinite(wf.prob)) if wf is not None else np.array([], dtype=int)
+    scored = np.flatnonzero(np.isfinite(wf.prob))
     bt0 = int(scored[0]) if len(scored) else w0
     short_candidates = []
-    for i in range(bt0, n) if use_short else ():
+    for i in range(bt0, n):
         p_i = wf.prob[i]
         if not buy_names[i] or not np.isfinite(p_i) or not np.isfinite(a[i]) or a[i] <= 0:
             continue
@@ -627,7 +579,7 @@ def _compute(symbol: str, df: pd.DataFrame, session: pd.Series, daily: pd.DataFr
         "long_rule": {"min_rr": ql.MIN_RR, "text": ql.rule_text()},
         "first": bt0,
         "bars": {"time": [int(t) for t in times], "date": stamps, "close": [float(c) for c in close],
-                 "utc": df.index.asi8.copy(), "session": session.to_numpy().astype("datetime64[ns]")},
+                 "utc": df.index.as_unit("ns").asi8.copy(), "session": session.to_numpy().astype("datetime64[ns]")},
         "daily": {"date": list(daily.index.strftime("%Y-%m-%d")), "close": [float(c) for c in daily["close"]]},
         "bar_unit": BAR_UNIT[tf], "intraday": intraday,
         "window": {"start": stamps[w0], "end": stamps[w1 - 1], "bars": w1 - w0},
@@ -657,16 +609,15 @@ def _compute(symbol: str, df: pd.DataFrame, session: pd.Series, daily: pd.DataFr
                 "rr": _num(rr, 2), "min_rr": ql.MIN_RR, "reward": _num(lv_b.reward[-1], 2),
                 "risk": _num(lv_b.risk[-1], 2), "target": _num(lv_b.top[-1], 2), "stop": _num(lv_b.bottom[-1], 2)}
 
-    rules = {"long": qp.Rule(long_decide, lambda b, setup: {})}
-    if use_short:
-        rules = {"short": qp.Rule(qp.model_rule(side_now, lambda s: str(buy_setup_names(s.iloc[-1:])[0])), short_levels),
-                 **rules}
-    proj = qp.project(df, daily["close"], factors, bar_dates, mode, float(a[-1]), rules,
-                      {"short": bool((current or {}).get("signal")), "long": bool((long_["current"] or {}).get("signal"))})
+    proj = qp.project(
+        df, daily["close"], factors, bar_dates, mode, float(a[-1]),
+        {"short": qp.Rule(qp.model_rule(side_now, lambda s: str(buy_setup_names(s.iloc[-1:])[0])), short_levels),
+         "long": qp.Rule(long_decide, lambda b, setup: {})},
+        {"short": bool((current or {}).get("signal")), "long": bool((long_["current"] or {}).get("signal"))})
 
     rel_start = daily.index[-1] - pd.DateOffset(years=RELATION_YEARS)
     session_ord = pd.factorize(session.to_numpy())[0]
-    first = next((f[0] for f in wf.models if f[0] >= w0), None) if wf is not None else None   # model check's 1st fold
+    first = next((f[0] for f in wf.models if f[0] >= w0), None)   # the model check's first fold
     span = _train_span(label, resolved, first, stamps, session_ord, bar_dates.to_numpy()) if first is not None else None
     training = {
         "trained_at": now_et().strftime("%Y-%m-%d %H:%M ET"),
@@ -679,7 +630,7 @@ def _compute(symbol: str, df: pd.DataFrame, session: pd.Series, daily: pd.DataFr
             "folds": wf.folds - wf.pre_folds, "retrain_every": step,
             "first": {**span, "predicts_from": stamps[first]} if span else None,
             "current": _train_span(label, resolved, n, stamps, session_ord, bar_dates.to_numpy()),
-        }} if use_short else {},
+        }},
     }
     return {
         "_backtest": backtest_run,   # kept on the server for the Backtests page (run_analysis stores it)

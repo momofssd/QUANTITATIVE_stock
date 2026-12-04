@@ -55,7 +55,7 @@ def fetch_factors(start: str) -> pd.DataFrame:
         missing = [k for k in FACTORS if k not in frame]
         if missing:
             raise ApiError(502, f"Yahoo Finance returned no data for: {', '.join(missing)}")
-        frame.index = pd.to_datetime(frame.index).tz_localize(None).normalize()
+        frame.index = pd.to_datetime(frame.index).tz_localize(None).normalize().as_unit("ns")
         frame = frame.sort_index().ffill()
         _cache.update(at=time.time(), start=start, frame=frame)
         return frame.copy()
@@ -88,7 +88,7 @@ def fetch_vix(start: str) -> pd.Series:
         if isinstance(close, pd.DataFrame):  # newer yfinance: one column per ticker even for one ticker
             close = close.iloc[:, 0]
         series = close.dropna().astype(float)
-        series.index = pd.to_datetime(series.index).tz_localize(None).normalize()
+        series.index = pd.to_datetime(series.index).tz_localize(None).normalize().as_unit("ns")
         series = series.sort_index()
         _vix_cache.update(at=time.time(), start=start, series=series)
         return series.copy()
@@ -129,7 +129,7 @@ def fetch_total_return(symbol: str, start: str) -> pd.Series:
         series = close.dropna().astype(float)
         if series.empty:
             raise ApiError(404, f"No daily prices for {symbol} on Yahoo Finance.")
-        series.index = pd.to_datetime(series.index).tz_localize(None).normalize()
+        series.index = pd.to_datetime(series.index).tz_localize(None).normalize().as_unit("ns")
         series = series.sort_index()
         _tr_cache[symbol] = (time.time(), start, series)
         return series.copy()

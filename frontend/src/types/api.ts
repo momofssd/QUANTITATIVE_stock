@@ -186,12 +186,12 @@ export interface TrainingInfo {
   data: { start: string; end: string; bars: number };     // the interval's bars
   daily: { start: string; end: string; bars: number };    // the stock's daily bars
   factors: { start: string; end: string };                // Yahoo factors
-  targets: Partial<Record<TargetKey, {
+  targets: Record<TargetKey, {
     folds: number;
     retrain_every: number;
     first: (TrainSpan & { predicts_from: string }) | null;  // the oldest walk-forward model
     current: TrainSpan | null;                              // today's model (current K decision, projection)
-  }>>;
+  }>;
 }
 
 /** One projected scenario for the current K line. "now" = the K line already is that BUY. */
@@ -218,7 +218,7 @@ export interface Projection {
   atr: number;
   range_atr: number;     // searched: close +/- this x ATR
   step_atr: number;
-  sides: Partial<Record<StrategyKey, ProjectedSide | null>>;   // no "short" on day-trade intervals
+  sides: Record<StrategyKey, ProjectedSide | null>;
   closer: StrategyKey | null;   // relative to the analysed close (the UI re-checks against the live price)
 }
 
@@ -653,10 +653,7 @@ export interface AnalysisResult {
   backtest_earliest?: string;
   /** At which close would the current K line become a short-term / long-term BUY (null when it cannot be computed)? */
   projection: Projection | null;
-  /** short = the short-term BUY (daily / weekly / 4-hour); null on 1-minute to 1-hour bars, where `daytrade` replaces it. */
-  targets: Record<TargetKey, TargetResult | null>;
-  /** The intraday day-trade strategy (1-minute to 1-hour bars only; null otherwise). */
-  daytrade: DayTrade | null;
+  targets: Record<TargetKey, TargetResult>;
   long: LongResult;
   setups_now: Record<"rebound" | "trend" | "top", SetupExplain>;
   chase_atr: number;
@@ -816,61 +813,3 @@ export interface OptimizeResult {
   source: "alpaca" | "yahoo";
   prices: string;
 }
-
-// ---------------------------------------------------------------- Day-trade strategy (intraday, flat by the close)
-
-export type DaySide = "long" | "short";
-export type DaySetup = "orb" | "pullback" | "vwap" | "reversal";
-export type DayOutcome = "target" | "stop" | "close" | "pending";
-
-export interface DaySignal {
-  time: number; date: string; setup: DaySetup; in_range: boolean;
-  prob: number | null; threshold: number | null;
-  entry: number; target: number; stop: number;
-  outcome: DayOutcome;
-  status: "closed" | "open";
-  return_pct: number | null;          // short: gains when the price falls; before costs
-  exit?: { time: number; date: string; price: number; reason: DayOutcome };
-}
-
-export interface DayTradeSummary {
-  trades: number; open: number; win_rate?: number; avg_return_pct?: number; avg_net_pct?: number;
-  total_net_pct?: number; profit_factor?: number | null; reasons?: Record<"target" | "stop" | "close", number>;
-  cost_bps?: number;
-}
-
-export interface DayCurrent {
-  date: string; time: number; prob: number | null; threshold: number | null; base_rate: number | null;
-  setup: DaySetup | ""; ml_signal: boolean; entry_window: boolean; signal: boolean;
-  entry: number; target: number; stop: number; atr: number;
-}
-
-export interface DayTradeSide {
-  key: DaySide; label: string;
-  signals: DaySignal[];
-  stats: {
-    reliable: boolean; verdict: string; base_rate: number | null; auc: number | null; signals: number;
-    resolved: number; hits: number; hit_rate: number | null; folds: number; setup_bars: number;
-    by_setup: Record<DaySetup, { resolved: number; hits: number; avg_return_pct: number | null }>;
-  };
-  trades: { signals: DayTradeSummary; setup_only: DayTradeSummary; range_signals: DayTradeSummary };
-  current: DayCurrent | null;
-  importance: { group: string; weight: number }[];
-  open: DaySignal | null;
-}
-
-export interface DaySpan { start: string; end: string; rows: number; sessions: number; predicts_from: string }
-
-export type DayTrade =
-  | { available: false; reason: string }
-  | {
-      available: true;
-      spec: { tp_atr: number; sl_atr: number; first_entry: string; last_entry: string; close_by: string;
-        cooldown_min: number; cost_bps: number; train_sessions: number; retrain_sessions: number;
-        setups: Record<DaySetup, string>; labels: Record<DaySide, string> };
-      sides: Record<DaySide, DayTradeSide>;
-      window: { start: string; end: string; bars: number; sessions: number };
-      range_window: { start: string; end: string; bars: number };
-      training: Record<DaySide, { first: DaySpan | null; current: DaySpan | null; folds: number }>;
-      features: number;
-    };

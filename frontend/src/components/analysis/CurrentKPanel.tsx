@@ -3,12 +3,11 @@
  * long-term BUY L (rebound + reward / risk in points), the projected entries, the setup checklists, and today's
  * 5-minute action (refreshed every minute) as confirmation.
  */
-import { DAY_TEXT, SETUP_LABEL } from "../../chart/markers";
+import { SETUP_LABEL } from "../../chart/markers";
 import { TF_LABEL } from "../../config/timeframes";
 import { isNum, price } from "../../lib/format";
 import type {
-  AnalysisResult, CurrentSignal, DayCurrent, DaySide, DayTrade, IntradayCheck, LongResult, Projection, ProjectedSide,
-  SetupExplain, StrategyKey,
+  AnalysisResult, CurrentSignal, IntradayCheck, LongResult, Projection, ProjectedSide, SetupExplain, StrategyKey,
 } from "../../types/api";
 import { MomentumBox } from "./MomentumBox";
 
@@ -56,64 +55,6 @@ function shortText(c: CurrentSignal, iv: IntradayCheck | null): { tone: Tone; ti
   if (v === "against") return { tone: "warn", title: "WAIT — 5-minute action is against the BUY", sub: `${setup} setup; the model says BUY but today's tape disagrees` };
   if (v === "mixed") return { tone: "soft", title: "BUY — unconfirmed", sub: `${setup} setup; today's 5-minute action is mixed` };
   return { tone: "soft", title: "BUY", sub: `${setup} setup; no 5-minute check available` };
-}
-
-const DAY_SETUP: Record<string, string> = {
-  orb: "opening-range breakout", pullback: "trend pullback", vwap: "VWAP reclaim", reversal: "reversal",
-};
-
-/** Where the live price stands against a day-trade plan (short: mirrored). */
-function dayLive(side: DaySide, c: DayCurrent, live: number): { tone: Tone; text: string } {
-  const up = side === "long" ? 1 : -1;
-  if (up * (live - c.target) >= 0) return { tone: "warn", text: `Live ${price(live)} is already past the profit-take — the move happened; don't chase.` };
-  if (up * (live - c.stop) <= 0) return { tone: "bad", text: `Live ${price(live)} is past the stop-loss — this ${DAY_TEXT[side]} is invalidated.` };
-  return { tone: "ok", text: `Live ${price(live)}: reward : risk from here ${(Math.abs(c.target - live) / Math.abs(live - c.stop)).toFixed(2)}.` };
-}
-
-/** Intraday intervals: the current K line's BUY D and SHORT D decisions (setup + model, flat by the close). */
-function DayBox({ d, live }: { d: Extract<DayTrade, { available: true }>; live: number | null }) {
-  return (
-    <div className="ck-box">
-      {(["long", "short"] as DaySide[]).map((k) => {
-        const c = d.sides[k].current;
-        if (!c) return <div key={k} className="ck-decision none"><b>No {DAY_TEXT[k]} decision</b><small>not enough known outcomes to train</small></div>;
-        const why = [
-          !c.entry_window && `outside the ${d.spec.first_entry}–${d.spec.last_entry} entry window`,
-          !c.setup && "no intraday setup on this bar",
-          !c.ml_signal && `model ${pct(c.prob)} is below its ${pct(c.threshold)} threshold`,
-        ].filter(Boolean).join("; ");
-        const st = c.signal && isNum(live) ? dayLive(k, c, live) : null;
-        return (
-          <div key={k} className="ck-day">
-            <div className={`ck-decision ${c.signal ? "ok" : "none"}`}>
-              <b>{c.signal ? `${DAY_TEXT[k]} — ${k === "long" ? "buy" : "sell short"} for the day` : `NO ${DAY_TEXT[k]}`}</b>
-              <small>{c.signal ? `${DAY_SETUP[c.setup] ?? c.setup} setup; close it by ${d.spec.close_by}` : why}
-                {!d.sides[k].stats.reliable && " · model had no reliable edge for this stock"}</small>
-            </div>
-            <div className="ck-prob">P(profit-take before stop-loss and the close) <b>{pct(c.prob)}</b> vs threshold{" "}
-              {pct(c.threshold)} · base rate {pct(c.base_rate)}</div>
-            {c.signal && (
-              <table className="kv ck-plan">
-                <tbody>
-                  <tr>
-                    <th>Entry</th><td>{price(c.entry)}</td>
-                    <th>Profit-take</th><td className="up">{price(c.target)} <small className="lvl-basis">{k === "long" ? "+" : "−"}{d.spec.tp_atr} ATR</small></td>
-                  </tr>
-                  <tr>
-                    <th>Stop-loss</th><td className="down">{price(c.stop)} <small className="lvl-basis">{k === "long" ? "−" : "+"}{d.spec.sl_atr} ATR</small></td>
-                    <th>Daily ATR</th><td>{price(c.atr)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            )}
-            {st && <div className={`ck-live ${st.tone}`}>{st.text}</div>}
-          </div>
-        );
-      })}
-      <p className="ta-note">Day trades are closed at the session's close if neither level is hit. Returns on the card
-        are shown after {d.spec.cost_bps} bps per side of costs.</p>
-    </div>
-  );
 }
 
 function LongBox({ l, s }: { l: LongResult; s: SetupExplain }) {
@@ -193,7 +134,7 @@ function ScenarioLine({ side, v, live, main }: { side: StrategyKey; v: Projected
 }
 
 /** Is a live price inside the zone of closes that would trigger this scenario? */
-function inZone(v: ProjectedSide | null | undefined, live: number | null): boolean {
+function inZone(v: ProjectedSide | null, live: number | null): boolean {
   if (!v || v.now || !isNum(live)) return false;
   if (v.zone_open) return v.move_atr < 0 ? live <= v.price : live >= v.price;
   return !!v.zone && live >= v.zone[0] && live <= v.zone[1];
@@ -213,7 +154,7 @@ function IntradayTrigger({ side, v, live, unit }: { side: StrategyKey; v: Projec
 /** The closer of the two scenarios (to the live price, else the analysed close), with the other one below it. */
 function ProjectionBox({ pj, live, unit }: { pj: Projection; live: number | null; unit: string }) {
   const ref = isNum(live) ? live : pj.close;
-  const dist = (v: ProjectedSide | null | undefined) => (v ? (v.now ? 0 : Math.abs(v.price - ref)) : Infinity);
+  const dist = (v: ProjectedSide | null) => (v ? (v.now ? 0 : Math.abs(v.price - ref)) : Infinity);
   const sides = (["short", "long"] as const).filter((s) => pj.sides[s]);
   const lo = pj.close - pj.range_atr * pj.atr, hi = pj.close + pj.range_atr * pj.atr;
   if (sides.length === 0) {
@@ -284,24 +225,21 @@ interface Props {
 
 export function CurrentKPanel({ r, intraday, livePrice }: Props) {
   const buy = r.targets.short;
-  const cb = buy?.current ?? null;
-  const day = r.daytrade?.available ? r.daytrade : null;
-  if (!cb && !day) return null;
-  const db = cb ? shortText(cb, intraday) : null;
-  const status = cb?.signal && isNum(livePrice) ? liveStatus(cb, livePrice) : null;
-  const date = cb?.date ?? day?.sides.long.current?.date ?? day?.sides.short.current?.date ?? r.asof;
+  const cb = buy.current;
+  if (!cb) return null;
+  const db = shortText(cb, intraday);
+  const status = cb.signal && isNum(livePrice) ? liveStatus(cb, livePrice) : null;
   return (
     <div className="ck">
       <div className="ck-title">
-        Current K line <b>{date}</b> · {TF_LABEL[r.timeframe]}
+        Current K line <b>{cb.date}</b> · {TF_LABEL[r.timeframe]}
         {isNum(livePrice) && <> · live price <b>{price(livePrice)}</b></>}
       </div>
       <MomentumBox r={r} />
       {r.projection && <ProjectionBox pj={r.projection} live={livePrice}
         unit={r.timeframe === "1Day" ? "daily" : r.timeframe === "1Week" ? "weekly" : TF_LABEL[r.timeframe]} />}
       <div className="ck-grid">
-        {day && !cb && <DayBox d={day} live={livePrice} />}
-        {cb && buy && db && <div className="ck-box">
+        <div className="ck-box">
           <div className={`ck-decision ${db.tone}`}>
             <b>{db.title}</b><small>{db.sub}{!buy.stats.reliable && " · model had no reliable edge for this stock"}</small>
           </div>
@@ -333,7 +271,7 @@ export function CurrentKPanel({ r, intraday, livePrice }: Props) {
           )}
           <Checklist title="Rebound (falling momentum easing)" s={r.setups_now.rebound} />
           <Checklist title="Trend (clear bullish trend)" s={r.setups_now.trend} />
-        </div>}
+        </div>
         <LongBox l={r.long} s={r.setups_now.rebound} />
       </div>
       <IntradayBox iv={intraday} />

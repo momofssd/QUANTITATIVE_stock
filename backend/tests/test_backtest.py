@@ -127,7 +127,7 @@ def svc_run(n=300, first=50):
     idx = pd.bdate_range("2025-01-02", periods=n, tz="America/New_York")
     utc = idx.tz_convert("UTC")
     run = make_run([cand(i, "trend", 0.9, exit_=None) for i in range(first, n, 10)], [], [100.0] * n)
-    run["bars"] |= {"date": list(idx.strftime("%Y-%m-%d")), "utc": utc.asi8.copy(),
+    run["bars"] |= {"date": list(idx.strftime("%Y-%m-%d")), "utc": utc.as_unit("ns").asi8.copy(),
                     "session": idx.tz_localize(None).to_numpy().astype("datetime64[ns]")}
     for c in run["short_candidates"]:
         c["date"] = run["bars"]["date"][c["i"]]

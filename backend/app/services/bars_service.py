@@ -104,13 +104,11 @@ def resolve_range(range_: str, timeframe: str | None) -> tuple[str, str, int]:
 
 
 async def fetch_frame(symbol: str, tf: str, fetch_start: pd.Timestamp, end: pd.Timestamp | None,
-                      extended: bool, max_bars: int | None = None) -> tuple[pd.DataFrame, pd.Series, int]:
+                      extended: bool) -> tuple[pd.DataFrame, pd.Series, int]:
     """Bars for one interval exactly as the chart shows them: (frame with UTC index, ET session date per bar,
-    number of raw bars fetched). Intraday bars outside 9:30-16:00 ET are dropped unless `extended`. max_bars: more
-    than the chart's MAX_BARS (the day-trade models' history)."""
+    number of raw bars fetched). Intraday bars outside 9:30-16:00 ET are dropped unless `extended`."""
     tf_min = TIMEFRAME_MINUTES[tf]
-    raw = await feeds.get_bars(symbol, tf, iso(fetch_start), iso(end) if end is not None else None,
-                               max_bars=max(MAX_BARS, max_bars or 0))
+    raw = await feeds.get_bars(symbol, tf, iso(fetch_start), iso(end) if end is not None else None, max_bars=MAX_BARS)
     if not raw:
         return pd.DataFrame(), pd.Series(dtype="datetime64[ns]"), 0
     df = bars_frame(raw)

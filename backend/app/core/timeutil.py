@@ -19,7 +19,7 @@ def iso(ts: pd.Timestamp) -> str:
 
 def et_epoch(index: pd.DatetimeIndex) -> np.ndarray:
     """Epoch seconds of the *New York wall-clock* time, so a chart that renders UTC shows ET."""
-    return (index.tz_convert(ET).tz_localize(None).asi8 // 10**9).astype("int64")
+    return (index.tz_convert(ET).tz_localize(None).as_unit("ns").asi8 // 10**9).astype("int64")
 
 
 def et_date(iso_ts: str):
