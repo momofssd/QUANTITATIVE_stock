@@ -31,7 +31,7 @@ TIMEFRAME_MINUTES = {
     "1Day": 1440, "1Week": 10080, "1Month": 43200,
 }
 RANGE_DEFAULT_TF = {
-    "1D": "1Min", "5D": "5Min", "1M": "1Hour", "3M": "1Day", "6M": "1Day",
+    "1D": "5Min", "5D": "5Min", "1M": "1Hour", "3M": "1Day", "6M": "1Day",
     "YTD": "1Day", "1Y": "1Day", "3Y": "1Day", "5Y": "1Week", "10Y": "1Week", "MAX": "1Week",
 }
 SESSION_RANGES = {"1D": 1, "5D": 5}  # ranges measured in trading sessions, not calendar time
@@ -104,11 +104,13 @@ def resolve_range(range_: str, timeframe: str | None) -> tuple[str, str, int]:
 
 
 async def fetch_frame(symbol: str, tf: str, fetch_start: pd.Timestamp, end: pd.Timestamp | None,
-                      extended: bool) -> tuple[pd.DataFrame, pd.Series, int]:
+                      extended: bool, max_bars: int | None = None) -> tuple[pd.DataFrame, pd.Series, int]:
     """Bars for one interval exactly as the chart shows them: (frame with UTC index, ET session date per bar,
-    number of raw bars fetched). Intraday bars outside 9:30-16:00 ET are dropped unless `extended`."""
+    number of raw bars fetched). Intraday bars outside 9:30-16:00 ET are dropped unless `extended`. max_bars: more
+    than the chart's MAX_BARS (the day-trade models' history)."""
     tf_min = TIMEFRAME_MINUTES[tf]
-    raw = await feeds.get_bars(symbol, tf, iso(fetch_start), iso(end) if end is not None else None, max_bars=MAX_BARS)
+    raw = await feeds.get_bars(symbol, tf, iso(fetch_start), iso(end) if end is not None else None,
+                               max_bars=max(MAX_BARS, max_bars or 0))
     if not raw:
         return pd.DataFrame(), pd.Series(dtype="datetime64[ns]"), 0
     df = bars_frame(raw)

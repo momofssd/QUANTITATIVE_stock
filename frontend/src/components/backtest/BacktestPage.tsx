@@ -558,7 +558,7 @@ export function BacktestPage({ a, chart, stale, onTrain, onError }: Props) {
 
           <Controls bt={bt} thrRange={res?.model_thresholds} periods={r.backtest_periods}
             earliest={r.backtest_earliest ?? r.window.start} last={r.asof}
-            todayThr={r.targets.short.current?.threshold ?? null} />
+            todayThr={r.targets.short?.current?.threshold ?? null} />
           <p className="bt-strategy"><b>{SIM_LABEL[strategy]}:</b> {SIM_RULE[strategy]}.</p>
 
           {bt.error && (

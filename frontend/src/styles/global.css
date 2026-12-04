@@ -335,10 +335,19 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
   color: var(--ink-2); border-bottom: 1px solid var(--rule-soft); background: #fcfcfc; }
 .ta-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .ta-legend em { color: #8a5a00; font-style: normal; }
-.mark-chip { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 3px; color: #fff;
+.mark-chip { display: inline-grid; place-items: center; min-width: 18px; padding: 0 4px; height: 18px; border-radius: 3px; color: #fff;
+  white-space: nowrap; box-sizing: border-box;
   font-size: 11px; font-weight: 700; vertical-align: middle; }
 .mark-short { background: #2a6ebb; }
 .mark-long { background: #8e44ad; }
+.mark-dshort { background: #b35a00; }
+.ta-head h3 .mark-chip { flex: none; }
+.ta-day-setups > div { margin-top: 2px; }
+.ta-day td { text-align: right; }
+.ta-day td small { color: var(--ink-3); }
+.ta-day-imp { display: grid; gap: 10px; }
+.ta-day-imp > .ta-imp > b { display: block; font-size: 12px; margin-bottom: 4px; }
+.ck-day + .ck-day { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .mark-tp_short, .mark-tp_long { width: auto; padding: 0 4px; }
 .mark-tp_short { background: #d35400; }
 .mark-tp_long { background: #a04000; }
@@ -827,3 +836,14 @@ label.bt-field { flex-direction: column; }
 .pf-over-tag { color: #8a5a00; border-color: #e6c77a; background: #fff8e5; }
 .pf-inuse-tag { color: var(--green-dark); border-color: var(--green); }
 .pf-compare tr.pf-pb-first td { border-top: 2px solid var(--rule); }
+.pf-compare .pf-rec { color: var(--ink-3); font-size: 11px; margin-top: 2px; white-space: nowrap; }
+.pf-compare .pf-rec-open { color: #b25a00; }
+.pf-alloc td, .pf-alloc th { white-space: nowrap; }
+.pf-alloc-barh { min-width: 190px; }
+.pf-alloc-bar { position: relative; display: inline-block; width: 120px; height: 10px; margin-right: 8px; vertical-align: middle;
+  background: #eef1f4; border-radius: 4px; }
+.pf-alloc-fill { position: absolute; left: 0; top: 0; bottom: 0; background: #257de0; border-radius: 4px; }
+.pf-alloc-tick { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink-2, #333); }
+.pf-alloc tr.pf-alloc-total td { border-top: 2px solid var(--rule); font-weight: 600; }
+.pf-rebal { display: flex; align-items: center; gap: 8px; }
+.pf-band input { width: 52px; }

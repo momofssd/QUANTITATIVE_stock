@@ -20,9 +20,13 @@ async def portfolio_dca(
                                                  "the amount bought; mode dca = the comparison's amount (omitted = "
                                                  "the weekly plan's total)"),
     mode: str = Query("dca", description="dca (weekly buys + a one-time comparison) | once (one purchase of lump, held)"),
+    rebalance: str = Query("none", description="none (held as bought) | yearly (back to the target weights at the first "
+                                               "close of every year) | band (whenever a holding drifts more than `band` "
+                                               "points from its target)"),
+    band: float = Query(5.0, description="rebalance=band: the drift that triggers it, in percentage points (1-50)"),
 ):
     return await run_dca(DcaRequest(holdings=parse_holdings(holdings), amount=amount, years=years, weekday=weekday,
-                                    lump=lump, mode=mode))
+                                    lump=lump, mode=mode, rebalance=rebalance, band=band))
 
 
 @router.get("/portfolio/optimize")
@@ -39,5 +43,8 @@ async def portfolio_optimize(
                                                    "over the same window"),
     measure: str = Query("year", description="how a drop is measured: year (worst calendar-year loss) | peak (max "
                                              "peak-to-trough drawdown)"),
+    rebalance: str = Query("none", description="score every mix with this rebalancing: none | yearly | band"),
+    band: float = Query(5.0, description="rebalance=band: the drift that triggers it, in percentage points (1-50)"),
 ):
-    return await run_optimize(parse_symbols(symbols), amount, years, weekday, goal, mode, max_dd, measure)
+    return await run_optimize(parse_symbols(symbols), amount, years, weekday, goal, mode, max_dd, measure, rebalance,
+                              band)

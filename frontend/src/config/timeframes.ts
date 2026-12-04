@@ -37,7 +37,7 @@ export const RANGE_TFS: Record<RangeKey, Timeframe[]> = {
 };
 
 export const RANGE_DEFAULT_TF: Record<Exclude<RangeKey, "CUSTOM">, Timeframe> = {
-  "1D": "1Min", "5D": "5Min", "1M": "1Hour", "3M": "1Day", "6M": "1Day",
+  "1D": "5Min", "5D": "5Min", "1M": "1Hour", "3M": "1Day", "6M": "1Day",
   "YTD": "1Day", "1Y": "1Day", "3Y": "1Day", "5Y": "1Week", "10Y": "1Week", "MAX": "1Week",
 };
 

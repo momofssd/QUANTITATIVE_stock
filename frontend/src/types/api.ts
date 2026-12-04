@@ -186,12 +186,12 @@ export interface TrainingInfo {
   data: { start: string; end: string; bars: number };     // the interval's bars
   daily: { start: string; end: string; bars: number };    // the stock's daily bars
   factors: { start: string; end: string };                // Yahoo factors
-  targets: Record<TargetKey, {
+  targets: Partial<Record<TargetKey, {
     folds: number;
     retrain_every: number;
     first: (TrainSpan & { predicts_from: string }) | null;  // the oldest walk-forward model
     current: TrainSpan | null;                              // today's model (current K decision, projection)
-  }>;
+  }>>;
 }
 
 /** One projected scenario for the current K line. "now" = the K line already is that BUY. */
@@ -218,7 +218,7 @@ export interface Projection {
   atr: number;
   range_atr: number;     // searched: close +/- this x ATR
   step_atr: number;
-  sides: Record<StrategyKey, ProjectedSide | null>;
+  sides: Partial<Record<StrategyKey, ProjectedSide | null>>;   // no "short" on day-trade intervals
   closer: StrategyKey | null;   // relative to the analysed close (the UI re-checks against the live price)
 }
 
@@ -653,7 +653,10 @@ export interface AnalysisResult {
   backtest_earliest?: string;
   /** At which close would the current K line become a short-term / long-term BUY (null when it cannot be computed)? */
   projection: Projection | null;
-  targets: Record<TargetKey, TargetResult>;
+  /** short = the short-term BUY (daily / weekly / 4-hour); null on 1-minute to 1-hour bars, where `daytrade` replaces it. */
+  targets: Record<TargetKey, TargetResult | null>;
+  /** The intraday day-trade strategy (1-minute to 1-hour bars only; null otherwise). */
+  daytrade: DayTrade | null;
   long: LongResult;
   setups_now: Record<"rebound" | "trend" | "top", SetupExplain>;
   chase_atr: number;
@@ -682,8 +685,12 @@ export interface DcaSummary {
   max_drawdown_pct: number;         // of the time-weighted index
   max_drawdown_from: string;
   max_drawdown_to: string;
-  worst_paper_loss: number;         // most negative value - invested (0 if never under water)
+  max_drawdown_recovery: DcaRecovery | null;
+  longest_underwater: DcaUnderwater | null;   // the longest time below a previous peak, however shallow
+  worst_paper_loss: number;        // most negative value - invested (0 if never under water)
   worst_paper_loss_date: string | null;
+  rebalances: number;               // rebalances done (0 without, or for a single holding)
+  rebalance_traded: number;         // dollars sold (= bought) by them in all
 }
 
 export interface DcaYear {
@@ -696,6 +703,47 @@ export interface DcaYear {
   max_drawdown_pct: number;         // the year's worst pullback: largest fall from a peak inside the year
   max_drawdown_from: string | null; // its peak (the previous year's last close when the year started at the top)
   max_drawdown_to: string | null;   // its bottom; both null when the year never fell
+  max_drawdown_recovery: DcaRecovery | null;
+}
+
+/** How a fall played out (calendar days). */
+/** none = held as bought; yearly = back to the targets at the first close of every year; band = whenever a holding
+ *  drifts more than `band` percentage points from its target (checked at every close). */
+export type RebalanceMode = "none" | "yearly" | "band";
+
+export interface DcaAllocation {
+  date: string;                     // the window's last session
+  value: number;                    // the whole mix
+  rebalances: number;
+  rebalance_traded: number;
+  rows: {
+    symbol: string;
+    target_pct: number;             // the weight every buy used
+    invested: number;               // dollars put into this holding
+    shares: number;                 // held now, dividends reinvested (total-return prices)
+    price: number;                  // last close
+    value: number;
+    now_pct: number;                // its share of the mix now
+    drift_pct: number;              // now - target, in percentage points
+    rebalanced: number;             // dollars rebalancing moved in (+) / took out (-)
+    profit: number;                 // value - invested - rebalanced
+    return_pct: number | null;
+  }[];
+}
+
+export interface DcaRecovery {
+  recovered: string | null;         // first session back at the peak's level; null = not yet
+  fall_days: number;                // peak -> bottom
+  recover_days: number | null;      // bottom -> back at the peak
+  under_days: number;               // peak -> back (or -> the last session while still below)
+}
+
+export interface DcaUnderwater {
+  from: string;                     // the peak
+  bottom: string;                   // its deepest point
+  recovered: string | null;         // back at the peak; null = still below
+  days: number;                     // peak -> back (or -> the last session)
+  depth_pct: number;
 }
 
 export interface DcaSeries { key: DcaSeriesKey; label: string; summary: DcaSummary; annual: DcaYear[] }
@@ -704,13 +752,16 @@ export interface DcaResult {
   /** dca = weekly buys (series) + a one-time comparison (lump); once = one purchase on the first day (series), no lump */
   mode: InvestMode;
   params: { holdings: { symbol: string; weight: number }[]; amount: number | null; years: number;
-    weekday: string | null; lump: number | null };
+    weekday: string | null; lump: number | null; rebalance: RebalanceMode; band: number | null };
   /** Weekly plan only: the same total (or `lump`) bought once on the window's first session, held: mix / SPY / QQQ. */
   lump: null | {
     amount: number; same_as_dca: boolean; date: string;
     series: DcaSeries[];
     curve: { date: string[]; invested: number[] } & Record<DcaSeriesKey, number[]>;
+    allocation: DcaAllocation;
   };
+  /** The mix's holdings on the window's last session (no rebalancing, so the weights drift from the targets). */
+  allocation: DcaAllocation;
   window: {
     start: string; end: string; sessions: number; years: number; requested_start: string; limited_by: string | null;
     /** baselines listed after the start, extended back with the index they track */
@@ -738,7 +789,7 @@ export interface OptBrief {
 
 export interface OptimizeResult {
   params: { symbols: string[]; amount: number; years: number; weekday: string; goal: OptGoal; mode: InvestMode;
-    max_dd: number | null; measure: DropMeasure };
+    max_dd: number | null; measure: DropMeasure; rebalance: RebalanceMode; band: number | null };
   measure: DropMeasure;
   window: DcaResult["window"];
   tried: number;          // weight mixes scored
@@ -765,3 +816,61 @@ export interface OptimizeResult {
   source: "alpaca" | "yahoo";
   prices: string;
 }
+
+// ---------------------------------------------------------------- Day-trade strategy (intraday, flat by the close)
+
+export type DaySide = "long" | "short";
+export type DaySetup = "orb" | "pullback" | "vwap" | "reversal";
+export type DayOutcome = "target" | "stop" | "close" | "pending";
+
+export interface DaySignal {
+  time: number; date: string; setup: DaySetup; in_range: boolean;
+  prob: number | null; threshold: number | null;
+  entry: number; target: number; stop: number;
+  outcome: DayOutcome;
+  status: "closed" | "open";
+  return_pct: number | null;          // short: gains when the price falls; before costs
+  exit?: { time: number; date: string; price: number; reason: DayOutcome };
+}
+
+export interface DayTradeSummary {
+  trades: number; open: number; win_rate?: number; avg_return_pct?: number; avg_net_pct?: number;
+  total_net_pct?: number; profit_factor?: number | null; reasons?: Record<"target" | "stop" | "close", number>;
+  cost_bps?: number;
+}
+
+export interface DayCurrent {
+  date: string; time: number; prob: number | null; threshold: number | null; base_rate: number | null;
+  setup: DaySetup | ""; ml_signal: boolean; entry_window: boolean; signal: boolean;
+  entry: number; target: number; stop: number; atr: number;
+}
+
+export interface DayTradeSide {
+  key: DaySide; label: string;
+  signals: DaySignal[];
+  stats: {
+    reliable: boolean; verdict: string; base_rate: number | null; auc: number | null; signals: number;
+    resolved: number; hits: number; hit_rate: number | null; folds: number; setup_bars: number;
+    by_setup: Record<DaySetup, { resolved: number; hits: number; avg_return_pct: number | null }>;
+  };
+  trades: { signals: DayTradeSummary; setup_only: DayTradeSummary; range_signals: DayTradeSummary };
+  current: DayCurrent | null;
+  importance: { group: string; weight: number }[];
+  open: DaySignal | null;
+}
+
+export interface DaySpan { start: string; end: string; rows: number; sessions: number; predicts_from: string }
+
+export type DayTrade =
+  | { available: false; reason: string }
+  | {
+      available: true;
+      spec: { tp_atr: number; sl_atr: number; first_entry: string; last_entry: string; close_by: string;
+        cooldown_min: number; cost_bps: number; train_sessions: number; retrain_sessions: number;
+        setups: Record<DaySetup, string>; labels: Record<DaySide, string> };
+      sides: Record<DaySide, DayTradeSide>;
+      window: { start: string; end: string; bars: number; sessions: number };
+      range_window: { start: string; end: string; bars: number };
+      training: Record<DaySide, { first: DaySpan | null; current: DaySpan | null; folds: number }>;
+      features: number;
+    };

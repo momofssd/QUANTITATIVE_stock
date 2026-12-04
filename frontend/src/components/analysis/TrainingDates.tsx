@@ -3,7 +3,7 @@
  * retrain), the data used, and a disclaimer.
  */
 import { TF_LABEL } from "../../config/timeframes";
-import type { AnalysisResult, TrainSpan } from "../../types/api";
+import type { AnalysisResult, DaySide, DaySpan, TrainSpan } from "../../types/api";
 
 const n = (v: number) => v.toLocaleString();
 
@@ -16,9 +16,11 @@ function length(s: TrainSpan): string {
 export function TrainingDates({ r }: { r: AnalysisResult }) {
   const t = r.training;
   if (!t) return null;
-  const rows = [{ key: "short" as const, label: "BUY", chip: "mark-short" }];
-  const cur = t.targets.short.current;
+  const m = t.targets.short;
+  const cur = m?.current ?? null;
   const short = cur !== null && cur.days < 365;
+  const d = r.daytrade?.available ? r.daytrade : null;
+  const day = (s: DaySpan) => <small>{n(s.rows)} bars · {s.sessions} sessions</small>;
   return (
     <div className="ta-train">
       <div className="ta-train-h">
@@ -36,11 +38,9 @@ export function TrainingDates({ r }: { r: AnalysisResult }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ key, label, chip }) => {
-              const m = t.targets[key];
-              return (
-                <tr key={key}>
-                  <td className="l"><span className={`mark-chip ${chip}`}>{label}</span></td>
+            {m && (
+                <tr>
+                  <td className="l"><span className="mark-chip mark-short">BUY</span></td>
                   <td className="l">
                     {m.current ? <><b>{m.current.start} → {m.current.end}</b>
                       <small>{n(m.current.rows)} bars · {length(m.current)}</small></> : "not enough known outcomes"}
@@ -50,6 +50,22 @@ export function TrainingDates({ r }: { r: AnalysisResult }) {
                       <small>{n(m.first.rows)} bars · predicts from {m.first.predicts_from}</small></> : "—"}
                   </td>
                   <td className="l">{m.folds}× <small>every {m.retrain_every} bars</small></td>
+                </tr>
+            )}
+            {d && (["long", "short"] as DaySide[]).map((k) => {
+              const s = d.training[k];
+              return (
+                <tr key={k}>
+                  <td className="l"><span className={`mark-chip ${k === "long" ? "mark-short" : "mark-dshort"}`}>
+                    {d.spec.labels[k]}</span></td>
+                  <td className="l">
+                    {s.current ? <><b>{s.current.start} → {s.current.end}</b>{day(s.current)}</> : "not enough known outcomes"}
+                  </td>
+                  <td className="l">
+                    {s.first ? <>{s.first.start} → {s.first.end}<small>{n(s.first.rows)} bars · predicts from{" "}
+                      {s.first.predicts_from}</small></> : "—"}
+                  </td>
+                  <td className="l">{s.folds}× <small>every {d.spec.retrain_sessions} sessions</small></td>
                 </tr>
               );
             })}
@@ -69,8 +85,12 @@ export function TrainingDates({ r }: { r: AnalysisResult }) {
         </div>
       )}
       <p className="ta-train-disc">
-        <b>Disclaimer:</b> the short-term model learns only from the latest {n(t.train_bars)} bars whose outcome (within
-        the {r.targets.short.spec.horizon}-session window) was already known before the bars it predicts. The long-term
+        <b>Disclaimer:</b>{" "}
+        {r.targets.short
+          ? <>the short-term model learns only from the latest {n(t.train_bars)} bars whose outcome (within the{" "}
+              {r.targets.short.spec.horizon}-session window) was already known before the bars it predicts.</>
+          : d && <>each day-trade model learns only from the {d.spec.train_sessions} sessions before the bars it
+              predicts, using bars whose outcome (by that session's close) was already known.</>} The long-term
         BUY L is a rule on past prices and is not trained. Every click of <b>Find entry points</b> retrains on the dates above;
         another day, range or interval uses different dates and can give different decisions. Past results do not
         guarantee future results. Research output, not investment advice.

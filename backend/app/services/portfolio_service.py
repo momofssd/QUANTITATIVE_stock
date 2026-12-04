@@ -8,6 +8,11 @@ The window is the last `years` years (up to 30), but never before the latest fir
 symbols (a younger stock shortens the window for every series, so they stay comparable). The baselines do not shorten
 it: QQQ (listed 1999-03-10) is extended back with the Nasdaq-100 index it tracks (^NDX, price only, scaled to join
 QQQ's first close); the response lists every such extension.
+
+`rebalance`: "none" (held as bought), "yearly" (traded back to the target weights at the first close of every calendar
+year) or "band" (whenever a holding drifts more than `band` percentage points from its target, at that close) - see
+dca.py; in the weekly plan, the one-time comparison and the optimizer alike. SPY / QQQ are single holdings: nothing to
+rebalance.
 """
 from __future__ import annotations
 
@@ -43,6 +48,8 @@ class DcaRequest:
     weekday: str = "Monday"
     lump: float | None = None           # one-time purchase on the first session; None = the weekly plan's total
     mode: str = "dca"                   # "dca" = weekly buys (+ a one-time comparison) | "once" = one purchase of `lump`
+    rebalance: str = "none"             # "none" | "yearly" (first close of every year) | "band" (on drift)
+    band: float = 5.0                   # "band": rebalance when a holding is more than this many points off its target
 
 
 def parse_holdings(text: str) -> list[tuple[str, float]]:
@@ -83,6 +90,30 @@ async def _closes(symbol: str, start: pd.Timestamp, source: str) -> pd.Series:
 
 
 MODES = ("dca", "once")
+
+
+REBALANCE = ("none", "yearly", "band")
+BAND_RANGE = (1.0, 50.0)   # percentage points
+
+
+def rebalance_mode(value: str | bool | None) -> str:
+    """The rebalance setting; "true" / "false" (the old on / off switch) mean yearly / none."""
+    v = str(value).strip().lower() if value is not None else "none"
+    v = {"true": "yearly", "1": "yearly", "false": "none", "0": "none", "": "none"}.get(v, v)
+    if v not in REBALANCE:
+        raise ApiError(400, "Rebalance must be none, yearly or band (when a holding drifts from its target).")
+    return v
+
+
+def _check_band(rebalance: str, band: float) -> None:
+    if rebalance == "band" and not BAND_RANGE[0] <= band <= BAND_RANGE[1]:
+        raise ApiError(400, f"Drift band must be {BAND_RANGE[0]:g}-{BAND_RANGE[1]:g} percentage points.")
+
+
+def _rebal(dates: list[str], rebalance: str, band: float) -> tuple[np.ndarray | None, float | None]:
+    """(yearly rebalance mask, drift band as a fraction) for dca.simulate() / mix_optimizer.best()."""
+    return (dca.rebalance_days(dates) if rebalance == "yearly" else None,
+            band / 100.0 if rebalance == "band" else None)
 
 
 def _check(amount: float | None, years: int, weekday: str, mode: str = "dca") -> None:
@@ -160,10 +191,31 @@ def _prices_note(source: str) -> str:
 
 
 def _sim(p: Prices, dates: list[str], rows: slice, assets: list[str], weights, amount: float, weekday: str,
-         mode: str = "dca") -> dict:
+         mode: str = "dca", rebalance: str = "none", band: float = 5.0) -> dict:
     w = np.asarray(weights, dtype=float)
     return dca.simulate(dates, p.px[assets].to_numpy(dtype=float)[rows], w / w.sum(), amount,
-                        buy_days(dates, mode, weekday))
+                        buy_days(dates, mode, weekday), *_rebal(dates, rebalance, band))
+
+
+def allocation(holdings: list[tuple[str, float]], r: dict, date: str) -> dict:
+    """Each holding on the window's last session: the target weight it was bought at, the dollars put in, the shares
+    held (dividends reinvested - prices are total-return), the last close, the value and its share of the portfolio
+    now (without rebalancing winners grow past their target), the dollars yearly rebalancing moved into (+) or out of
+    (-) it, and its profit (value - put in - moved in)."""
+    pos = r["positions"]
+    total = float(pos["value"].sum())
+    rows = []
+    for k, (sym, w) in enumerate(holdings):
+        inv, val, moved = float(pos["invested"][k]), float(pos["value"][k]), float(pos["rebalanced"][k])
+        now = val / total * 100 if total > 0 else 0.0
+        rows.append({"symbol": sym, "target_pct": round(w, 2), "invested": round(inv, 2),
+                     "shares": round(float(pos["shares"][k]), 4), "price": round(float(pos["price"][k]), 2),
+                     "value": round(val, 2), "now_pct": round(now, 2), "drift_pct": round(now - w, 2),
+                     "rebalanced": round(moved, 2), "profit": round(val - inv - moved, 2),
+                     "return_pct": round((val - moved) / inv * 100 - 100, 2) if inv > 0 else None})
+    sm = r["summary"]
+    return {"date": date, "value": round(total, 2), "rows": rows,
+            "rebalances": sm["rebalances"], "rebalance_traded": sm["rebalance_traded"]}
 
 
 async def run_dca(req: DcaRequest) -> dict:
@@ -171,12 +223,14 @@ async def run_dca(req: DcaRequest) -> dict:
     mode "once": `lump` bought once on the first session and held - the series ARE the one-time purchases."""
     once_mode = req.mode == "once"
     _check(req.lump if once_mode else req.amount, req.years, req.weekday, req.mode)
+    req.rebalance = rebalance_mode(req.rebalance)
+    _check_band(req.rebalance, req.band)
     p = await load_prices([s for s, _ in req.holdings], req.years)
     dates, all_rows = p.dates, slice(None)
     amount = req.lump if once_mode else req.amount
 
     def run(assets: list[str], weights: list[float]) -> dict:
-        return _sim(p, dates, all_rows, assets, weights, amount, req.weekday, req.mode)
+        return _sim(p, dates, all_rows, assets, weights, amount, req.weekday, req.mode, req.rebalance, req.band)
 
     mix = run([s for s, _ in req.holdings], [w for _, w in req.holdings])
     base = {k: run([sym], [1.0]) for k, sym in BASELINES.items()}
@@ -193,8 +247,10 @@ async def run_dca(req: DcaRequest) -> dict:
         "mode": req.mode,
         "params": {"holdings": [{"symbol": s, "weight": w} for s, w in req.holdings],
                    "amount": None if once_mode else req.amount, "years": req.years,
-                   "weekday": None if once_mode else req.weekday, "lump": req.lump},
+                   "weekday": None if once_mode else req.weekday, "lump": req.lump, "rebalance": req.rebalance,
+                   "band": req.band if req.rebalance == "band" else None},
         "window": p.window,
+        "allocation": allocation(req.holdings, mix, dates[-1]),
         "lump": lump,
         "series": [view("portfolio", label, mix), view("spy", "100% SPY", base["spy"]),
                    view("qqq", "100% QQQ", base["qqq"])],
@@ -216,12 +272,14 @@ def _lump(p: Prices, dates: list[str], req: DcaRequest, lump_amount: float, labe
 
     def run_once(assets: list[str], weights: list[float]) -> dict:
         w = np.asarray(weights, dtype=float)
-        return dca.simulate(dates, p.px[assets].to_numpy(dtype=float), w / w.sum(), lump_amount, once)
+        return dca.simulate(dates, p.px[assets].to_numpy(dtype=float), w / w.sum(), lump_amount, once,
+                            *_rebal(dates, req.rebalance, req.band))
 
     l_mix = run_once([s for s, _ in req.holdings], [w for _, w in req.holdings])
     l_base = {k: run_once([sym], [1.0]) for k, sym in BASELINES.items()}
     return {
         "amount": round(lump_amount, 2), "same_as_dca": req.lump is None, "date": dates[0],
+        "allocation": allocation(req.holdings, l_mix, dates[-1]),
         "series": [view("portfolio", label, l_mix), view("spy", "100% SPY", l_base["spy"]),
                    view("qqq", "100% QQQ", l_base["qqq"])],
         "curve": {"date": dates,
@@ -264,14 +322,18 @@ def _brief(r: dict, first: int = 0) -> dict:
 
 
 async def run_optimize(symbols: list[str], amount: float, years: int, weekday: str, goal: str,
-                       mode: str = "dca", max_dd: float | None = None, measure: str = "year") -> dict:
+                       mode: str = "dca", max_dd: float | None = None, measure: str = "year",
+                       rebalance: str = "none", band: float = 5.0) -> dict:
     """The best weights of `symbols` for `goal` over the window, and a holdout check: weights picked on the first 70%
     of the window, then a fresh start over the last 30% - picked vs equal weights vs SPY vs QQQ. mode "dca" = weekly
     buys of `amount`; "once" = `amount` bought once on the first session (of the window / of the test period).
     beat_spy: the most value with a drop within `max_dd` % (None = SPY's own drop over the same window - in the
     holdout, over the training part). measure: the drop is the worst calendar-year loss ("year") or the max
-    peak-to-trough drawdown ("peak"); the trade-off table and the smallest-drawdown goal use it too."""
+    peak-to-trough drawdown ("peak"); the trade-off table and the smallest-drawdown goal use it too. `rebalance`: every
+    mix is scored and tested with that rebalancing (none / yearly / band: on drift beyond `band` points)."""
     _check(amount, years, weekday, mode)
+    rebalance = rebalance_mode(rebalance)
+    _check_band(rebalance, band)
     if goal not in mo.GOALS:
         raise ApiError(400, f"Goal must be one of {', '.join(mo.GOALS)}.")
     if max_dd is not None and not 1 <= max_dd <= 95:
@@ -291,15 +353,18 @@ async def run_optimize(symbols: list[str], amount: float, years: int, weekday: s
     equal = [1.0] * len(symbols)
 
     whole = slice(None)
-    spy_run = _sim(p, p.dates, whole, ["SPY"], [1.0], amount, weekday, mode)
+    def sim(dates: list[str], rows: slice, assets: list[str], weights) -> dict:
+        return _sim(p, dates, rows, assets, weights, amount, weekday, mode, rebalance, band)
+
+    spy_run = sim(p.dates, whole, ["SPY"], [1.0])
     limit = (max_dd if max_dd is not None else drop(spy_run)) if goal == "beat_spy" else None
 
     # whole window: the suggestion
     full = await asyncio.to_thread(mo.best, prices, amount, buy_days(p.dates, mode, weekday), goal, 0, limit,
-                                   p.dates, measure)
+                                   p.dates, measure, *_rebal(p.dates, rebalance, band))
     picked_full = _pct_weights(symbols, full["weights"])
-    best_run = _sim(p, p.dates, whole, symbols, [x["weight"] for x in picked_full], amount, weekday, mode)
-    eq_run = _sim(p, p.dates, whole, symbols, equal, amount, weekday, mode)
+    best_run = sim(p.dates, whole, symbols, [x["weight"] for x in picked_full])
+    eq_run = sim(p.dates, whole, symbols, equal)
     spy_value = spy_run["summary"]["value"]
     front = [{"weights": _pct_weights(symbols, f["weights"]), "value": round(f["value"], 2),
               "vs_spy": round(f["value"] - spy_value, 2), "max_drawdown_pct": round(f["drawdown"], 2),
@@ -313,10 +378,10 @@ async def run_optimize(symbols: list[str], amount: float, years: int, weekday: s
         train_d, test_d = p.dates[:cut], p.dates[cut:]
         t_limit = None
         if goal == "beat_spy":
-            t_spy = _sim(p, train_d, slice(None, cut), ["SPY"], [1.0], amount, weekday, mode)
+            t_spy = sim(train_d, slice(None, cut), ["SPY"], [1.0])
             t_limit = max_dd if max_dd is not None else drop(t_spy)
         train = await asyncio.to_thread(mo.best, prices[:cut], amount, buy_days(train_d, mode, weekday), goal, 0,
-                                        t_limit, train_d, measure)
+                                        t_limit, train_d, measure, *_rebal(train_d, rebalance, band))
         picked = _pct_weights(symbols, train["weights"])
         rows = slice(cut, None)
         tests = [
@@ -325,7 +390,7 @@ async def run_optimize(symbols: list[str], amount: float, years: int, weekday: s
             ("spy", "100% SPY", ["SPY"], [1.0]),
             ("qqq", "100% QQQ", ["QQQ"], [1.0]),
         ]
-        runs = [(k, lab, _sim(p, test_d, rows, a, w, amount, weekday, mode)) for k, lab, a, w in tests]
+        runs = [(k, lab, sim(test_d, rows, a, w)) for k, lab, a, w in tests]
         results = [{"key": k, "label": lab, **_brief(r)} for k, lab, r in runs]
         drops = [drop(r) for _, _, r in runs]
         pk, eq, sp = results[0], results[1], results[2]
@@ -340,7 +405,8 @@ async def run_optimize(symbols: list[str], amount: float, years: int, weekday: s
 
     return {
         "params": {"symbols": symbols, "amount": amount, "years": years, "weekday": weekday, "goal": goal,
-                   "mode": mode, "max_dd": max_dd, "measure": measure},
+                   "mode": mode, "max_dd": max_dd, "measure": measure, "rebalance": rebalance,
+                   "band": band if rebalance == "band" else None},
         "window": p.window,
         "tried": full["tried"], "how": full["how"],
         "best": {"weights": picked_full, **_brief(best_run)},

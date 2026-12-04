@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isAbort, type ApiError } from "../../services/api";
 import type {
-  DcaResult, DcaSeries, DcaSeriesKey, DropMeasure, InvestMode, OptGoal, OptimizeResult, OptWeight,
+  DcaAllocation, DcaRecovery, DcaResult, RebalanceMode, DcaSeries, DcaSeriesKey, DropMeasure, InvestMode, OptGoal, OptimizeResult, OptWeight,
 } from "../../types/api";
 import { DcaChart, SERIES_COLOR } from "./DcaChart";
 import { GOAL_HINT, GOAL_LABEL, OptimizerPanel } from "./OptimizerPanel";
@@ -31,8 +31,13 @@ interface Settings {
   lump: string;       // the one-time amount (mode "once")
   maxDd: string;      // optimizer "Beat SPY": the drop limit in %; "" = SPY's own
   measure: DropMeasure;   // optimizer: a drop = the worst calendar-year loss, or the peak-to-trough drawdown
+  rebalance: RebalanceMode;   // none | yearly (first close of every year) | band (when a holding drifts too far)
+  band: string;               // "band": the drift that triggers it, in percentage points
 }
 const DEFAULT_LUMP = "10000";
+const DEFAULT_BAND = "5";
+const BAND_MIN = 1, BAND_MAX = 50;
+const REBALANCE_MODES: RebalanceMode[] = ["none", "yearly", "band"];
 const GOALS: OptGoal[] = ["beat_spy", "sharpe", "value", "drawdown"];
 
 const money = (v: number, cents = false) =>
@@ -43,13 +48,17 @@ const dir = (v: number | null | undefined) => (v === null || v === undefined || 
 
 function load(symbol: string): Settings {
   const fresh: Settings = { holdings: [{ symbol, weight: "100" }], amount: "100", years: "10", weekday: "Monday",
-    touched: false, mode: "dca", lump: DEFAULT_LUMP, maxDd: "", measure: "year" };
+    touched: false, mode: "dca", lump: DEFAULT_LUMP, maxDd: "", measure: "year", rebalance: "none", band: DEFAULT_BAND };
   try {
     const s = JSON.parse(localStorage.getItem(STORE) ?? "") as Partial<Settings>;
     if (s && Array.isArray(s.holdings) && s.holdings.length) {
       return { holdings: s.holdings, amount: s.amount ?? fresh.amount, years: s.years ?? fresh.years,
         weekday: s.weekday ?? fresh.weekday, touched: !!s.touched, mode: s.mode === "once" ? "once" : "dca",
-        lump: s.lump || DEFAULT_LUMP, maxDd: s.maxDd ?? "", measure: s.measure === "peak" ? "peak" : "year" };
+        lump: s.lump || DEFAULT_LUMP, maxDd: s.maxDd ?? "", measure: s.measure === "peak" ? "peak" : "year",
+        // older settings stored an on / off switch (true = yearly)
+        rebalance: (s.rebalance as unknown) === true ? "yearly" : REBALANCE_MODES.includes(s.rebalance as RebalanceMode)
+          ? s.rebalance as RebalanceMode : "none",
+        band: s.band || DEFAULT_BAND };
     }
   } catch { /* first visit */ }
   return fresh;
@@ -76,6 +85,13 @@ function check(s: Settings) {
   }
   const maxDd = s.maxDd.trim() === "" ? undefined : Number(s.maxDd);
   const maxDdOk = maxDd === undefined || (Number.isFinite(maxDd) && maxDd >= 1 && maxDd <= 95);
+  const band = Number(s.band);
+  const useBand = s.rebalance === "band";
+  if (useBand && (!s.band.trim() || !Number.isFinite(band) || band < BAND_MIN || band > BAND_MAX)) {
+    errors.push(`drift band must be ${BAND_MIN} – ${BAND_MAX} points`);
+  }
+  const rebalance = s.rebalance === "none" ? undefined : s.rebalance;
+  const bandQ = useBand ? band : undefined;
   const years = Number(s.years);
   if (!Number.isInteger(years) || years < 1 || years > MAX_YEARS) errors.push(`years must be 1 – ${MAX_YEARS}`);
   const symOk = syms.length >= 2 && new Set(syms).size === syms.length && syms.every((x) => SYMBOL_RE.test(x));
@@ -83,14 +99,16 @@ function check(s: Settings) {
     errors, total,
     // the optimizer only needs the stocks (2+) and the amount / years / day - not valid weights
     canOptimize: symOk && maxDdOk
-      && !errors.some((e) => e.startsWith("weekly") || e.startsWith("one-time") || e.startsWith("years")),
+      && !errors.some((e) => e.startsWith("weekly") || e.startsWith("one-time") || e.startsWith("years") || e.startsWith("drift")),
     optQuery: { symbols: syms.join(","), amount: once ? lump : amount, years, weekday: s.weekday, mode: s.mode,
-      max_dd: maxDd, measure: s.measure },
+      max_dd: maxDd, measure: s.measure, rebalance, band: bandQ },
     // undefined fields are left out of the request
     query: {
       holdings: syms.map((x, i) => `${x}:${weights[i]}`).join(","), years, mode: s.mode,
       amount: once ? undefined : amount, weekday: once ? undefined : s.weekday, lump: once ? lump : undefined,
-    } as { holdings: string; years: number; mode: InvestMode; amount?: number; weekday?: string; lump?: number },
+      rebalance, band: bandQ,
+    } as { holdings: string; years: number; mode: InvestMode; amount?: number; weekday?: string; lump?: number;
+      rebalance?: RebalanceMode; band?: number },
   };
 }
 
@@ -102,8 +120,20 @@ function equalWeights(n: number): string[] {
 
 /* ------------------------------------------------------------------ settings form */
 
-function Controls({ s, set, total, errors, busy, onRun, canOptimize, goal, optBusy, onGoal }: {
+/** "e.g. SOXX 65%: rebalance above 75% or below 55%" for the first holding. */
+function bandHint(s: Settings): string {
+  const band = Number(s.band);
+  const h = s.holdings[0];
+  const w = Number(h?.weight);
+  if (!Number.isFinite(band) || band <= 0 || !h || !Number.isFinite(w)) return "when a holding is that many points off its target";
+  const hi = w + band, lo = w - band;
+  return `e.g. ${h.symbol || "the first stock"} ${+w.toFixed(2)}%: rebalance once it is above ${+hi.toFixed(2)}%`
+    + (lo > 0 ? ` or below ${+lo.toFixed(2)}%` : "");
+}
+
+function Controls({ s, set, total, errors, busy, onRun, onRebalance, canOptimize, goal, optBusy, onGoal }: {
   s: Settings; set: (p: Partial<Settings>) => void; total: number; errors: string[]; busy: boolean; onRun: () => void;
+  onRebalance: (mode: RebalanceMode) => void;
   canOptimize: boolean; goal: OptGoal | null; optBusy: boolean; onGoal: (g: OptGoal) => void;
 }) {
   const setHolding = (i: number, p: Partial<Holding>) =>
@@ -172,6 +202,25 @@ function Controls({ s, set, total, errors, busy, onRun, canOptimize, goal, optBu
             <small>at that day's close; a holiday buys the next session</small>
           </div>
         )}
+        <div className="bt-field"><span>Rebalance</span>
+          <div className="pf-rebal">
+            <div className="seg seg-sm" role="group" aria-label="Rebalance">
+              <button className={s.rebalance === "none" ? "on" : ""} onClick={() => onRebalance("none")}
+                title="Never sell: the holdings that grow faster become a bigger part of the portfolio">Never</button>
+              <button className={s.rebalance === "yearly" ? "on" : ""} onClick={() => onRebalance("yearly")}
+                title="On the first trading day of every year, sell the surplus of the holdings above their target and buy the ones below it">Every year</button>
+              <button className={s.rebalance === "band" ? "on" : ""} onClick={() => onRebalance("band")}
+                title="Checked at every close: as soon as any holding is more than the band away from its target weight, all of them are traded back to their targets">On drift</button>
+            </div>
+            {s.rebalance === "band" && (
+              <span className="pf-money pf-band">±<input type="number" min={BAND_MIN} max={BAND_MAX} step={1} value={s.band}
+                aria-label="Drift band in percentage points" onChange={(e) => set({ band: e.target.value })} /> pts</span>
+            )}
+          </div>
+          <small>{s.rebalance === "yearly" ? "back to the target weights each January"
+            : s.rebalance === "band" ? bandHint(s)
+            : "hold - weights drift with growth"}</small>
+        </div>
         <button className="btn btn-primary pf-run" disabled={busy || errors.length > 0} onClick={onRun}>
           {busy ? <><span className="spinner spinner-sm" /> Running…</> : "Run"}
         </button>
@@ -220,6 +269,7 @@ const Swatch = ({ k }: { k: DcaSeriesKey }) => <i className="dca-swatch" style={
 
 function Headline({ r }: { r: DcaResult }) {
   const [mix, spy, qqq] = r.series;
+  const reb = r.params.rebalance !== "none" && r.params.holdings.length > 1 ? <> ({rebalanceShort(r.params)})</> : null;
   const vs = (b: DcaSeries) => {
     const d = mix.summary.value - b.summary.value;
     if (Math.abs(d) < 0.5) return <>the same as {b.label}</>;
@@ -228,17 +278,36 @@ function Headline({ r }: { r: DcaResult }) {
   if (r.mode === "once") {
     return (
       <p className="pf-headline">
-        Buying <b>{money(mix.summary.invested)}</b> of <b>{mix.label}</b> once on {r.window.start} and holding it is worth{" "}
+        Buying <b>{money(mix.summary.invested)}</b> of <b>{mix.label}</b>{reb} once on {r.window.start} and holding it is worth{" "}
         <b>{money(mix.summary.value)}</b> now — {vs(spy)} and {vs(qqq)} bought the same day.
       </p>
     );
   }
   return (
     <p className="pf-headline">
-      Putting <b>{money(r.params.amount ?? 0)}</b> a week into <b>{mix.label}</b> since {r.window.start} ({mix.summary.buys}{" "}
+      Putting <b>{money(r.params.amount ?? 0)}</b> a week into <b>{mix.label}</b>{reb} since {r.window.start} ({mix.summary.buys}{" "}
       buys, {money(mix.summary.invested)} in total) is worth <b>{money(mix.summary.value)}</b> now —{" "}
       {vs(spy)} and {vs(qqq)}.
     </p>
+  );
+}
+
+/** Calendar days as a readable span: days, then months, then years. */
+function span(days: number): string {
+  if (days < 45) return `${days} day${days === 1 ? "" : "s"}`;
+  if (days < 730) return `${(days / 30.44).toFixed(1)} mo`;
+  return `${(days / 365.25).toFixed(1)} yrs`;
+}
+
+/** The second line of a pullback cell: when it got back to its peak, and how long that took. */
+function Recovery({ r }: { r: DcaRecovery | null }) {
+  if (!r) return null;
+  return (
+    <div className="pf-rec">
+      {r.recovered
+        ? <>recovered {r.recovered} · {span(r.recover_days ?? 0)} after the low ({span(r.under_days)} below peak)</>
+        : <span className="pf-rec-open">not recovered yet · {span(r.under_days)} below peak so far</span>}
+    </div>
   );
 }
 
@@ -259,8 +328,21 @@ const ROWS: { label: string; title?: string; cell: (s: DcaSeries["summary"]) => 
     cell: (s) => (s.worst_year
       ? <span><span className={dir(s.worst_year.return_pct)}>{pctS(s.worst_year.return_pct)}</span> <small>{s.worst_year.year}</small></span>
       : "—") },
-  { label: "Max drawdown", title: "Largest fall of the mix from a peak (time-weighted, so new money does not hide it)",
-    cell: (s) => <span><span className="down">{pctS(s.max_drawdown_pct)}</span> <small>{s.max_drawdown_from} → {s.max_drawdown_to}</small></span> },
+  { label: "Max drawdown",
+    title: "Largest fall of the mix from a peak (time-weighted, so new money does not hide it): peak → bottom, then when it got back to that peak",
+    cell: (s) => <span><span className="down">{pctS(s.max_drawdown_pct)}</span> <small>{s.max_drawdown_from} → {s.max_drawdown_to}</small>
+      <Recovery r={s.max_drawdown_recovery} /></span> },
+  { label: "Longest time below a peak",
+    title: "The longest stretch from a peak until the mix was back at it - even a shallow fall counts, it is about time, not depth (peak → back at peak, with its deepest point)",
+    cell: (s) => {
+      const u = s.longest_underwater;
+      if (!u) return <span className="note">never fell</span>;
+      return (
+        <span><b>{span(u.days)}</b> <small>{u.from} → {u.recovered ?? "still below"}</small>
+          <div className="pf-rec">deepest <span className="down">{pctS(u.depth_pct)}</span> on {u.bottom}
+            {!u.recovered && <span className="pf-rec-open"> · not recovered yet</span>}</div></span>
+      );
+    } },
   { label: "Largest paper loss", title: "The most the holdings were ever worth less than the money put in",
     cell: (s) => (s.worst_paper_loss < 0
       ? <span><span className="down">{money(s.worst_paper_loss)}</span> <small>{s.worst_paper_loss_date}</small></span>
@@ -286,7 +368,7 @@ function Compare({ series, title, rows = ROWS }: { series: DcaSeries[]; title: s
           ))}
           {series[0].annual.slice(-RECENT_PULLBACKS).reverse().map((y, i) => (
             <tr key={`pb${y.year}`} className={i === 0 ? "pf-pb-first" : ""}>
-              <td className="l" title="The largest fall from a peak inside that calendar year, with its peak → bottom dates (the previous year-end close counts as the first peak)">
+              <td className="l" title="The largest fall from a peak inside that calendar year, with its peak → bottom dates (the previous year-end close counts as the first peak), and when it got back to that peak (possibly in a later year)">
                 Worst pullback {y.year}{i === 0 && y.partial && <small> to date</small>}<span className="pf-q"> ⓘ</span></td>
               {series.map((s) => {
                 const a = s.annual.find((x) => x.year === y.year);
@@ -297,6 +379,7 @@ function Compare({ series, title, rows = ROWS }: { series: DcaSeries[]; title: s
                     {a.max_drawdown_from
                       ? <small>{a.max_drawdown_from} → {a.max_drawdown_to}</small>
                       : <small>never fell</small>}
+                    <Recovery r={a.max_drawdown_recovery} />
                   </td>
                 );
               })}
@@ -318,6 +401,90 @@ const ONCE_ROWS: Row[] = [
     cell: (s) => <b className={dir(s.irr_pct)}>{pctS(s.irr_pct)}</b> },
   ...ROWS.slice(4),
 ];
+
+function rebalanceShort(p: DcaResult["params"]): string {
+  return p.rebalance === "band" ? `rebalanced on a ±${p.band} pt drift` : "rebalanced every year";
+}
+
+/** Each holding today: bought at its target weight every time, and never rebalanced (winners grow past their target),
+ *  or rebalanced yearly / on drift. */
+function Allocation({ a, once, p }: { a: DcaAllocation; once: boolean; p: DcaResult["params"] }) {
+  const invested = a.rows.reduce((t, x) => t + x.invested, 0);
+  const profit = a.value - invested;
+  const reb = a.rebalances > 0;
+  const signed = (v: number) => (Math.abs(v) < 0.5 ? "—" : `${v > 0 ? "bought " : "sold "}${money(Math.abs(v))}`);
+  return (
+    <>
+      <h3 className="pf-sub">Allocation on {a.date}</h3>
+      <div className="table-scroll">
+        <table className="grid pf-alloc">
+          <thead>
+            <tr>
+              <th className="l">Ticker</th>
+              <th title={once ? "The split of the one-time purchase" : "The split of every weekly buy"}>Target</th>
+              <th className="l pf-alloc-barh" title="Share of the portfolio's value now; the tick marks the target">Now</th>
+              <th title="Now minus target, in percentage points">Drift</th>
+              <th>Money put in</th>
+              {reb && <th title="Net dollars the rebalances moved into (bought) or out of (sold) this holding">Rebalancing</th>}
+              <th title="Dividends reinvested">Shares</th><th>Last close</th>
+              <th>Value now</th><th>Profit</th><th>Return</th>
+            </tr>
+          </thead>
+          <tbody>
+            {a.rows.map((x) => (
+              <tr key={x.symbol}>
+                <td className="l"><b>{x.symbol}</b></td>
+                <td>{x.target_pct.toFixed(1)}%</td>
+                <td className="l">
+                  <span className="pf-alloc-bar" title={`${x.now_pct.toFixed(1)}% now · target ${x.target_pct.toFixed(1)}%`}>
+                    <span className="pf-alloc-fill" style={{ width: `${Math.min(x.now_pct, 100)}%` }} />
+                    <span className="pf-alloc-tick" style={{ left: `${Math.min(x.target_pct, 100)}%` }} />
+                  </span>
+                  <b>{x.now_pct.toFixed(1)}%</b>
+                </td>
+                <td>
+                  {Math.abs(x.drift_pct) < 0.05 ? "0.0" : `${x.drift_pct > 0 ? "+" : "−"}${Math.abs(x.drift_pct).toFixed(1)}`} pts
+                </td>
+                <td>{money(x.invested)}</td>
+                {reb && <td>{signed(x.rebalanced)}</td>}
+                <td>{x.shares.toLocaleString("en-US", { maximumFractionDigits: 3 })}</td>
+                <td>{money(x.price, true)}</td>
+                <td><b>{money(x.value)}</b></td>
+                <td className={dir(x.profit)}>{money(x.profit)}</td>
+                <td className={dir(x.return_pct)}>{pctS(x.return_pct)}</td>
+              </tr>
+            ))}
+            {a.rows.length > 1 && (
+              <tr className="pf-alloc-total">
+                <td className="l">Total</td><td>100%</td><td className="l"><b>100%</b></td><td />
+                <td>{money(invested)}</td>{reb && <td />}<td /><td /><td><b>{money(a.value)}</b></td>
+                <td className={dir(profit)}>{money(profit)}</td>
+                <td className={dir(profit)}>{pctS(invested > 0 ? (a.value / invested - 1) * 100 : null)}</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {a.rows.length > 1 && (reb ? (
+        <p className="ta-note">
+          {once ? "Bought once at the target split" : "Every weekly buy used the target split"}, and {p.rebalance === "band"
+            ? <>whenever a holding drifted more than {p.band} points from its target (checked at every close)</>
+            : <>on the first trading day of every year</>} the holdings were traded back to the targets:{" "}
+          <b>{a.rebalances} rebalance{a.rebalances === 1 ? "" : "s"}</b>, selling (and
+          buying) {money(a.rebalance_traded)} in all, with no trading cost or tax counted. The weights above drifted only
+          since the last one. Profit = value − money put in − rebalancing bought (+ sold). Prices include dividends
+          (reinvested as extra shares).
+        </p>
+      ) : (
+        <p className="ta-note">
+          {once ? "Bought once at the target split" : "Every weekly buy used the target split"} and nothing was ever sold or
+          rebalanced, so the holdings that grew faster now make up more of the portfolio than their target. Prices
+          include dividends (reinvested as extra shares).
+        </p>
+      ))}
+    </>
+  );
+}
 
 function LumpSum({ r }: { r: DcaResult }) {
   const L = r.lump;
@@ -346,6 +513,7 @@ function LumpSum({ r }: { r: DcaResult }) {
           than putting it in weekly</>}.
       </p>
       <Compare series={L.series} title={`One-time · ${L.date}`} rows={rows} />
+      <Allocation a={L.allocation} once p={r.params} />
       <DcaChart r={{ ...r, series: L.series, curve: L.curve }} />
       <p className="ta-note">
         Money that the weekly plan has not put in yet is not counted anywhere (no cash interest), so on a rising market a
@@ -438,7 +606,7 @@ export function PortfolioPage({ symbol, active, onError, onOk }: {
     } finally {
       if (ctrl.current === c) setBusy(false);
     }
-  }, [errors.length, query.holdings, query.amount, query.years, query.weekday, query.lump, query.mode, onError, onOk]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [errors.length, query.holdings, query.amount, query.years, query.weekday, query.lump, query.mode, query.rebalance, query.band, onError, onOk]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const optimize = useCallback(async (g: OptGoal) => {
     if (!canOptimize) return;
@@ -455,7 +623,7 @@ export function PortfolioPage({ symbol, active, onError, onOk }: {
     } finally {
       if (optCtrl.current === c) setOptBusy(false);
     }
-  }, [canOptimize, optQuery.symbols, optQuery.amount, optQuery.years, optQuery.weekday, optQuery.mode, optQuery.max_dd, optQuery.measure, onError, onOk]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [canOptimize, optQuery.symbols, optQuery.amount, optQuery.years, optQuery.weekday, optQuery.mode, optQuery.max_dd, optQuery.measure, optQuery.rebalance, optQuery.band, onError, onOk]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const pickGoal = useCallback((g: OptGoal) => {
     setGoal(g);
@@ -464,7 +632,7 @@ export function PortfolioPage({ symbol, active, onError, onOk }: {
 
   // with a goal picked, other stocks / amount / years / day re-run it (after typing settles)
   const optKey = `${optQuery.symbols}|${optQuery.amount}|${optQuery.years}|${optQuery.weekday}|${optQuery.mode}|`
-    + (goal === "beat_spy" ? String(optQuery.max_dd ?? "") : "") + `|${optQuery.measure}`;
+    + (goal === "beat_spy" ? String(optQuery.max_dd ?? "") : "") + `|${optQuery.measure}|${optQuery.rebalance ?? ""}|${optQuery.band ?? ""}`;
   const lastKey = useRef("");
   useEffect(() => {
     if (!goal || !canOptimize) return;
@@ -480,11 +648,29 @@ export function PortfolioPage({ symbol, active, onError, onOk }: {
     void run({ ...query, holdings: ws.map((w) => `${w.symbol}:${w.weight}`).join(",") });
   }, [set, run, query]);
 
+  /** Picking a rebalance option re-runs the simulation right away (the optimizer follows through optKey). */
+  const lastBand = useRef(s.band);
+  const toggleRebalance = useCallback((mode: RebalanceMode) => {
+    set({ rebalance: mode });
+    lastBand.current = s.band;
+    const band = Number(s.band);
+    const bandOk = Number.isFinite(band) && band >= BAND_MIN && band <= BAND_MAX;
+    if (errors.some((e) => !e.startsWith("drift")) || (mode === "band" && !bandOk)) return;
+    void run({ ...query, rebalance: mode === "none" ? undefined : mode, band: mode === "band" ? band : undefined });
+  }, [set, run, query, errors, s.band]);
+  // editing the drift band re-runs too, once typing settles
+  useEffect(() => {
+    if (s.rebalance !== "band" || lastBand.current === s.band || errors.length) return;
+    const t = window.setTimeout(() => { lastBand.current = s.band; void run(); }, 700);
+    return () => window.clearTimeout(t);
+  }, [s.band, s.rebalance, errors.length, run]);
+
   const optStale = !!opt && (opt.params.symbols.join(",") !== optQuery.symbols || opt.params.amount !== optQuery.amount
     || opt.params.years !== optQuery.years || opt.params.mode !== optQuery.mode
     || (optQuery.mode === "dca" && opt.params.weekday !== optQuery.weekday)
     || (opt.params.goal === "beat_spy" && (opt.params.max_dd ?? undefined) !== optQuery.max_dd)
-    || opt.params.measure !== optQuery.measure);
+    || opt.params.measure !== optQuery.measure || opt.params.rebalance !== (optQuery.rebalance ?? "none")
+    || (optQuery.rebalance === "band" && opt.params.band !== optQuery.band));
   const current = Object.fromEntries(s.holdings.map((h) => [h.symbol.trim().toUpperCase(), h.weight]));
 
   // first time the page is shown: run the defaults
@@ -497,7 +683,8 @@ export function PortfolioPage({ symbol, active, onError, onOk }: {
 
   const p = res?.params;
   const changed = !!p && (p.holdings.map((h) => `${h.symbol}:${h.weight}`).join(",") !== query.holdings
-    || res.mode !== query.mode || p.years !== query.years
+    || res.mode !== query.mode || p.years !== query.years || p.rebalance !== (query.rebalance ?? "none")
+    || (query.rebalance === "band" && p.band !== query.band)
     || (query.mode === "dca" ? p.amount !== query.amount || p.weekday !== query.weekday : p.lump !== query.lump));
   return (
     <section className="card bt-page pf-page">
@@ -506,7 +693,7 @@ export function PortfolioPage({ symbol, active, onError, onOk }: {
       </div>
       <div className="bt-body">
         <Controls s={s} set={set} total={total} errors={errors} busy={busy} onRun={() => void run()}
-          canOptimize={canOptimize} goal={goal} optBusy={optBusy} onGoal={pickGoal} />
+          onRebalance={toggleRebalance} canOptimize={canOptimize} goal={goal} optBusy={optBusy} onGoal={pickGoal} />
         {optBusy && !opt && <div className="bt-empty"><span className="spinner" /> Trying weight mixes…</div>}
         {opt && <div className={optBusy ? "busy" : ""}>
           <OptimizerPanel o={opt} current={current} stale={optStale && !optBusy} busy={busy} onApply={apply} />
@@ -519,6 +706,7 @@ export function PortfolioPage({ symbol, active, onError, onOk }: {
             {res.mode === "once"
               ? <Compare series={res.series} title={`One-time · ${res.window.start}`} rows={ONCE_ROWS} />
               : <Compare series={res.series} title="Weekly DCA" />}
+            <Allocation a={res.allocation} once={res.mode === "once"} p={res.params} />
             <h3 className="pf-sub">Value over time</h3>
             <DcaChart r={res} />
             <h3 className="pf-sub">Year by year</h3>

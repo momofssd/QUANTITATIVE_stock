@@ -1,6 +1,6 @@
 /** REST client for the FastAPI backend. Errors carry the HTTP status and the server's `detail` message. */
 import type {
-  AnalysisResult, Asset, BacktestResult, BacktestSetups, BarsPayload, Clock, DcaResult, Health, DropMeasure, IntradayCheck, InvestMode, OptGoal,
+  AnalysisResult, Asset, BacktestResult, BacktestSetups, BarsPayload, Clock, DcaResult, Health, DropMeasure, IntradayCheck, InvestMode, OptGoal, RebalanceMode,
   OptimizeResult, Quote, RangeKey, SimSizing,
 } from "../types/api";
 
@@ -79,12 +79,13 @@ export const api = {
     signal?: AbortSignal) =>
     get<BacktestResult>(`/api/backtest/${encodeURIComponent(runId)}`, { ...q }, signal),
   /** Portfolio Strategy: weekly DCA of a mix ("AAPL:60,MSFT:40") vs 100% SPY and 100% QQQ. */
-  portfolioDca: (q: { holdings: string; years: number; mode: InvestMode; amount?: number; weekday?: string; lump?: number },
+  portfolioDca: (q: { holdings: string; years: number; mode: InvestMode; amount?: number; weekday?: string; lump?: number;
+    rebalance?: RebalanceMode; band?: number },
     signal?: AbortSignal) =>
     get<DcaResult>("/api/portfolio/dca", { ...q }, signal),
   /** The best weights of 2-10 stocks for a goal under weekly DCA, with a 70/30 holdout check (~1-10 s). */
   portfolioOptimize: (q: { symbols: string; amount: number; years: number; weekday: string; goal: OptGoal; mode: InvestMode;
-    max_dd?: number; measure?: DropMeasure },
+    max_dd?: number; measure?: DropMeasure; rebalance?: RebalanceMode; band?: number },
     signal?: AbortSignal) => get<OptimizeResult>("/api/portfolio/optimize", { ...q }, signal),
   /** Today's 5-minute check for the current K line (cheap). */
   intraday: (symbol: string) => get<IntradayCheck>(`/api/analysis/${encodeURIComponent(symbol)}/intraday`),

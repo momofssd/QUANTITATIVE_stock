@@ -47,7 +47,8 @@ async def test_intraday_1d_is_one_regular_session_with_formed_indicators(fake_al
     out = await build_bars(BarsRequest(symbol="AAPL", range="1D"))
     t = pd.to_datetime(out["columns"]["time"], unit="s")
     assert t.normalize().nunique() == 1
-    assert t.min().strftime("%H:%M") == "09:30" and t.max().strftime("%H:%M") == "15:59"
+    assert out["timeframe"] == "5Min"                            # 1D defaults to 5-minute bars
+    assert t.min().strftime("%H:%M") == "09:30" and t.max().strftime("%H:%M") == "15:55"
     assert None not in out["columns"]["sma3"]                   # warm-up fetched before the session
     assert out["has_more"] is True
 
@@ -166,7 +167,7 @@ async def test_intraday_range_base_falls_back_to_the_last_minute_bar(fake_alpaca
     monkeypatch.setattr(quote_service, "daily_bars", down)
     day = await build_bars(BarsRequest(symbol="AAPL", range="1D"))
     prev = pd.Timestamp(day["range_base"]["time"], unit="s")
-    assert day["range_base"]["daily"] is False and prev.strftime("%H:%M") == "15:59"
+    assert day["range_base"]["daily"] is False and prev.strftime("%H:%M") == "15:55"
 
 
 async def test_intraday_range_ends_at_the_sessions_official_close(fake_alpaca):

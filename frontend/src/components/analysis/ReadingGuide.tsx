@@ -1,19 +1,34 @@
 /** Plain-language guide to the analysis panel (collapsible). */
-/** horizon = the short-term model's look-ahead in trading sessions; minRr = the long-term reward / risk bar. */
-export function ReadingGuide({ horizon, minRr }: { horizon: number; minRr: number }) {
+/** horizon = the short-term model's look-ahead in trading sessions (null on intraday intervals, where the day trade
+ * replaces it); minRr = the long-term reward / risk bar. */
+export function ReadingGuide({ horizon, minRr }: { horizon: number | null; minRr: number }) {
+  const within = horizon === null ? "by the session's close" : `within ${horizon} trading sessions`;
   return (
     <details className="ta-method ta-guide">
       <summary>How to read this</summary>
       <dl>
-        <dt>BUY (short-term)</dt>
-        <dd>
+        {horizon === null && (
+          <>
+            <dt>BUY D / SHORT D (day trade)</dt>
+            <dd>
+              Intraday intervals (1 minute to 1 hour) replace the short-term BUY with a day trade that is always{" "}
+              <b>closed by the 16:00 close</b>. BUY D buys, SHORT D sells short. Each needs an intraday setup
+              (opening-range breakout, trend pullback to EMA20 / VWAP, VWAP reclaim, or an RSI reversal) <b>and</b> its own
+              model saying the profit-take (+0.5 × the previous day's daily ATR) is likely to come before the stop-loss
+              (−0.3 ×) and before the close. Entries 9:45–15:00 ET only. Results are shown before and after trading costs;
+              on intraday trades the costs matter.
+            </dd>
+          </>
+        )}
+        {horizon !== null && <dt>BUY (short-term)</dt>}
+        {horizon !== null && <dd>
           Two things must agree: the bar is in a <b>Rebound</b> setup (price has been falling and the selling momentum is
           easing - MACD histogram rising below zero, RSI turning up from a low, a higher low or long lower wick) or a{" "}
           <b>Trend</b> setup (close &gt; SMA20 &gt; SMA50, both rising, ADX ≥ 20), <b>and</b> the machine-learning model
           expects the price to reach the profit-take (default +1 daily ATR) before the stop-loss (default −1.5 ATR) within
           the next {horizon} trading sessions. The trade has no time limit: if the profit-take does not come within{" "}
           {horizon} sessions the BUY is still held, until it reaches the profit-take or the stop-loss.
-        </dd>
+        </dd>}
         <dt>BUY L (long-term)</dt>
         <dd>
           Buy into <b>panic selling</b>, or buy a rebound when the reward is high against the risk, then hold. A rule, not
@@ -42,7 +57,7 @@ export function ReadingGuide({ horizon, minRr }: { horizon: number; minRr: numbe
         </dd>
         <dt>Justified / Setup only / Any bar</dt>
         <dd>
-          <b>Justified</b> = past BUYs that reached the profit-take before the stop-loss within {horizon} trading sessions
+          <b>Justified</b> = past BUYs that reached the profit-take before the stop-loss {within}
           (the model's label). <b>Setup only</b> = the same for every bar in the setup without the model; <b>Any bar</b> =
           for every bar. If Justified beats Setup only, the model adds something on top of the rules.
         </dd>
@@ -95,7 +110,7 @@ export function ReadingGuide({ horizon, minRr }: { horizon: number; minRr: numbe
         </dd>
         <dt>Interval &amp; retraining</dt>
         <dd>
-          Everything is computed on the chart's own candles; the {horizon}-session window and the daily ATR are the same on
+          Everything is computed on the chart's own candles; the {horizon === null ? "day-trade" : `${horizon}-session`} window and the daily ATR are the same on
           every interval. Each click of <b>Find entry points</b> retrains on the current range and interval.
         </dd>
         <dt>What drives this model</dt>

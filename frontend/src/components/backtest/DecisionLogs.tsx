@@ -20,7 +20,7 @@ export function DecisionLogs({ r, sizing }: { r: AnalysisResult; sizing: SimSizi
         the sim columns follow <b>Each BUY</b>.
       </p>
       <div className="ta-decisions-list">
-        <DecisionTable t={r.targets.short} {...common} sim={book?.short ?? undefined} simStart={book?.short?.start_time} />
+        {r.targets.short && <DecisionTable t={r.targets.short} {...common} sim={book?.short ?? undefined} simStart={book?.short?.start_time} />}
         <LongDecisionTable l={r.long} {...common} sim={book?.long ?? undefined} simStart={book?.long?.start_time} />
       </div>
     </div>

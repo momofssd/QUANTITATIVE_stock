@@ -16,6 +16,11 @@ Goals:
 "Drop" (drawdown / beat_spy / the trade-off) is measured one of two ways (`measure`):
   year      the worst calendar-year return (full years; partial ones only when there is no full year) - default
   peak      the max drawdown: the largest peak-to-trough fall of the time-weighted index
+With `rebalance` (dca.rebalance_days(): back to the weights at the first close of every year) the value is no longer
+linear in the weights over the whole window, but it is inside each year: holdings worth V at a rebalance close grow as
+V x sum_k w_k P_k(t) / P_k(r), plus that year's buys as above. So each year is a few matrix products too, chained by V.
+With `band` (drift rebalancing: whenever a holding is more than `band` away from its weight) each mix rebalances on its
+own days, so all candidates step through the sessions together (_paths_band) - slower, so fewer of them (WORK_BAND).
 Every run also returns the trade-off ("frontier"): the mixes no other mix beats on both value and drawdown, thinned to a
 few, from the smallest drawdown to the highest value.
 """
@@ -33,6 +38,8 @@ MAX_GRID = 20000
 SAMPLES = 20000
 MIN_SAMPLES = 4000
 WORK = 40_000_000             # sessions x random mixes per optimization
+WORK_BAND = 12_000_000       # sessions x mixes when drift rebalancing (a day-by-day pass)
+MIN_BAND_SAMPLES = 1000
 CHUNK = 1000                  # candidates scored per matrix product (bounds memory on 30-year windows)
 TRADING_DAYS = 252
 
@@ -42,11 +49,11 @@ def grid_size(k: int, step: int = STEP, floor: int = FLOOR) -> int:
     return comb(free + k - 1, k - 1) if free >= 0 else 0
 
 
-def candidates(k: int, seed: int = 0, samples: int = SAMPLES) -> tuple[np.ndarray, str]:
+def candidates(k: int, seed: int = 0, samples: int = SAMPLES, max_grid: int = MAX_GRID) -> tuple[np.ndarray, str]:
     """[n, k] weight fractions (rows sum to 1) and how they were made."""
     if k == 1:
         return np.ones((1, 1)), "one stock"
-    if grid_size(k) <= MAX_GRID:
+    if grid_size(k) <= max_grid:
         free = (100 - k * FLOOR) // STEP
         rows: list[list[int]] = []
 
@@ -80,22 +87,76 @@ def year_bounds(dates: list[str]) -> list[tuple[int, int]]:
     return full or [(a, b) for a, b, _ in out]
 
 
+def _segments(prices: np.ndarray, spend: np.ndarray, rebalance: np.ndarray | None) -> list[tuple]:
+    """Per stretch between rebalance closes (a = its starting close, b = its last session, inclusive): the growth of
+    a target-weight holding bought at a's close (G, rows a..b), and per asset the value (C, rows a..b) and the
+    yesterday's-shares-at-today's-close (H, rows a+1..b) of the stretch's own buys if each went fully into it.
+    Without rebalancing: one stretch from session 0, whose buy is then the "holding" bought at 0."""
+    n = len(prices)
+    cuts = [0] + ([int(i) for i in np.flatnonzero(rebalance) if 0 < i < n] if rebalance is not None else []) + [n - 1]
+    out = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        P = prices[a:b + 1]
+        S = np.vstack([np.zeros((1, P.shape[1])), np.cumsum(spend[a + 1:b + 1, None] / P[1:], axis=0)])
+        out.append((a, b, P / P[0], S * P, S[:-1] * P[1:], P[1:] / P[0]))
+    return out
+
+
+def _paths(segs: list[tuple], spend0: float, W: np.ndarray, days: int) -> tuple[np.ndarray, np.ndarray]:
+    """value [days, c] and held [days - 1, c] (yesterday's holdings at today's close) of the candidates W [k, c]."""
+    c = W.shape[1]
+    value, held = np.empty((days, c)), np.empty((days - 1, c))
+    v0 = np.full(c, spend0)                                 # worth at the stretch's first close
+    for a, b, G, C, H, G1 in segs:
+        value[a:b + 1] = v0 * (G @ W) + C @ W
+        held[a:b] = v0 * (G1 @ W) + H @ W
+        v0 = value[b]
+    return value, held
+
+
+def _paths_band(prices: np.ndarray, spend: np.ndarray, W: np.ndarray, band: float,
+                yearly: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """value / held of the candidates W [k, c] with drift rebalancing (and the yearly one too, if given), session by
+    session as dca.simulate() does: buy, then rebalance a mix whose holding is more than `band` from its weight."""
+    n, c = len(prices), W.shape[1]
+    Wt = W.T                                               # [c, k]
+    value, held = np.empty((n, c)), np.empty((n - 1, c))
+    H = np.zeros_like(Wt)                                  # shares per candidate
+    for d in range(n):
+        P = prices[d]
+        if d:
+            held[d - 1] = H @ P
+        if spend[d]:
+            H += spend[d] * Wt / P
+        v = H * P
+        tot = v.sum(axis=1)
+        value[d] = tot
+        due = np.abs(v / np.where(tot > 0, tot, 1.0)[:, None] - Wt).max(axis=1) > band + 1e-12
+        if yearly is not None and yearly[d]:
+            due[:] = True
+        due &= tot > 0
+        if due.any():
+            H[due] = tot[due, None] * Wt[due] / P
+    return value, held
+
+
 def score(prices: np.ndarray, amount: float, buy: np.ndarray, weights: np.ndarray,
-          bounds: list[tuple[int, int]] | None = None) -> dict[str, np.ndarray]:
+          bounds: list[tuple[int, int]] | None = None, rebalance: np.ndarray | None = None,
+          band: float | None = None) -> dict[str, np.ndarray]:
     """Per candidate (rows of `weights`): final value, Sharpe of the daily time-weighted returns, max drawdown (%), and
-    with `bounds` (year_bounds()) the worst calendar-year return (%)."""
+    with `bounds` (year_bounds()) the worst calendar-year return (%). `rebalance`: mask of the rebalance closes;
+    `band`: drift rebalancing (fraction, e.g. 0.05 = 5 points)."""
     spend = np.where(buy, amount, 0.0)
-    S = np.cumsum(spend[:, None] / prices, axis=0)          # shares of each asset if every buy went fully into it
-    V = S * prices                                          # its value
-    held = S[:-1] * prices[1:]                              # yesterday's shares at today's close
+    segs = None if band is not None else _segments(prices, spend, rebalance)
     first = int(np.argmax(buy)) if buy.any() else 0
     out = {"value": [], "sharpe": [], "drawdown": [], "worst_year": []}
     for a in range(0, len(weights), CHUNK):
         W = weights[a:a + CHUNK].T                          # [k, c]
-        value = V @ W                                       # [days, c]
+        value, held = (_paths_band(prices, spend, W, band, rebalance) if segs is None
+                       else _paths(segs, float(spend[0]), W, len(prices)))
         prev = value[:-1]
         with np.errstate(invalid="ignore", divide="ignore"):
-            r = np.where(prev > 0, (held @ W) / prev - 1.0, 0.0)
+            r = np.where(prev > 0, held / prev - 1.0, 0.0)
         r = r[first:]                                       # from the first buy on
         nav = np.vstack([np.ones((1, r.shape[1])), np.cumprod(1.0 + r, axis=0)])
         dd = (nav / np.maximum.accumulate(nav, axis=0) - 1.0).min(axis=0)
@@ -133,16 +194,21 @@ def frontier(value: np.ndarray, drawdown: np.ndarray, points: int = FRONTIER_POI
 
 
 def best(prices: np.ndarray, amount: float, buy: np.ndarray, goal: str, seed: int = 0,
-         max_dd: float | None = None, dates: list[str] | None = None, measure: str = "peak") -> dict:
+         max_dd: float | None = None, dates: list[str] | None = None, measure: str = "peak",
+         rebalance: np.ndarray | None = None, band: float | None = None) -> dict:
     """The best candidate for `goal`: its weights (fractions), its scores, how many mixes were tried and how, and the
     value / drop trade-off. beat_spy needs `max_dd` (the limit on the drop, positive %); measure "year" needs `dates`."""
     if goal not in GOALS:
         raise ValueError(goal)
     if measure not in MEASURES:
         raise ValueError(measure)
-    samples = int(min(SAMPLES, max(MIN_SAMPLES, WORK // max(len(prices), 1))))
-    w, how = candidates(prices.shape[1], seed, samples)
-    s = score(prices, amount, buy, w, year_bounds(dates) if dates else None)
+    if band is None:
+        samples = int(min(SAMPLES, max(MIN_SAMPLES, WORK // max(len(prices), 1))))
+        w, how = candidates(prices.shape[1], seed, samples)
+    else:
+        samples = int(min(SAMPLES, max(MIN_BAND_SAMPLES, WORK_BAND // max(len(prices), 1))))
+        w, how = candidates(prices.shape[1], seed, samples, max_grid=samples)
+    s = score(prices, amount, buy, w, year_bounds(dates) if dates else None, rebalance, band)
     risk = s["worst_year"] if measure == "year" else s["drawdown"]   # negative: closer to 0 = smaller drop
     met = True
     if goal == "beat_spy":

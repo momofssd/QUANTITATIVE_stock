@@ -223,3 +223,120 @@ def test_yearly_pullback_and_worst_year_scoring():
     w = np.array([[1.0]])
     sc = mo.score(px[:, None], 100.0, once, w, mo.year_bounds(dates))
     assert sc["worst_year"][0] == pytest.approx(-10.0, abs=0.01) and sc["drawdown"][0] == pytest.approx(-25.0, abs=0.01)
+
+
+def test_pullback_recovery_and_longest_time_below_a_peak():
+    dates = _dates(12, "2024-01-01")
+    # sharp dip (100 -> 80, back at 100 on day 4), then a shallow but long slide (110 -> 105 ... back at 110 on day 11)
+    px = np.array([100, 90, 80, 95, 100, 110, 108, 106, 105, 107, 109, 110], float)
+    once = np.zeros(len(dates), bool)
+    once[0] = True
+    s = dca.simulate(dates, px[:, None], np.array([1.0]), 100.0, once)["summary"]
+    assert s["max_drawdown_pct"] == pytest.approx(-20.0)
+    rec = s["max_drawdown_recovery"]
+    assert rec["recovered"] == dates[4]
+    assert rec["fall_days"] == dca._days(dates, 0, 2) and rec["recover_days"] == dca._days(dates, 2, 4)
+    lu = s["longest_underwater"]                     # the shallow -4.5% slide lasted longer than the -20% dip
+    assert (lu["from"], lu["bottom"], lu["recovered"]) == (dates[5], dates[8], dates[11])
+    assert lu["days"] == dca._days(dates, 5, 11) and lu["depth_pct"] == pytest.approx(-4.55, abs=0.01)
+    # still below at the end: not recovered, counted to the last session
+    s2 = dca.simulate(dates[:11], px[:11, None], np.array([1.0]), 100.0, once[:11])["summary"]
+    assert s2["longest_underwater"]["recovered"] is None and s2["longest_underwater"]["days"] == dca._days(dates, 5, 10)
+    assert dca.longest_underwater(dates[:3], np.array([1.0, 1.1, 1.2])) is None
+
+
+def test_allocation_drifts_from_the_target_without_rebalancing():
+    from backend.app.services.portfolio_service import allocation
+    dates = _dates(5)
+    px = np.array([[10.0, 50.0], [12.0, 50.0], [15.0, 50.0], [18.0, 50.0], [20.0, 50.0]])   # A doubles, B flat
+    once = np.zeros(5, bool)
+    once[0] = True
+    r = dca.simulate(dates, px, np.array([0.5, 0.5]), 1000.0, once)
+    a = allocation([("A", 50.0), ("B", 50.0)], r, dates[-1])
+    A, B = a["rows"]
+    assert a["date"] == dates[-1] and a["value"] == pytest.approx(1500.0)
+    assert (A["invested"], A["shares"], A["price"], A["value"]) == (500.0, 50.0, 20.0, 1000.0)
+    assert A["now_pct"] == pytest.approx(66.67) and A["drift_pct"] == pytest.approx(16.67) and A["return_pct"] == 100.0
+    assert B["now_pct"] == pytest.approx(33.33) and B["profit"] == 0.0
+    # weekly buys: every week's money is split by the target weights
+    weekly = dca.simulate(dates, px, np.array([0.5, 0.5]), 100.0, np.ones(5, bool))
+    w = allocation([("A", 50.0), ("B", 50.0)], weekly, dates[-1])
+    assert [x["invested"] for x in w["rows"]] == [250.0, 250.0]
+    assert sum(x["value"] for x in w["rows"]) == pytest.approx(weekly["summary"]["value"], abs=0.02)
+
+
+def test_yearly_rebalance_trades_back_to_the_targets():
+    from backend.app.services.portfolio_service import allocation
+    dates = ["2023-12-28", "2023-12-29", "2024-01-02", "2024-01-03"]
+    assert dca.rebalance_days(dates).tolist() == [False, False, True, False]
+    px = np.array([[10.0, 10.0], [20.0, 10.0], [20.0, 10.0], [40.0, 10.0]])   # A doubles, rebalance, A doubles again
+    once = np.array([True, False, False, False])
+    w = np.array([0.5, 0.5])
+    held = dca.simulate(dates, px, w, 1000.0, once)
+    reb = dca.simulate(dates, px, w, 1000.0, once, dca.rebalance_days(dates))
+    assert held["summary"]["value"] == pytest.approx(2500.0)       # 50 A x 40 + 50 B x 10
+    # at the 2024-01-02 close: 1500 total -> 750 / 750 (sell 250 of A, buy 250 of B); then A doubles: 1500 + 750
+    assert reb["summary"]["value"] == pytest.approx(2250.0)
+    assert reb["summary"]["rebalances"] == 1 and reb["summary"]["rebalance_traded"] == pytest.approx(250.0)
+    a = allocation([("A", 50.0), ("B", 50.0)], reb, dates[-1])
+    A, B = a["rows"]
+    assert (A["rebalanced"], B["rebalanced"]) == (-250.0, 250.0)
+    assert A["value"] == pytest.approx(1500.0) and A["profit"] == pytest.approx(1250.0)   # 1500 - 500 in + 250 taken out
+    assert B["value"] == pytest.approx(750.0) and B["profit"] == pytest.approx(0.0)
+    assert sum(x["profit"] for x in a["rows"]) == pytest.approx(reb["summary"]["profit"])
+    # a single holding has nothing to rebalance
+    one = dca.simulate(dates, px[:, :1], np.array([1.0]), 1000.0, once, dca.rebalance_days(dates))
+    assert one["summary"]["rebalances"] == 0
+
+
+def test_optimizer_scores_match_the_simulation_with_rebalancing():
+    from backend.app.quant import mix_optimizer as mo
+    rng = np.random.default_rng(3)
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2019-06-03", "2023-08-31")]
+    px = 50 * np.exp(np.cumsum(rng.normal([0.0008, 0.0002, 0.0005], 0.015, (len(dates), 3)), axis=0))
+    rb = dca.rebalance_days(dates)
+    for buy in (dca.weekly_buy_days(dates, "Wednesday"), np.r_[True, np.zeros(len(dates) - 1, bool)]):
+        w = np.array([[0.6, 0.3, 0.1], [0.2, 0.2, 0.6]])
+        sc = mo.score(px, 100.0, buy, w, mo.year_bounds(dates), rb)
+        for j in range(2):
+            r = dca.simulate(dates, px, w[j], 100.0, buy, rb)
+            assert sc["value"][j] == pytest.approx(r["value"][-1], rel=1e-9)
+            nav = r["nav"]
+            assert sc["drawdown"][j] == pytest.approx((nav / np.maximum.accumulate(nav) - 1).min() * 100, abs=1e-7)
+            assert sc["sharpe"][j] == pytest.approx(mo.sharpe_of(nav, int(np.argmax(buy))), rel=1e-7)
+        plain = mo.score(px, 100.0, buy, w)
+        assert not np.allclose(plain["value"], sc["value"])           # rebalancing changes the outcome
+
+
+def test_drift_band_rebalances_only_when_a_holding_strays_past_the_band():
+    dates = _dates(4)
+    px = np.array([[10.0, 10.0], [12.0, 10.0], [15.0, 10.0], [30.0, 10.0]])
+    once = np.r_[True, np.zeros(3, bool)]
+    w = np.array([0.5, 0.5])
+    r = dca.simulate(dates, px, w, 1000.0, once, band=0.05)
+    # day 1: A 54.5% (inside 5 pts) - no; day 2: A 60% -> 1250 split 625 / 625; day 3: A doubles, 66.7% -> again
+    assert r["summary"]["rebalances"] == 2
+    assert r["summary"]["value"] == pytest.approx(625 * 2 + 625)
+    assert r["summary"]["rebalance_traded"] == pytest.approx(125 + 312.5)
+    wide = dca.simulate(dates, px, w, 1000.0, once, band=0.30)   # A reaches 75% at most: never 30 points off
+    plain = dca.simulate(dates, px, w, 1000.0, once)
+    assert wide["summary"]["rebalances"] == 0 and wide["summary"]["value"] == pytest.approx(plain["summary"]["value"])
+
+
+def test_optimizer_scores_match_the_simulation_with_a_drift_band():
+    from backend.app.quant import mix_optimizer as mo
+    rng = np.random.default_rng(5)
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2018-01-02", "2021-12-31")]
+    px = 50 * np.exp(np.cumsum(rng.normal([0.0010, 0.0001, 0.0004], 0.02, (len(dates), 3)), axis=0))
+    w = np.array([[0.6, 0.3, 0.1], [0.2, 0.2, 0.6], [1 / 3, 1 / 3, 1 / 3]])
+    for buy in (dca.weekly_buy_days(dates, "Monday"), np.r_[True, np.zeros(len(dates) - 1, bool)]):
+        sc = mo.score(px, 100.0, buy, w, mo.year_bounds(dates), band=0.05)
+        for j in range(len(w)):
+            r = dca.simulate(dates, px, w[j], 100.0, buy, band=0.05)
+            assert r["summary"]["rebalances"] > 0
+            assert sc["value"][j] == pytest.approx(r["value"][-1], rel=1e-9)
+            nav = r["nav"]
+            assert sc["drawdown"][j] == pytest.approx((nav / np.maximum.accumulate(nav) - 1).min() * 100, abs=1e-7)
+            assert sc["sharpe"][j] == pytest.approx(mo.sharpe_of(nav, int(np.argmax(buy))), rel=1e-7)
+    best = mo.best(px, 100.0, dca.weekly_buy_days(dates, "Monday"), "sharpe", dates=dates, band=0.05)
+    assert best["tried"] > 100
