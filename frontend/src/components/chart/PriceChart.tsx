@@ -5,7 +5,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { ChartEngine, type ChartType } from "../../chart/ChartEngine";
 import type { LegendModel, RangeChange } from "../../chart/legend";
-import type { EntryMarker, PriceLineDef } from "../../chart/markers";
 import type { IndicatorKey } from "../../config/indicators";
 import type { BarsState, ChartOverlay } from "../../hooks/useBars";
 import type { Timeframe } from "../../types/api";
@@ -22,15 +21,13 @@ interface Props {
   overlay: ChartOverlay;
   rsiLabel: string;
   macdLabel: string;
-  markers: EntryMarker[];
-  priceLines: PriceLineDef[];
   onNeedOlder: () => void;
   /** Gain / loss over the selected range (updated with live ticks). */
   onRange?: (r: RangeChange | null) => void;
 }
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
-  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, markers, priceLines, onNeedOlder, onRange }, ref,
+  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
   const vixEl = useRef<HTMLDivElement>(null);
@@ -61,9 +58,6 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
     if (!bars) return;
     engine.current?.setData(bars.payload, { fit: bars.mode === "fit", replace: bars.mode === "replace", key: bars.key });
   }, [bars]);
-
-  useEffect(() => engine.current?.setMarkers(markers), [markers]);
-  useEffect(() => engine.current?.setPriceLines(priceLines), [priceLines]);
 
   const fit = () => engine.current?.fitView();
   const zoom = (f: number) => engine.current?.zoom(f);

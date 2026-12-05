@@ -12,7 +12,6 @@ import {
   type DeepPartial,
   type ChartOptions,
   type IChartApi,
-  type IPriceLine,
   type ISeriesApi,
   type LogicalRange,
   type MouseEventParams,
@@ -25,7 +24,6 @@ import type { BarColumns, BarsPayload, ServerIndicatorParams, Timeframe } from "
 import { bucketFor, inRegularSession } from "./buckets";
 import { buildLegend, buildRangeChange, type LegendModel, type RangeChange } from "./legend";
 import { BandFillSeries } from "./bandSeries";
-import type { EntryMarker, PriceLineDef } from "./markers";
 import { COLORS, FONT_FAMILY, OVERLAYS, type OverlayDef } from "./theme";
 
 export type ChartType = "candles" | "bars" | "line";
@@ -89,9 +87,6 @@ export class ChartEngine {
   private ticked = false;
   private timeIndex = new Map<number, number>();
   private hoverTime: number | undefined;
-  private markers: EntryMarker[] = [];
-  private lineDefs: PriceLineDef[] = [];
-  private priceLines: IPriceLine[] = [];
   /** Price-axis zoom of the price pane (1 = normal auto-scale; < 1 zoomed in, > 1 out), always centred. */
   private yZoom = 1;
   /** Start of the selected range (chart time) - what "fit" returns to. */
@@ -196,36 +191,6 @@ export class ChartEngine {
       });
     }
     this.applyPriceMargins();
-    this.priceLines = []; // lines belonged to the removed series
-    this.applyMarkers();
-    this.applyPriceLines();
-  }
-
-  // ---------------------------------------------------------------- analysis overlays
-  /** Entry markers (analysis). Only markers on bars that exist in the loaded data are drawn. */
-  setMarkers(markers: EntryMarker[]): void {
-    this.markers = markers;
-    this.applyMarkers();
-  }
-
-  /** Horizontal lines on the price scale (e.g. today's target / stop). */
-  setPriceLines(lines: PriceLineDef[]): void {
-    this.lineDefs = lines;
-    this.applyPriceLines();
-  }
-
-  private applyMarkers(): void {
-    if (!this.priceSeries) return;
-    const shown = this.markers.filter((m) => this.timeIndex.has(m.time));
-    this.priceSeries.setMarkers(shown.map((m) => ({ ...m, time: m.time as Time })));
-  }
-
-  private applyPriceLines(): void {
-    if (!this.priceSeries) return;
-    this.priceLines.forEach((l) => this.priceSeries.removePriceLine(l));
-    this.priceLines = this.lineDefs.map((d) => this.priceSeries.createPriceLine({
-      price: d.price, color: d.color, lineWidth: 1, lineStyle: d.style, axisLabelVisible: true, title: d.title,
-    }));
   }
 
   /** Candles centred in their own area, with extra top room so the legend overlay doesn't sit on the highs
@@ -386,7 +351,6 @@ export class ChartEngine {
 
     if (!cols || !n) {
       this.seriesPlan().forEach(([s]) => s.setData([]));
-      this.applyMarkers();
       this.emitLegend();
       this.emitRange();
       return;
@@ -413,7 +377,6 @@ export class ChartEngine {
       } else if (fit || !sameKey || !old || cols.time[0] !== old.time[0]) {
         this.showFrom(payload.view_start);
       }
-      this.applyMarkers();
     }
     this.emitLegend();
     this.emitRange();

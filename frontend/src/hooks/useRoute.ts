@@ -1,10 +1,10 @@
-/** Page from the URL hash: "#/backtests" -> Backtests, "#/portfolio" -> Portfolio Strategy, anything else -> Quote & Chart. */
+/** Page from the URL hash: "#/portfolio" -> Portfolio Strategy, anything else -> Quote & Chart. */
 import { useEffect, useState } from "react";
 
-export type Page = "chart" | "backtests" | "portfolio";
+export type Page = "chart" | "portfolio";
 
 const pageOf = (hash: string): Page =>
-  hash.startsWith("#/backtests") ? "backtests" : hash.startsWith("#/portfolio") ? "portfolio" : "chart";
+  hash.startsWith("#/portfolio") ? "portfolio" : "chart";
 
 export function useRoute(): Page {
   const [page, setPage] = useState<Page>(() => pageOf(window.location.hash));

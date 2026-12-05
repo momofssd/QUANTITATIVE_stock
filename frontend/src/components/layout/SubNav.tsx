@@ -17,9 +17,7 @@ export function SubNav({ page, clock }: { page: Page; clock: Clock | null }) {
         ) : (
           <>
             <a href="#/">Quote &amp; Chart</a>
-            {page === "backtests"
-              ? <a href="#/backtests" className="active">Backtest scenarios</a>
-              : <a href="#/portfolio" className="active">Weekly DCA vs SPY &amp; QQQ</a>}
+            <a href="#/portfolio" className="active">Weekly DCA vs SPY &amp; QQQ</a>
           </>
         )}
         <span className="spacer" />

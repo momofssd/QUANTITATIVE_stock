@@ -1,4 +1,4 @@
-"""Yahoo Finance access (market / macro factors for the quant analysis).
+"""Yahoo Finance access.
 
-client - FACTORS (SPY, QQQ, ^VIX, CL=F, RB=F, ^IRX) and fetch_factors() with an in-memory cache.
+client - fetch_vix() (the chart's VIX line) and fetch_total_return() (Portfolio Strategy), cached in memory.
 """
