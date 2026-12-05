@@ -1,5 +1,6 @@
 /** The "Chart" card: title + the selected range's gain / loss + status note, toolbar, chart. */
-import { forwardRef, useState } from "react";
+import { forwardRef, useState, type ReactNode } from "react";
+import type { ChartMarker, PriceLineDef } from "../../chart/ChartEngine";
 import type { RangeChange } from "../../chart/legend";
 import { feedName } from "../../config/feeds";
 import { TF_LABEL } from "../../config/timeframes";
@@ -32,6 +33,12 @@ interface Props {
   onDateError: (msg: string | null) => void;
   /** Last 10 calendar years' returns (null until loaded). */
   annual: { rows: YearReturn[] | null; loading: boolean };
+  /** Analysis / Backtest buttons and what they draw on the chart */
+  ml?: {
+    analyzing: boolean; progress: string | null; onAnalyze: () => void;
+    backtest: { on: boolean; enabled: boolean; title: string; onToggle: () => void };
+    markers: ChartMarker[]; priceLines: PriceLineDef[]; tip: ((time: number) => ReactNode | null) | null; badge: ReactNode;
+  };
 }
 
 function chartNote(bars: BarsState | null): string {
@@ -47,7 +54,7 @@ function chartNote(bars: BarsState | null): string {
 }
 
 export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
-  { settings, bars, overlay, busyNote, onNeedOlder, onDateError, annual },
+  { settings, bars, overlay, busyNote, onNeedOlder, onDateError, annual, ml },
   ref,
 ) {
   const p = bars?.payload.params;
@@ -58,6 +65,18 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
         <h2>Chart{range && <RangeBadge rc={range} />}</h2>
         <div className="ct-right">
           <span className="note">{busyNote ?? chartNote(bars)}</span>
+          {ml && (
+            <>
+              <button className="btn btn-primary btn-analyze" onClick={ml.onAnalyze} disabled={ml.analyzing}
+                title="Train on up to 5,000 completed K lines of this symbol and interval (on this device) and find what preceded +1.5 to +3 ATR moves">
+                {ml.analyzing ? <><span className="spinner spinner-sm" /> {ml.progress ?? "Training…"}</> : "Analysis"}
+              </button>
+              <button className={`btn ${ml.backtest.on ? "btn-primary" : "btn-outline"}`} onClick={ml.backtest.onToggle}
+                disabled={!ml.backtest.enabled} title={ml.backtest.title} aria-pressed={ml.backtest.on}>
+                Backtest
+              </button>
+            </>
+          )}
         </div>
       </div>
       <ChartToolbar s={settings} onDateError={onDateError} />
@@ -66,6 +85,7 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
         rsiLabel={`RSI (${p?.rsi ?? settings.params.rsi})`}
         macdLabel={`MACD (${(p?.macd ?? settings.params.macd).join(", ")})`}
         onNeedOlder={onNeedOlder} onRange={setRange}
+        markers={ml?.markers} priceLines={ml?.priceLines} tip={ml?.tip} badge={ml?.badge}
       />
       <AnnualReturns rows={annual.rows} loading={annual.loading} />
     </section>

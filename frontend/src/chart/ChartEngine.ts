@@ -12,7 +12,9 @@ import {
   type DeepPartial,
   type ChartOptions,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
+  type SeriesMarker,
   type LogicalRange,
   type MouseEventParams,
   type SeriesType,
@@ -27,6 +29,20 @@ import { BandFillSeries } from "./bandSeries";
 import { COLORS, FONT_FAMILY, OVERLAYS, type OverlayDef } from "./theme";
 
 export type ChartType = "candles" | "bars" | "line";
+
+/** A marker on the price series (analysis / backtest overlays); drawn only when its K line is loaded. */
+export interface ChartMarker {
+  time: number;
+  position: "aboveBar" | "belowBar" | "inBar";
+  shape: "circle" | "square" | "arrowUp" | "arrowDown";
+  color: string;
+  text?: string;
+  size?: number;
+}
+/** A horizontal line on the price axis (lineStyle: 0 solid, 1 dotted, 2 dashed). */
+export interface PriceLineDef { price: number; color: string; style: 0 | 1 | 2 | 3 | 4; title: string; width?: 1 | 2 | 3 }
+/** The hovered K line and where the pointer is (px inside the price pane), or null when it leaves. */
+export type HoverInfo = { time: number; x: number; y: number } | null;
 type AnySeries = ISeriesApi<SeriesType>;
 type PointKind = "price" | "vol" | "macdHist" | string;
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -37,6 +53,8 @@ export interface ChartEngineCallbacks {
   onNeedOlder: () => void;
   /** Gain / loss over the selected range (on new data and on every live tick). */
   onRange?: (r: RangeChange | null) => void;
+  /** Pointer over a K line of the price pane (for overlay tooltips). */
+  onHover?: (h: HoverInfo) => void;
 }
 
 export interface SetDataOptions {
@@ -87,6 +105,9 @@ export class ChartEngine {
   private ticked = false;
   private timeIndex = new Map<number, number>();
   private hoverTime: number | undefined;
+  private markers: ChartMarker[] = [];
+  private lineDefs: PriceLineDef[] = [];
+  private priceLines: IPriceLine[] = [];
   /** Price-axis zoom of the price pane (1 = normal auto-scale; < 1 zoomed in, > 1 out), always centred. */
   private yZoom = 1;
   /** Start of the selected range (chart time) - what "fit" returns to. */
@@ -191,6 +212,36 @@ export class ChartEngine {
       });
     }
     this.applyPriceMargins();
+    this.priceLines = []; // lines belonged to the removed series
+    this.applyMarkers();
+    this.applyPriceLines();
+  }
+
+  // ---------------------------------------------------------------- analysis overlays
+  /** Markers (Analysis / Backtest). Only markers on K lines that exist in the loaded data are drawn. */
+  setMarkers(markers: ChartMarker[]): void {
+    this.markers = markers;
+    this.applyMarkers();
+  }
+
+  /** Horizontal lines on the price scale (targets, stop). */
+  setPriceLines(lines: PriceLineDef[]): void {
+    this.lineDefs = lines;
+    this.applyPriceLines();
+  }
+
+  private applyMarkers(): void {
+    if (!this.priceSeries) return;
+    const shown = this.markers.filter((m) => this.timeIndex.has(m.time)).sort((a, b) => a.time - b.time);
+    this.priceSeries.setMarkers(shown.map((m) => ({ ...m, time: m.time as Time })) as SeriesMarker<Time>[]);
+  }
+
+  private applyPriceLines(): void {
+    if (!this.priceSeries) return;
+    this.priceLines.forEach((l) => this.priceSeries.removePriceLine(l));
+    this.priceLines = this.lineDefs.map((d) => this.priceSeries.createPriceLine({
+      price: d.price, color: d.color, lineWidth: d.width ?? 1, lineStyle: d.style, axisLabelVisible: true, title: d.title,
+    }));
   }
 
   /** Candles centred in their own area, with extra top room so the legend overlay doesn't sit on the highs
@@ -277,6 +328,8 @@ export class ChartEngine {
             else dst.setCrosshairPosition(v, t as Time, seriesFn());
           });
           this.emitLegend(t === undefined ? undefined : this.timeIndex.get(t));
+          if (src === this.main) this.cb.onHover?.(t === undefined || !param.point ? null : { time: t, x: param.point.x, y: param.point.y });
+          else this.cb.onHover?.(null);
         } finally {
           xSyncing = false;
         }
@@ -351,6 +404,7 @@ export class ChartEngine {
 
     if (!cols || !n) {
       this.seriesPlan().forEach(([s]) => s.setData([]));
+      this.applyMarkers();
       this.emitLegend();
       this.emitRange();
       return;
@@ -377,6 +431,7 @@ export class ChartEngine {
       } else if (fit || !sameKey || !old || cols.time[0] !== old.time[0]) {
         this.showFrom(payload.view_start);
       }
+      this.applyMarkers();
     }
     this.emitLegend();
     this.emitRange();

@@ -1,4 +1,6 @@
 /** REST client for the FastAPI backend. Errors carry the HTTP status and the server's `detail` message. */
+import type { MlInput } from "../ml/analyze";
+import type { SignalInput } from "../ml/signal/features";
 import type {
   Asset, BarsPayload, Clock, DcaResult, Health, DropMeasure, InvestMode, OptGoal, RebalanceMode, OptimizeResult, Quote,
 } from "../types/api";
@@ -67,6 +69,12 @@ export const api = {
   portfolioOptimize: (q: { symbols: string; amount: number; years: number; weekday: string; goal: OptGoal; mode: InvestMode;
     max_dd?: number; measure?: DropMeasure; rebalance?: RebalanceMode; band?: number },
     signal?: AbortSignal) => get<OptimizeResult>("/api/portfolio/optimize", { ...q }, signal),
+  /** Bars + VIX for the older browser-side bucket model (src/ml/analyze.ts). */
+  mlData: (symbol: string, q: { timeframe: string; extended: boolean }, signal?: AbortSignal) =>
+    get<MlInput>(`/api/ml/data/${encodeURIComponent(symbol)}`, { ...q }, signal),
+  /** Up to 5,000 completed K lines (+ warm-up), volume and VIX features for Analysis / Backtest (trained in the browser). */
+  signalData: (symbol: string, q: { timeframe: string; extended: boolean }, signal?: AbortSignal) =>
+    get<SignalInput>(`/api/ml/signal-data/${encodeURIComponent(symbol)}`, { ...q }, signal),
 };
 
 export const isAbort = (e: unknown) => (e as Error)?.name === "AbortError";
