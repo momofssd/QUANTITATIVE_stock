@@ -3,13 +3,13 @@
  *   settings -> bars (REST) -> chart + history table
  *   symbol   -> quote (REST) + live stream (WebSocket) -> quote header, chart's live candle
  *   timers   -> slow REST reconciliation (fast fallback polling when the stream is down)
+ *   strategy -> the user's entry rules backtested on the symbol / interval's history, entries marked on the K lines
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChartCard } from "./components/chart/ChartCard";
-import { EntryBadge } from "./components/ml/signal/EntryBadge";
-import { buildOverlays, DEFAULT_OVERLAY, type SigOverlay } from "./components/ml/signal/overlays";
-import { SignalBacktest } from "./components/ml/signal/SignalBacktest";
-import { SignalPanel } from "./components/ml/signal/SignalPanel";
+import { Boundary } from "./components/strategy/Boundary";
+import { StrategyPanel, StrategyStrip } from "./components/strategy/StrategyPanel";
+import { buildStrategyOverlays } from "./components/strategy/strategyOverlays";
 import type { PriceChartHandle } from "./components/chart/PriceChart";
 import { HistoryTable } from "./components/history/HistoryTable";
 import { PortfolioPage } from "./components/portfolio/PortfolioPage";
@@ -28,18 +28,19 @@ import { useChartSettings } from "./hooks/useChartSettings";
 import { useClock } from "./hooks/useClock";
 import { useHealth } from "./hooks/useHealth";
 import { useLiveStream } from "./hooks/useLiveStream";
-import { useSignalAnalysis } from "./hooks/useMlAnalysis";
+import { useCustomStrategy } from "./hooks/useCustomStrategy";
 import { isIntraday } from "./config/timeframes";
 import { usePolling } from "./hooks/usePolling";
 import { useQuote } from "./hooks/useQuote";
 import { useRecentSymbols } from "./hooks/useRecentSymbols";
 import { useRoute } from "./hooks/useRoute";
 import { etEpoch } from "./lib/format";
-import { DEFAULT_BT, entryStatus, runBacktest, type BtOptions } from "./ml/signal/backtest";
+import type { ChartMarker } from "./chart/ChartEngine";
 import type { LiveMessage } from "./types/api";
 
 const POLL_TICK_MS = 2500;
 const MINUTE_BAR_REFRESH_DELAY = 1500;
+const NO_MARKERS: ChartMarker[] = [];
 
 const scrollTo = (id: string) => window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
 
@@ -57,51 +58,33 @@ export default function App() {
   const annual = useAnnualReturns(symbol, ready, quote.quote?.price ?? null);
   const barsApi = useBars({ symbol, range, timeframe, from, to, extended, params }, ready, banner.showApiError);
 
-  // Analysis (trains in the browser) -> Backtest (reuses the trained result) -> overlays + entry status on the chart
-  const sig = useSignalAnalysis(symbol, banner.showApiError);
-  const [overlay, setOverlay] = useState<SigOverlay>(DEFAULT_OVERLAY);
-  const [btOpts, setBtOpts] = useState<BtOptions>(DEFAULT_BT);
-  const [btOn, setBtOn] = useState(false);
-  const r = sig.result;
-  useEffect(() => {          // a new result: setup ids name other conditions now
-    setBtOpts((o) => ({ ...o, rule: "model", setup: null }));
-    setOverlay((o) => ({ ...o, setup: null }));
-  }, [r]);
-  const onOverlay = useCallback((o: SigOverlay) => {
-    setOverlay(o);
-    setBtOpts((b) => (b.target === o.target ? b : { ...b, target: o.target, rule: "model", setup: null }));
-  }, []);
-  const onBtOpts = useCallback((b: BtOptions) => {
-    setBtOpts(b);
-    setOverlay((o) => (o.target === b.target ? o : { ...o, target: b.target, setup: null }));
-  }, []);
+  // Strategy backtest (the user's own entry rules): entries marked on the K lines, the latest K line's state above
   const intradayTf = isIntraday(timeframe);
-  const matches = !!r && r.symbol === symbol && r.timeframe === timeframe && (!intradayTf || r.extended === extended);
-  const bt = useMemo(() => (r && btOn ? runBacktest(r, btOpts) : null), [r, btOn, btOpts]);
-  const status = useMemo(() => (r ? entryStatus(r, btOpts) : null), [r, btOpts]);
-  const ov = useMemo(() => (r && matches ? buildOverlays(r, overlay, bt, status) : null), [r, matches, overlay, bt, status]);
-  const chartTimes = barsApi.bars?.payload.columns.time;
-  // the chart has closed a newer K line than the analysed one (the last chart bar may still be forming)
-  const stale = !!r && matches && !!chartTimes && chartTimes.filter((t) => t > r.current.time).length >= 2;
-  const runAnalysis = sig.run;
-  const onAnalyze = useCallback(() => runAnalysis({ symbol, timeframe, extended: intradayTf && extended }),
-    [runAnalysis, symbol, timeframe, extended, intradayTf]);
-  const onToggleBacktest = useCallback(() => setBtOn((v) => !v), []);
-  useEffect(() => { if (btOn) scrollTo("ml-backtest"); }, [btOn]);
-  const progress = sig.stage === "loading" ? "Loading K lines…"
-    : sig.stage === "training" ? (sig.progress ? `Training ${Math.round((100 * sig.progress.done) / sig.progress.total)}%` : "Training…") : null;
-  const ml = {
-    analyzing: !!sig.stage, progress, onAnalyze,
-    backtest: {
-      on: btOn && !!bt, enabled: matches && !sig.stage, onToggle: onToggleBacktest,
-      title: matches ? "Mark the entries the analysis would have taken on the K lines and check their actual returns"
-        : "Run Analysis on this symbol and interval first",
-    },
-    markers: ov?.markers ?? [], priceLines: ov?.lines ?? [], tip: ov?.tip ?? null,
-    badge: r && status && matches && !sig.stage
-      ? <EntryBadge s={status} t={r.targets[btOpts.target]} stale={stale} onOpen={() => scrollTo(btOn ? "ml-backtest" : "ml-analysis")} />
+  // the chart's selected date range (its first K line = view_start, to its last K line): only signals inside count
+  const pay = barsApi.bars?.payload;
+  const payTimes = pay?.columns.time;
+  const spanFrom = pay && payTimes?.length ? pay.view_start ?? payTimes[0] : undefined;
+  const spanTo = payTimes?.length ? payTimes[payTimes.length - 1] : undefined;
+  const span = useMemo(() => (spanFrom !== undefined && spanTo !== undefined && pay?.symbol === symbol && pay.timeframe === timeframe
+    ? { from: spanFrom, to: spanTo } : null), [spanFrom, spanTo, pay?.symbol, pay?.timeframe, symbol, timeframe]);
+  const strat = useCustomStrategy(banner.showApiError, span);
+  const [stratOn, setStratOn] = useState(true);
+  const sp = strat.prep;
+  const stratMatches = !!sp && sp.symbol === symbol && sp.timeframe === timeframe && (!intradayTf || sp.extended === extended);
+  const stratShown = !!strat.result && stratMatches && stratOn && strat.result.chosen.length > 0;
+  const stratOv = useMemo(() => (stratShown && sp && strat.result ? buildStrategyOverlays(sp, strat.result) : null),
+    [stratShown, sp, strat.result]);
+  const runStrat = strat.run;
+  const onRunStrategy = useCallback(() => { setStratOn(true); runStrat({ symbol, timeframe, extended: intradayTf && extended }); },
+    [runStrat, symbol, timeframe, extended, intradayTf]);
+  const openStrategy = useCallback(() => scrollTo("strategy"), []);
+  const stratRes = strat.result, stratClear = strat.clear;
+  const marks = useMemo(() => ({
+    markers: stratOv?.markers ?? NO_MARKERS, tip: stratOv?.tip ?? null,
+    status: stratOv && stratRes && sp
+      ? <Boundary label="The strategy check" onReset={stratClear}><StrategyStrip res={stratRes} dates={sp.chart.date} onOpen={openStrategy} /></Boundary>
       : null,
-  };
+  }), [stratOv, stratRes, sp, stratClear, openStrategy]);
 
   const chartRef = useRef<PriceChartHandle>(null);
   const [tickVersion, setTickVersion] = useState(0);
@@ -179,7 +162,7 @@ export default function App() {
             overlay={health && !health.configured ? { kind: "message", text: "Waiting for Alpaca credentials in .env." } : barsApi.overlay}
             busyNote={barsApi.busyNote} onNeedOlder={barsApi.loadOlder}
             onDateError={(msg) => (msg ? banner.show({ kind: "warn", message: msg }) : banner.clear())}
-            annual={annual} ml={ml}
+            annual={annual} marks={marks}
           />
           <aside className="side">
             <KeyStatistics quote={quote.quote} />
@@ -187,11 +170,10 @@ export default function App() {
           </aside>
         </div>
 
-        {r && bt && btOn && (
-          <SignalBacktest r={r} bt={bt} status={status} opts={btOpts} onOpts={onBtOpts} onClose={() => setBtOn(false)} matches={matches} />
-        )}
-        <SignalPanel sig={sig} overlay={overlay} onOverlay={onOverlay} chart={{ symbol, timeframe, extended }} matches={matches}
-          onBacktest={r && matches ? () => (btOn ? scrollTo("ml-backtest") : setBtOn(true)) : null} backtestOn={btOn} />
+        <Boundary label="The strategy backtest" onReset={strat.clear}>
+          <StrategyPanel s={strat} chart={{ symbol, timeframe, extended: intradayTf && extended }} onRun={onRunStrategy}
+            shown={stratOn} onShown={setStratOn} matches={stratMatches} />
+        </Boundary>
         <HistoryTable payload={bars?.payload ?? null} version={tickVersion} resetKey={fitKey} />
         </div>
         <SiteFooter />

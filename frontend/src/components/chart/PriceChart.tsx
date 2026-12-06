@@ -3,7 +3,7 @@
  * applyTick() to the parent through a ref so live trades bypass React re-renders.
  */
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
-import { ChartEngine, type ChartMarker, type ChartType, type HoverInfo, type PriceLineDef } from "../../chart/ChartEngine";
+import { ChartEngine, type ChartMarker, type ChartType, type HoverInfo } from "../../chart/ChartEngine";
 import type { LegendModel, RangeChange } from "../../chart/legend";
 import type { IndicatorKey } from "../../config/indicators";
 import type { BarsState, ChartOverlay } from "../../hooks/useBars";
@@ -24,21 +24,17 @@ interface Props {
   onNeedOlder: () => void;
   /** Gain / loss over the selected range (updated with live ticks). */
   onRange?: (r: RangeChange | null) => void;
-  /** Analysis / Backtest overlays */
+  /** strategy backtest marks on the K lines */
   markers?: ChartMarker[];
-  priceLines?: PriceLineDef[];
   /** tooltip for a hovered K line (null = none) */
   tip?: ((time: number) => ReactNode | null) | null;
-  /** drawn over the price pane (e.g. the entry status of the latest K line) */
-  badge?: ReactNode;
 }
 
 const NO_MARKERS: ChartMarker[] = [];
-const NO_LINES: PriceLineDef[] = [];
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
   { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS,
-    priceLines = NO_LINES, tip = null, badge }, ref,
+    tip = null }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
   const vixEl = useRef<HTMLDivElement>(null);
@@ -72,7 +68,6 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   }, [bars]);
 
   useEffect(() => engine.current?.setMarkers(markers), [markers]);
-  useEffect(() => engine.current?.setPriceLines(priceLines), [priceLines]);
 
   const tipNode = hover && tip ? tip(hover.time) : null;
   const fit = () => engine.current?.fitView();
@@ -87,7 +82,6 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
       <ChartLegend model={legend} />
       <div className="pane-main-wrap">
       <div className="pane pane-main" ref={mainEl} />
-      {badge}
       {tipNode && hover && (
         <div className={`chart-tip ${hover.x > (mainEl.current?.clientWidth ?? 0) / 2 ? "left" : ""}`}
           style={{ left: hover.x, top: Math.max(8, hover.y - 20) }}>

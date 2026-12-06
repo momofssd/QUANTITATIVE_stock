@@ -1,0 +1,156 @@
+/**
+ * Optimal simulation results: every combination of entry conditions (and their levels) x take profit x stop x max
+ * hold (buy at the signal close), ranked on the first 70% of the selected range and shown with what it did on the
+ * last 30%, which the ranking never saw. Apply loads a combination into the backtest.
+ */
+import { useState } from "react";
+import { COND_SHORT, type CondKey, type StrategyOptions } from "../../strategy/custom";
+import {
+  OPT_HOLDS, OPT_LEVELS, OPT_MIN_TRADES, OPT_STOPS, OPT_TARGETS, metric, sameSetup, SEARCH_SHARE,
+  type Candidate, type OptimalResult, type PeriodScore, type RankBy,
+} from "../../strategy/optimize";
+import { cls, Seg, sp, usd } from "./ui";
+
+const BY: [RankBy, string, string][] = [
+  ["roi", "ROI on capital used", "profit (sold + still held) / the most money tied up in lots at once"],
+  ["profit", "Total profit", "dollars made buying 1 share at every buy (sold + still held)"],
+  ["avg", "Average return per buy", "every buy, lots still held valued at the period's last close"],
+];
+
+/** A condition with its level: "BB (low)", "RSI ≤ 25", "SMA ≤ 0.5 ATR", "VIX +15% / 1 day". */
+function condWithLevel(k: CondKey, x: Candidate): string {
+  const L = x.levels;
+  if (k === "bb") return `BB (${L.bbPrice})`;
+  if (k === "rsi") return `RSI ≤ ${L.rsiLevel}`;
+  if (k === "sma") return `SMA ≤ ${L.smaGap} ATR`;
+  if (k === "vix") return `VIX +${L.vixRise}% / ${L.vixDays} day${L.vixDays === 1 ? "" : "s"}`;
+  return COND_SHORT[k];
+}
+const condText = (x: Candidate) => x.conds.map((k) => condWithLevel(k, x)).join(x.combine === "all" ? " + " : " or ");
+const holdText = (h: number | null) => (h === null ? "Indefinite" : `${h} K`);
+const mean = (v: number[]) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
+const fmt = (by: RankBy, v: number | null) => (by === "profit" ? usd(v) : sp(v, by === "roi" ? 1 : 2));
+
+function Cells({ s }: { s: PeriodScore }) {
+  return (
+    <>
+      <td title={`${s.closed} sold (${s.wins} won), ${s.held} still held at the period's end`}>{s.buys}<small className="op-sub">{s.closed} sold · {s.held} held</small></td>
+      <td className={cls(s.avg_all)}>{sp(s.avg_all)}</td>
+      <td className={cls(s.profit)}>{usd(s.profit)}</td>
+      <td title={`on ${usd(s.capital, false)} peak capital`}><b className={cls(s.roi)}>{sp(s.roi, 1)}</b></td>
+    </>
+  );
+}
+
+function Row({ x, rank, o, onApply, cur }: { x: Candidate; rank: number | null; o: StrategyOptions; onApply: (x: Candidate) => void; cur?: boolean }) {
+  const on = sameSetup(o, x);
+  return (
+    <tr className={`${on ? "op-on" : ""}${cur ? " op-cur" : ""}`}>
+      <td>{rank ?? "—"}</td>
+      <td className="l">
+        {cur && <small className="op-sub"><b>Your current settings</b>{rank === null ? ` (not ranked: under ${OPT_MIN_TRADES} sold trades / episodes in the search period)` : ""}</small>}
+        {condText(x)}
+        {x.conds.length > 1 && <small className="op-sub">{x.combine === "all" ? "all must be met" : "any one"}</small>}
+        {x.twins > 0 && <small className="op-sub" title="other condition setups that make exactly the same buys">same buys as {x.twins} other setup{x.twins === 1 ? "" : "s"}</small>}
+      </td>
+      <td>+{x.target} ATR</td><td>{x.stop === null ? "None" : `${x.stop} ATR`}</td><td>{holdText(x.hold)}</td>
+      <Cells s={x.search} />
+      <Cells s={x.check} />
+      <td>{on ? <span className="op-applied">Applied</span> : <button className="btn btn-ghost op-apply" onClick={() => onApply(x)}>Apply</button>}</td>
+    </tr>
+  );
+}
+
+interface Props {
+  r: OptimalResult;
+  o: StrategyOptions;
+  /** the date range, the "all" window or the max shares held changed since the search */
+  stale: boolean;
+  onApply: (x: Candidate) => void;
+  onClose: () => void;
+}
+
+export function OptimalPanel({ r, o, stale, onApply, onClose }: Props) {
+  const [by, setBy] = useState<RankBy>("roi");
+  const [more, setMore] = useState(false);
+  const list = r.top[by];
+  const shown = list.slice(0, more ? 30 : 10);
+  const top10 = list.slice(0, 10).map((x) => metric(x.check, by)).filter((v): v is number => v !== null);
+  const topMean = mean(top10), med = r.median[by];
+  const cur = r.current && sameSetup(o, r.current.cand) ? r.current : null;   // only while they are still the settings
+  const curShown = cur && shown.some((x) => sameSetup(o, x));
+  const L = OPT_LEVELS;
+  const exits = OPT_TARGETS.length * OPT_STOPS.length * OPT_HOLDS.length;
+
+  return (
+    <div className="op-box" id="optimal">
+      <div className="op-head">
+        <b>Optimal simulation</b>
+        <span className="op-meta">{r.tested.toLocaleString()} combinations: {r.setups.toLocaleString()} condition setups × {exits} exits ({OPT_TARGETS.length} take profits × {OPT_STOPS.length} stops × {OPT_HOLDS.length} max holds) · buy at the signal close · {(r.ms / 1000).toFixed(1)} s</span>
+        <button className="link op-close" onClick={onClose} aria-label="Close the optimal simulation">Close ✕</button>
+      </div>
+      <p className="op-note">
+        Ranked on the <b>search period</b> {r.search.start} → {r.search.end} (first {Math.round(SEARCH_SHARE * 100)}%, {r.search.k.toLocaleString()} K lines)
+        and checked on the <b>check period</b> {r.check.start} → {r.check.end} ({r.check.k.toLocaleString()} K lines), which the ranking never saw.
+        Condition setups: every subset of the conditions, "all must be met" and "any one", at every level: band break by the
+        {" "}{L.bbPrice.join(" / ")}; RSI ≤ {L.rsiLevel.join(" / ")}; SMA spread ≤ {L.smaGap.join(" / ")} ATR; VIX +{L.vixRise.join(" / ")}% over
+        {" "}{L.vixDays.join(" / ")} sessions. Your settings, not searched: "all" within <b>{r.fixed.window === 1 ? "the same K line" : `the last ${r.fixed.window} K lines`}</b>,
+        max shares held <b>{r.fixed.maxLots === null ? "no limit" : r.fixed.maxLots}</b>.
+        {" "}{r.scored.toLocaleString()} combinations made distinct buys (setups with exactly the same buys are scored once);
+        {" "}{r.ranked.toLocaleString()} had at least {OPT_MIN_TRADES} sold trades in {OPT_MIN_TRADES} separate episodes in the search period and are ranked.
+      </p>
+      {stale && <div className="ml-check warn">The date range, the "all" window or the max shares held changed since this search: press Optimal simulation again.</div>}
+      <div className="op-by">
+        <span>Rank by</span>
+        <Seg label="Rank by" value={by} onChange={setBy} options={BY} />
+      </div>
+      {list.length === 0 ? (
+        <p className="bt-summary">No combination had {OPT_MIN_TRADES} sold trades in separate episodes in the search period. Select a longer date range.</p>
+      ) : (
+        <>
+          <div className="table-scroll">
+            <table className="grid sg-small op-table">
+              <thead>
+                <tr>
+                  <th rowSpan={2}>Rank</th><th rowSpan={2} className="l">Entry conditions</th><th rowSpan={2}>Take profit</th><th rowSpan={2}>Stop</th><th rowSpan={2}>Max hold</th>
+                  <th colSpan={4} className="op-grp">Search period (ranked)</th>
+                  <th colSpan={4} className="op-grp op-chk">Check period (unseen)</th>
+                  <th rowSpan={2} />
+                </tr>
+                <tr>
+                  <th>Buys</th><th>Avg / buy</th><th>Profit</th><th>ROI</th>
+                  <th className="op-chk">Buys</th><th>Avg / buy</th><th>Profit</th><th>ROI</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((x, q) => <Row key={x.id} x={x} rank={q + 1} o={o} onApply={onApply} />)}
+                {cur && !curShown && <Row x={cur.cand} rank={cur.rank[by]} o={o} onApply={onApply} cur />}
+              </tbody>
+            </table>
+          </div>
+          {list.length > 10 && <button className="link sg-mt" onClick={() => setMore(!more)}>{more ? "Show the top 10" : `Show the top ${list.length}`}</button>}
+          <p className="bt-summary">
+            Check period, {BY.find(([k]) => k === by)![1]}: the top {top10.length} averaged <b className={cls(topMean)}>{fmt(by, topMean)}</b>
+            {" "}({top10.filter((v) => v > 0).length} of {top10.length} positive) vs <b className={cls(med)}>{fmt(by, med)}</b> for the median of all {r.ranked.toLocaleString()} ranked combinations.
+            {topMean !== null && med !== null && (topMean > med
+              ? " The search's best also did better than a typical combination on K lines it never saw."
+              : " The search's best did no better than a typical combination on K lines it never saw: their search result was mostly luck.")}
+            {cur && cur.rank[by] !== null ? ` Your current settings rank ${cur.rank[by]!.toLocaleString()} of ${r.ranked.toLocaleString()} in the search period.` : ""}
+          </p>
+          <p className="ml-note">
+            Apply sets the conditions, their levels, take profit, stop and max hold, and Buy at = Signal close; the backtest
+            above then shows the whole selected range. Each period is simulated as if it ended at its own last K line: lots
+            still held then are valued at that close (Avg / buy and Profit include them, so a setup without a stop cannot hide
+            its losers by never selling). ROI = profit / the most money tied up in lots at once. With {r.tested.toLocaleString()} combinations
+            tried, the best search result is always flattering - judge a combination by its check period. Without trading
+            costs; past results on one symbol, not advice.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What the search depends on besides the loaded history: the settings it keeps and the date range. */
+export const searchSig = (o: StrategyOptions, from: number | undefined, to: number | undefined) =>
+  JSON.stringify([o.window, o.maxLots, from, to]);

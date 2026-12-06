@@ -1,0 +1,81 @@
+/**
+ * Custom strategy backtest: loads the selected symbol / interval's history once per Run (/api/strategy/data, up to
+ * 5,000 completed K lines), computes the indicators once, and re-runs the rules
+ * instantly whenever an option or the chart's date range changes (only signals inside that range are counted).
+ * Options are remembered in localStorage.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DEFAULT_STRATEGY, prepare, runStrategy, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { api, ApiError, isAbort } from "../services/api";
+
+const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
+const KEY = "qm.strategy.opts3";       // 3: all checked conditions required, one position at a time
+
+function loadOpts(): StrategyOptions {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<StrategyOptions> | null;
+    if (!s || typeof s !== "object") return DEFAULT_STRATEGY;
+    return { ...DEFAULT_STRATEGY, ...s, conds: { ...DEFAULT_STRATEGY.conds, ...(s.conds ?? {}) } };
+  } catch {
+    return DEFAULT_STRATEGY;
+  }
+}
+
+export interface StrategyQuery { symbol: string; timeframe: string; extended: boolean }
+
+/** `span`: the chart's selected date range for the loaded symbol / interval (null = the whole history). */
+export function useCustomStrategy(onError: (e: ApiError) => void, span: Span | null) {
+  const [opts, setOpts] = useState<StrategyOptions>(loadOpts);
+  const [prep, setPrep] = useState<Prepared | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ctrl = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    try {     // results of the removed Analysis (qm.signal.*, qm.signal2.*) are no longer read
+      for (const k of Object.keys(localStorage)) if (k.startsWith("qm.signal") || k === "qm.strategy.opts" || k === "qm.strategy.opts2") localStorage.removeItem(k);
+    } catch { /* storage disabled */ }
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem(KEY, JSON.stringify(opts)); } catch { /* storage full / disabled */ }
+  }, [opts]);
+
+  const run = useCallback((q: StrategyQuery) => {
+    ctrl.current?.abort();
+    const c = new AbortController();
+    ctrl.current = c;
+    setLoading(true);
+    setError(null);
+    api.strategyData(q.symbol, { timeframe: q.timeframe, extended: q.extended }, c.signal)
+      .then((d) => {
+        if (c.signal.aborted) return;
+        if (!d.time?.length) throw new Error(`No completed ${q.timeframe} K lines for ${q.symbol}.`);
+        setPrep(prepare(d));
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (isAbort(e) || c.signal.aborted) return;
+        setLoading(false);
+        if (e instanceof ApiError) onError(e);
+        else setError(String(e?.message ?? e));
+      });
+  }, [onError]);
+
+  const clear = useCallback(() => { ctrl.current?.abort(); setPrep(null); setLoading(false); setError(null); }, []);
+  useEffect(() => () => ctrl.current?.abort(), []);
+
+  const from = span?.from, to = span?.to;
+  const result = useMemo(() => (prep ? runStrategy(prep, opts, from !== undefined && to !== undefined ? { from, to } : null) : null),
+    [prep, opts, from, to]);
+  // the same rules over the last 10 years of the loaded history, shown beside the selected range
+  const result10 = useMemo(() => {
+    if (!prep) return null;
+    const end = prep.chart.time[prep.chart.time.length - 1];
+    return runStrategy(prep, opts, { from: end - TEN_YEARS, to: end });
+  }, [prep, opts]);
+  const counted = useMemo<Span | null>(() => (from !== undefined && to !== undefined ? { from, to } : null), [from, to]);
+  return { opts, setOpts, prep, result, result10, span: counted, loading, error, run, clear };
+}
+
+export type StrategyApi = ReturnType<typeof useCustomStrategy>;

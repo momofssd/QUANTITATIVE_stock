@@ -1,0 +1,160 @@
+/**
+ * Trade simulation and statistics of the strategy backtest.
+ *   entry   the next K line's open, or the signal K line's close
+ *   target  close[t] + m x ATR[t]          stop  close[t] - s x ATR[t] (optional)
+ *   exit    the first K line whose high reaches the target / low reaches the stop; a gap through a level fills at
+ *           the open; both in one K line = the stop (conservative); otherwise the close of K line t + hold
+ * Statistics compare the trades with entering at every K line of the same rows with the same exits ("random
+ * entry"), with a bootstrap interval of the average that resamples whole episodes of overlapping trades.
+ */
+
+export type ExitReason = "target" | "stop" | "time" | "open";
+
+export interface Bars {
+  time: number[]; date: string[]; open: number[]; high: number[]; low: number[]; close: number[]; atr: number[];
+  /** 1 = a signal may be taken at this K line (inputs valid) */
+  usable: ArrayLike<number>;
+}
+/** A candle series plus the time exit (K lines after the signal). */
+export interface Series { chart: Bars; horizon: number }
+
+export interface ExecOptions {
+  entry: "next_open" | "close";
+  stop: number | null;
+  mode: "every" | "single";
+}
+
+/** One simulated trade. */
+export interface TradeCore {
+  signal: number; entry: number; exit: number;      // chart indices (exit = last K line seen for an open trade)
+  entry_price: number; exit_price: number; target: number; stop: number | null;
+  reason: ExitReason;
+  net: number;                                      // return, sell / buy - 1 (0.012 = +1.2%)
+  pnl: number;                                      // money made buying 1 share: sell price - buy price
+  r_atr: number;                                    // (exit - entry) / ATR at the signal
+  bars: number;                                     // K lines from entry to exit (inclusive of the exit K line)
+}
+
+export interface BtStats {
+  trades: number; wins: number; win_rate: number; targets: number; stops: number; times: number;
+  avg: number; median: number; avg_win: number | null; avg_loss: number | null; best: number; worst: number;
+  profit_factor: number | null; avg_bars: number; avg_r: number;
+  /** compounded return and trade-to-trade drawdown: one position at a time only (null for "every signal") */
+  total: number | null; max_dd: number | null;
+  /** groups of trades that overlap in time - the number of really separate episodes */
+  clusters: number;
+  ci: [number, number] | null; p_le0: number | null;
+  /** entering at every eligible K line of the same rows with the same exits */
+  base: { n: number; avg: number; hit: number } | null;
+  hold: number | null;                              // buy & hold over the rows
+  /** money, buying 1 share at every entry: the closed trades' sum, average, best and worst; buy & hold of 1 share
+   *  over the same rows */
+  pnl: number; pnl_avg: number; pnl_best: number; pnl_worst: number; pnl_hold: number;
+  exposure: number | null;                          // share of the rows spent in a trade
+  start: string; end: string;
+}
+
+const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / Math.max(1, v.length);
+
+/** Seeded uniform [0, 1) generator (mulberry32): the same result on every run. */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface Sim { exit: number; price: number; reason: ExitReason }
+
+/** Walks forward from the entry; a string when the entry gaps through a level (no trade). */
+export function simulate(r: Series, i: number, e: number, entryPrice: number, tp: number, sl: number | null, closeEntry: boolean): Sim | "gap_above" | "gap_below" {
+  const c = r.chart, last = c.time.length - 1, end = Math.min(i + r.horizon, last);
+  if (entryPrice >= tp) return "gap_above";
+  if (sl !== null && entryPrice <= sl) return "gap_below";
+  for (let j = closeEntry ? i + 1 : e; j <= end; j++) {
+    if (j !== e) {                                         // a gap at this K line's open
+      if (sl !== null && c.open[j] <= sl) return { exit: j, price: c.open[j], reason: "stop" };
+      if (c.open[j] >= tp) return { exit: j, price: c.open[j], reason: "target" };
+    }
+    const hitSl = sl !== null && c.low[j] <= sl, hitTp = c.high[j] >= tp;
+    if (hitSl) return { exit: j, price: sl!, reason: "stop" };          // both in one K line: the stop first
+    if (hitTp) return { exit: j, price: tp, reason: "target" };
+  }
+  if (i + r.horizon <= last) return { exit: end, price: c.close[end], reason: "time" };
+  return { exit: last, price: c.close[last], reason: "open" };
+}
+
+/** Bootstrap interval of the mean return, resampling whole clusters of overlapping trades (they are not independent). */
+function bootstrapMean(v: number[], cluster: number[], seed: number, reps = 2000): { ci: [number, number] | null; p: number | null } {
+  if (v.length < 5) return { ci: null, p: null };
+  const groups: number[][] = [];
+  v.forEach((x, i) => { (groups[cluster[i]] ??= []).push(x); });
+  if (groups.length < 2) return { ci: null, p: null };
+  const sums = groups.map((g) => g.reduce((a, b) => a + b, 0)), ns = groups.map((g) => g.length);
+  const rand = rng(seed), ms: number[] = [];
+  for (let k = 0; k < reps; k++) {
+    let s = 0, n = 0;
+    for (let i = 0; i < groups.length; i++) { const j = Math.floor(rand() * groups.length); s += sums[j]; n += ns[j]; }
+    ms.push(s / n);
+  }
+  ms.sort((a, b) => a - b);
+  return { ci: [ms[Math.floor(0.025 * reps)], ms[Math.floor(0.975 * reps)]], p: ms.filter((m) => m <= 0).length / reps };
+}
+
+/** Statistics of the closed trades over chart rows `rows` (+ random entry at every usable row of them, same exits). */
+export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOptions,
+  mult: number, seed: number): BtStats | null {
+  const c = r.chart;
+  if (!rows.length) return null;
+  const closed = trades.filter((t) => t.reason !== "open").sort((a, b) => a.entry - b.entry);
+  const net = closed.map((t) => t.net);
+  const cluster: number[] = [];
+  const single = o.mode === "single";
+  let cid = -1, until = -1;
+  // one at a time: every trade is its own episode (a re-entry on the previous exit's K line comes after that sell)
+  for (const t of closed) { if (t.entry > until || single) cid++; until = Math.max(until, t.exit); cluster.push(cid); }
+  const wins = net.filter((v) => v > 0), losses = net.filter((v) => v <= 0);
+  let eq = 1, peak = 1, dd = 0;
+  for (const v of net) { eq *= 1 + v; peak = Math.max(peak, eq); dd = Math.min(dd, eq / peak - 1); }
+  const sumL = -losses.reduce((a, b) => a + b, 0);
+  // random entry: every usable K line in these rows, same exits, overlapping allowed
+  const base: number[] = [];
+  let baseHit = 0;
+  for (const i of rows) {
+    if (!c.usable[i]) continue;
+    const e = o.entry === "next_open" ? i + 1 : i;
+    // finite max hold: only K lines whose whole window is known; indefinite: the ones that were sold (below)
+    if (e >= c.time.length || (Number.isFinite(r.horizon) && i + r.horizon >= c.time.length)) continue;
+    const px = o.entry === "next_open" ? c.open[e] : c.close[i];
+    const tp = c.close[i] + mult * c.atr[i], sl = o.stop === null ? null : c.close[i] - o.stop * c.atr[i];
+    const s = simulate(r, i, e, px, tp, sl, o.entry === "close");
+    if (typeof s === "string" || s.reason === "open") continue;
+    base.push(s.price / px - 1);
+    if (s.reason === "target") baseHit++;
+  }
+  const bs = bootstrapMean(net, cluster, seed);
+  const inTrade = closed.reduce((s, t) => s + t.bars, 0);
+  return {
+    trades: closed.length, wins: wins.length, win_rate: closed.length ? wins.length / closed.length : 0,
+    targets: closed.filter((t) => t.reason === "target").length, stops: closed.filter((t) => t.reason === "stop").length,
+    times: closed.filter((t) => t.reason === "time").length,
+    avg: mean(net), median: net.length ? median(net) : 0,
+    avg_win: wins.length ? mean(wins) : null, avg_loss: losses.length ? mean(losses) : null,
+    best: net.length ? Math.max(...net) : 0, worst: net.length ? Math.min(...net) : 0,
+    profit_factor: sumL > 0 ? wins.reduce((a, b) => a + b, 0) / sumL : null,
+    total: single ? eq - 1 : null, max_dd: single ? dd : null, clusters: cid + 1, avg_bars: mean(closed.map((t) => t.bars)), avg_r: mean(closed.map((t) => t.r_atr)),
+    ci: bs.ci, p_le0: bs.p,
+    base: base.length ? { n: base.length, avg: mean(base), hit: baseHit / base.length } : null,
+    hold: c.close[rows[rows.length - 1]] / c.close[rows[0]] - 1,
+    pnl: closed.reduce((s, t) => s + t.pnl, 0), pnl_avg: mean(closed.map((t) => t.pnl)),
+    pnl_best: closed.length ? Math.max(...closed.map((t) => t.pnl)) : 0, pnl_worst: closed.length ? Math.min(...closed.map((t) => t.pnl)) : 0,
+    pnl_hold: c.close[rows[rows.length - 1]] - c.close[rows[0]],
+    exposure: single && rows.length ? Math.min(1, inTrade / rows.length) : null,
+    start: c.date[rows[0]], end: c.date[rows[rows.length - 1]],
+  };
+}

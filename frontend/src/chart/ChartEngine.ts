@@ -12,7 +12,6 @@ import {
   type DeepPartial,
   type ChartOptions,
   type IChartApi,
-  type IPriceLine,
   type ISeriesApi,
   type SeriesMarker,
   type LogicalRange,
@@ -30,7 +29,7 @@ import { COLORS, FONT_FAMILY, OVERLAYS, type OverlayDef } from "./theme";
 
 export type ChartType = "candles" | "bars" | "line";
 
-/** A marker on the price series (analysis / backtest overlays); drawn only when its K line is loaded. */
+/** A marker on the price series (strategy backtest entries / exits); drawn only when its K line is loaded. */
 export interface ChartMarker {
   time: number;
   position: "aboveBar" | "belowBar" | "inBar";
@@ -39,8 +38,6 @@ export interface ChartMarker {
   text?: string;
   size?: number;
 }
-/** A horizontal line on the price axis (lineStyle: 0 solid, 1 dotted, 2 dashed). */
-export interface PriceLineDef { price: number; color: string; style: 0 | 1 | 2 | 3 | 4; title: string; width?: 1 | 2 | 3 }
 /** The hovered K line and where the pointer is (px inside the price pane), or null when it leaves. */
 export type HoverInfo = { time: number; x: number; y: number } | null;
 type AnySeries = ISeriesApi<SeriesType>;
@@ -106,8 +103,6 @@ export class ChartEngine {
   private timeIndex = new Map<number, number>();
   private hoverTime: number | undefined;
   private markers: ChartMarker[] = [];
-  private lineDefs: PriceLineDef[] = [];
-  private priceLines: IPriceLine[] = [];
   /** Price-axis zoom of the price pane (1 = normal auto-scale; < 1 zoomed in, > 1 out), always centred. */
   private yZoom = 1;
   /** Start of the selected range (chart time) - what "fit" returns to. */
@@ -212,36 +207,22 @@ export class ChartEngine {
       });
     }
     this.applyPriceMargins();
-    this.priceLines = []; // lines belonged to the removed series
     this.applyMarkers();
-    this.applyPriceLines();
   }
 
-  // ---------------------------------------------------------------- analysis overlays
-  /** Markers (Analysis / Backtest). Only markers on K lines that exist in the loaded data are drawn. */
+  // ---------------------------------------------------------------- strategy marks
+  /** Markers (strategy backtest entries / exits). Only markers on K lines that exist in the loaded data are drawn. */
   setMarkers(markers: ChartMarker[]): void {
     this.markers = markers;
     this.applyMarkers();
   }
 
-  /** Horizontal lines on the price scale (targets, stop). */
-  setPriceLines(lines: PriceLineDef[]): void {
-    this.lineDefs = lines;
-    this.applyPriceLines();
-  }
-
   private applyMarkers(): void {
     if (!this.priceSeries) return;
     const shown = this.markers.filter((m) => this.timeIndex.has(m.time)).sort((a, b) => a.time - b.time);
-    this.priceSeries.setMarkers(shown.map((m) => ({ ...m, time: m.time as Time })) as SeriesMarker<Time>[]);
-  }
-
-  private applyPriceLines(): void {
-    if (!this.priceSeries) return;
-    this.priceLines.forEach((l) => this.priceSeries.removePriceLine(l));
-    this.priceLines = this.lineDefs.map((d) => this.priceSeries.createPriceLine({
-      price: d.price, color: d.color, lineWidth: d.width ?? 1, lineStyle: d.style, axisLabelVisible: true, title: d.title,
-    }));
+    try {
+      this.priceSeries.setMarkers(shown.map((m) => ({ ...m, time: m.time as Time })) as SeriesMarker<Time>[]);
+    } catch (e) { console.error("chart markers:", e); }   // an overlay must never break the chart
   }
 
   /** Candles centred in their own area, with extra top room so the legend overlay doesn't sit on the highs
