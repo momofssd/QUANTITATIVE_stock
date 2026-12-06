@@ -76,21 +76,24 @@ export function rsi(c: number[], len = 14): number[] {
   return out;
 }
 
-const SWING = 3;              // a swing low needs 3 higher lows on each side; confirmed 3 K lines later
+/** K lines on each side of a swing low (2-5): it is confirmed that many K lines after the low */
+export type DivSwing = 2 | 3 | 4 | 5;
+export const DIV_SWINGS: DivSwing[] = [2, 3, 4, 5];
 const DIV_MIN_SPAN = 5, DIV_MAX_SPAN = 60;
 
 /**
  * Regular bullish RSI divergences between successive confirmed swing lows 5-60 K lines apart: the later low is
- * lower in price but higher in RSI. Returns the K lines that confirm them (SWING K lines after the later low - the
- * first K line it is known at, never back-dated).
+ * lower in price but higher in RSI. A swing low is lower than the `swing` K lines before it and no higher than the
+ * `swing` K lines after it. Returns the K lines that confirm them (`swing` K lines after the later low - the first
+ * K line it is known at, never back-dated).
  */
-export function bullishDivergences(low: number[], r: ArrayLike<number>, a: ArrayLike<number>): number[] {
+export function bullishDivergences(low: number[], r: ArrayLike<number>, a: ArrayLike<number>, swing: DivSwing = 2): number[] {
   const out: number[] = [];
   let prev = -1;
-  for (let c = 2 * SWING; c < low.length; c++) {
-    const j = c - SWING;                     // candidate swing low, confirmed at c
+  for (let c = 2 * swing; c < low.length; c++) {
+    const j = c - swing;                     // candidate swing low, confirmed at c
     let ok = true;
-    for (let k = 1; k <= SWING && ok; k++) ok = low[j] < low[j - k] && low[j] <= low[j + k];
+    for (let k = 1; k <= swing && ok; k++) ok = low[j] < low[j - k] && low[j] <= low[j + k];
     if (!ok) continue;
     const p = prev;
     prev = j;

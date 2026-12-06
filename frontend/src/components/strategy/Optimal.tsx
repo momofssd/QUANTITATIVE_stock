@@ -17,13 +17,14 @@ const BY: [RankBy, string, string][] = [
   ["avg", "Average return per buy", "every buy, lots still held valued at the period's last close"],
 ];
 
-/** A condition with its level: "BB (low)", "RSI ≤ 25", "SMA ≤ 0.5 ATR", "VIX +15% / 1 K". */
+/** A condition with its level: "BB (low)", "RSI ≤ 25", "SMA ≤ 0.5 ATR", "VIX +15% / 1 K", "Div (swing 3 K)". */
 function condWithLevel(k: CondKey, x: Candidate): string {
   const L = x.levels;
   if (k === "bb") return `BB (${L.bbPrice})`;
   if (k === "rsi") return `RSI ≤ ${L.rsiLevel}`;
   if (k === "sma") return `SMA ≤ ${L.smaGap} ATR${L.smaTrend ? ` + SMA 5 > 10 for ${L.smaTrend} K` : ""}`;
   if (k === "vix") return `VIX +${L.vixRise}% / ${L.vixDays} K`;
+  if (k === "div") return `Div (swing ${L.divSwing} K)`;
   return COND_SHORT[k];
 }
 const condText = (x: Candidate) => x.conds.map((k) => condWithLevel(k, x)).join(x.combine === "all" ? " + " : " or ");
@@ -162,4 +163,4 @@ export function OptimalPanel({ r, o, timeframe, stale, onApply, onClose }: Props
 }
 
 /** What the search depends on besides the loaded history: the settings it keeps. */
-export const searchSig = (o: StrategyOptions) => JSON.stringify([o.window, o.maxLots, o.sizeBy, o.sizeBy === "dollars" ? o.dollars : o.shares, o.sellOrder]);
+export const searchSig = (o: StrategyOptions) => JSON.stringify([o.window, o.divSwing, o.maxLots, o.sizeBy, o.sizeBy === "dollars" ? o.dollars : o.shares, o.sellOrder]);

@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_LABEL, COND_SHORT, DEFAULT_STRATEGY, positionAt, sizeText, type CondKey, type StrategyOptions, type StrategyResult,
+  COND_KEYS, COND_LABEL, COND_SHORT, DEFAULT_STRATEGY, DIV_SWINGS, positionAt, sizeText, type CondKey, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import type { BtStats } from "../../strategy/simulate";
 import { applyCandidate, type OptimalResult } from "../../strategy/optimize";
@@ -35,10 +35,10 @@ function spanText(tf: string, n: number): string {
   return mins < 60 ? `${mins} minutes` : `${+(mins / 60).toFixed(1)} hours of trading`;
 }
 
-const DESC: Record<CondKey, string> = {
+const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   bb: "the K line breaks below the lower Bollinger band (20, 2)",
   rsi: "RSI (14) at or below the level",
-  div: "two successive swing lows 5–60 K lines apart: price lower low, RSI higher low (confirmed 3 K lines after the low)",
+  div: (o) => `two successive swing lows 5–60 K lines apart: price lower low, RSI higher low. A swing low is below the ${o.divSwing} K lines before it and not above the ${o.divSwing} after it (confirmed ${o.divSwing} K lines after the low)`,
   sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below)",
   vix: "the VIX at the K line's close is at least the margin above its value 1, 3 or 5 K lines earlier (intraday: VIX of the same interval)",
 };
@@ -71,7 +71,17 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
         options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3"], [5, "5"]]} />
     </span>
   );
-  return <span className="cs-fixed">regular, RSI 14</span>;
+  return (
+    <span className="cs-params cs-params-rows">
+      <span className="cs-prow">
+        <small>Swing</small>
+        <Seg label="K lines on each side of a swing low" value={o.divSwing} onChange={(v) => set({ divSwing: v })}
+          options={DIV_SWINGS.map((n) => [n, `${n} K`,
+            `a swing low is below the ${n} K lines before it and not above the ${n} after it; the divergence is confirmed ${n} K lines after the low${n === 2 ? " (fastest, most signals)" : n === 5 ? " (slowest, fewest signals)" : ""}`] as [typeof n, string, string])} />
+      </span>
+      <span className="cs-fixed">regular, RSI 14</span>
+    </span>
+  );
 }
 
 /** Shares of a lot: whole numbers as they are, fractional ones to 4 decimals. */
@@ -243,7 +253,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                 <b>{COND_LABEL[k]}</b>
                 {res && <small className="cs-count" title="K lines of this history where the condition held">{res.counts[k].toLocaleString()} K line{res.counts[k] === 1 ? "" : "s"}</small>}
               </label>
-              <span className="cs-desc">{DESC[k]}</span>
+              <span className="cs-desc">{(() => { const d = DESC[k]; return typeof d === "function" ? d(o) : d; })()}</span>
               {k === "vix" && p && (p.vixFrom === null ? (
                 <span className="cs-range-w">No VIX data for this history ({p.vixSource} unavailable): press Run backtest again later.</span>
               ) : p.vixAvailable < 0.99 && (

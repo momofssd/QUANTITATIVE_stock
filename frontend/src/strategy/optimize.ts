@@ -2,10 +2,10 @@
  * Optimal simulation: every combination of
  *   entry conditions  each subset of the five, with "all must be met" and "any one", and each condition's level:
  *                     band break by the low / close; RSI <= 15 / 20 / 25 / 30; SMA spread <= 0.25 / 0.5 / 1 ATR;
- *                     VIX +10 / 15 / 20 / 30% over 1 / 3 / 5 K lines (the divergence has no level)
+ *                     VIX +10 / 15 / 20 / 30% over 1 / 3 / 5 K lines (the divergence keeps its swing length)
  *   exits             take profit x stop x max hold
- * buying at the signal K line's close. Kept as the user set them (not searched): the "all" window, the max lots
- * held, the size of each buy and the selling order.
+ * buying at the signal K line's close. Kept as the user set them (not searched): the "all" window, the divergence's
+ * swing length, the max lots held, the size of each buy and the selling order.
  *
  * Picking the best of ~760,000 combinations on the same K lines finds luck as easily as an edge, so the selected
  * range is split in time: the combinations are ranked on its first 70% ("search") only, and each one's result on
@@ -36,7 +36,7 @@ export type RankBy = "roi" | "profit" | "avg";
 export const RANK_BY: RankBy[] = ["roi", "profit", "avg"];
 
 /** A condition's level: the options it reads. */
-export type Levels = Partial<Pick<StrategyOptions, "bbPrice" | "rsiLevel" | "smaGap" | "smaTrend" | "vixRise" | "vixDays">>;
+export type Levels = Partial<Pick<StrategyOptions, "bbPrice" | "rsiLevel" | "smaGap" | "smaTrend" | "vixRise" | "vixDays" | "divSwing">>;
 
 /** One combination's result in one period (each buy sized by the user's setting). */
 export interface PeriodScore {
@@ -295,7 +295,7 @@ function variants(p: Prepared, o: StrategyOptions): Record<CondKey, Variant[]> {
   return {
     bb: L.bbPrice.map((bbPrice) => make("bb", { bbPrice })),
     rsi: L.rsiLevel.map((rsiLevel) => make("rsi", { rsiLevel })),
-    div: [make("div", {})],
+    div: [make("div", { divSwing: o.divSwing })],
     sma: L.smaTrend.flatMap((smaTrend) => L.smaGap.map((smaGap) => make("sma", { smaGap, smaTrend }))),
     vix: L.vixDays.flatMap((vixDays) => L.vixRise.map((vixRise) => make("vix", { vixRise, vixDays }))),
   };

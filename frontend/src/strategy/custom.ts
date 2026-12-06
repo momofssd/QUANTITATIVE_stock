@@ -6,8 +6,9 @@
  * Conditions, each known at the close of K line t (no look-ahead):
  *   bb   breaks the lower Bollinger band (20, 2): the low (or the close) is below the lower band
  *   rsi  RSI (14) at or below the chosen level (default 20)
- *   div  a regular bullish RSI divergence is confirmed at t (price lower low, RSI higher low; confirmed 3 K lines
- *        after the second swing low, never back-dated - see indicators.bullishDivergences)
+ *   div  a regular bullish RSI divergence is confirmed at t (price lower low, RSI higher low; swing lows of divSwing
+ *        (2-5) K lines on each side, confirmed divSwing K lines after the second swing low, never back-dated - see
+ *        indicators.bullishDivergences)
  *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above its value vixDays K lines
  *        earlier (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
  *        which only covers the recent past - older K lines have no VIX and never meet the condition)
@@ -17,7 +18,9 @@
  * Combine: "all" = every chosen condition held at some K line of the last `window` K lines (1 = the same K line) and
  * at least one of them at t itself (so a signal fires when the set completes); "any" = at least one holds at t.
  */
-import { atr as atrF, bullishDivergences, lowerBand, rsi as rsiF, sma, type StrategyInput } from "./indicators";
+import { atr as atrF, bullishDivergences, DIV_SWINGS, lowerBand, rsi as rsiF, sma, type DivSwing, type StrategyInput } from "./indicators";
+
+export { DIV_SWINGS, type DivSwing };
 import { salesOf, sellRank, sellsFirst, stats, simulate, type Bars, type BtStats, type ExitReason, type Series, type TradeCore } from "./simulate";
 
 export type CondKey = "bb" | "rsi" | "div" | "sma" | "vix";
@@ -40,6 +43,8 @@ export interface StrategyOptions {
   /** VIX jump: at least vixRise % over vixDays K lines */
   vixRise: number;
   vixDays: VixDays;
+  /** bullish divergence: K lines on each side of a swing low; it is confirmed that many K lines after the low */
+  divSwing: DivSwing;
   /** take profit at close + target x ATR */
   target: number;
   /** time exit: the close of the hold-th K line after the signal */
@@ -67,7 +72,7 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, div: true, sma: true, vix: true }, combine: "any", window: 1, bbPrice: "close", rsiLevel: 20,
-  smaGap: 0.25, smaTrend: 20, vixRise: 15, vixDays: 1, target: 3, hold: null, entry: "close", stop: null,
+  smaGap: 0.25, smaTrend: 20, vixRise: 15, vixDays: 1, divSwing: 2, target: 3, hold: null, entry: "close", stop: null,
   maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo",
 };
 
@@ -96,8 +101,8 @@ export interface Prepared {
   vixAvailable: number;
   /** where the VIX comes from ("Yahoo 5-minute VIX") and the first analysed row date with a value */
   vixSource: string; vixFrom: string | null;
-  /** chart rows where a regular bullish divergence was confirmed */
-  divRows: Set<number>;
+  /** chart rows where a regular bullish divergence was confirmed, per swing length */
+  divRows: Record<DivSwing, Set<number>>;
   scanned: number;
 }
 
@@ -112,7 +117,8 @@ export function prepare(d: StrategyInput): Prepared {
   // K lines in a row (up to and including each one) with SMA 5 above SMA 10
   const above = new Int32Array(n);
   for (let i = 0; i < n; i++) above[i] = s5[i] > s10[i] ? (i ? above[i - 1] : 0) + 1 : 0;
-  const divRows = new Set(bullishDivergences(d.low, R, A).filter((at) => at >= start).map((at) => at - start));
+  const divRows = Object.fromEntries(DIV_SWINGS.map((w) => [w,
+    new Set(bullishDivergences(d.low, R, A, w).filter((at) => at >= start).map((at) => at - start))])) as Record<DivSwing, Set<number>>;
   const usable = Uint8Array.from(rows, (i) => (A[i] > 0 && [lowerAll[i], R[i], s5[i], s10[i]].every(Number.isFinite) ? 1 : 0));
   return {
     symbol: d.symbol, timeframe: d.timeframe, extended: d.extended, start,
@@ -139,7 +145,7 @@ export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<Cond
   return {
     bb: px < p.lower[i],
     rsi: p.rsi[i] <= o.rsiLevel,
-    div: p.divRows.has(i),
+    div: p.divRows[o.divSwing].has(i),
     sma: smaSpread(p, i) <= o.smaGap * c.atr[i] && (o.smaTrend === null || p.sma5Above[o.smaTrend][i] === 1),
     vix: p.vixChg[o.vixDays][i] >= o.vixRise,
   };
@@ -161,7 +167,8 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
     if (!Number.isFinite(v)) return "no VIX data";
     return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} over ${o.vixDays} K line${o.vixDays === 1 ? "" : "s"} (≥ ${o.vixRise}%)`;
   }
-  for (let j = i; j >= 0; j--) if (p.divRows.has(j)) return j === i ? "confirmed on this K line" : `last one ${i - j} K lines earlier`;
+  const div = p.divRows[o.divSwing];
+  for (let j = i; j >= 0; j--) if (div.has(j)) return j === i ? "confirmed on this K line" : `last one ${i - j} K lines earlier`;
   return "none in this history";
 }
 
