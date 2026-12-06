@@ -80,7 +80,7 @@ export default function App() {
   const openStrategy = useCallback(() => scrollTo("strategy"), []);
   const stratRes = strat.result, stratClear = strat.clear;
   const marks = useMemo(() => ({
-    markers: stratOv?.markers ?? NO_MARKERS, tip: stratOv?.tip ?? null,
+    markers: stratOv?.markers ?? NO_MARKERS,
     status: stratOv && stratRes && sp
       ? <Boundary label="The strategy check" onReset={stratClear}><StrategyStrip res={stratRes} dates={sp.chart.date} onOpen={openStrategy} /></Boundary>
       : null,

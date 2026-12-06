@@ -2,8 +2,8 @@
  * Hosts the ChartEngine: creates it on mount, feeds it data/type/indicator changes, and exposes
  * applyTick() to the parent through a ref so live trades bypass React re-renders.
  */
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
-import { ChartEngine, type ChartMarker, type ChartType, type HoverInfo } from "../../chart/ChartEngine";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { ChartEngine, type ChartMarker, type ChartType } from "../../chart/ChartEngine";
 import type { LegendModel, RangeChange } from "../../chart/legend";
 import type { IndicatorKey } from "../../config/indicators";
 import type { BarsState, ChartOverlay } from "../../hooks/useBars";
@@ -26,15 +26,12 @@ interface Props {
   onRange?: (r: RangeChange | null) => void;
   /** strategy backtest marks on the K lines */
   markers?: ChartMarker[];
-  /** tooltip for a hovered K line (null = none) */
-  tip?: ((time: number) => ReactNode | null) | null;
 }
 
 const NO_MARKERS: ChartMarker[] = [];
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
-  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS,
-    tip = null }, ref,
+  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
   const vixEl = useRef<HTMLDivElement>(null);
@@ -46,13 +43,12 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   const rangeCb = useRef(onRange);
   rangeCb.current = onRange;
   const [legend, setLegend] = useState<LegendModel | null>(null);
-  const [hover, setHover] = useState<HoverInfo>(null);
 
   // Create first so the effects below can use it (effects run in declaration order).
   useEffect(() => {
     engine.current = new ChartEngine(
       { main: mainEl.current!, vix: vixEl.current!, rsi: rsiEl.current!, macd: macdEl.current! },
-      { onLegend: setLegend, onNeedOlder: () => needOlder.current(), onRange: (r) => rangeCb.current?.(r), onHover: setHover },
+      { onLegend: setLegend, onNeedOlder: () => needOlder.current(), onRange: (r) => rangeCb.current?.(r) },
     );
     return () => {
       engine.current?.dispose();
@@ -69,7 +65,6 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
 
   useEffect(() => engine.current?.setMarkers(markers), [markers]);
 
-  const tipNode = hover && tip ? tip(hover.time) : null;
   const fit = () => engine.current?.fitView();
   const zoom = (f: number) => engine.current?.zoom(f);
 
@@ -82,12 +77,6 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
       <ChartLegend model={legend} />
       <div className="pane-main-wrap">
       <div className="pane pane-main" ref={mainEl} />
-      {tipNode && hover && (
-        <div className={`chart-tip ${hover.x > (mainEl.current?.clientWidth ?? 0) / 2 ? "left" : ""}`}
-          style={{ left: hover.x, top: Math.max(8, hover.y - 20) }}>
-          {tipNode}
-        </div>
-      )}
       <div className="chart-zoom" role="group" aria-label="Chart view">
         <button onClick={() => zoom(1.25)} title="Zoom out (time and price)" aria-label="Zoom out">−</button>
         <button onClick={() => zoom(0.8)} title="Zoom in (time and price)" aria-label="Zoom in">+</button>

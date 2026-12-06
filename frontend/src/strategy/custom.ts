@@ -177,6 +177,8 @@ export interface StrategyResult {
   money: {
     /** lots still held at the range's end, and their profit so far (at that K line's close) */
     held: number; unrealized: number;
+    /** those lots (oldest first), what they cost (sum of buy prices), and the range's last K line and close they are valued at */
+    lots: StrategyTrade[]; cost: number; end: number; close: number;
     /** profit of the lots sold by the range's end */
     realized: number;
     total: number;
@@ -312,7 +314,8 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const realized = trades.filter((t) => t.reason !== "open" && t.exit <= hi).reduce((s, t) => s + t.pnl, 0);
   const unrealized = heldEnd.reduce((s, t) => s + c.close[hi] - t.entry_price, 0);
   const money: StrategyResult["money"] = {
-    held: heldEnd.length, unrealized, realized, total: realized + unrealized,
+    held: heldEnd.length, unrealized, lots: heldEnd, cost: heldEnd.reduce((s, t) => s + t.entry_price, 0), end: hi, close: c.close[hi],
+    realized, total: realized + unrealized,
     capital_peak: capPeak, capital_avg: capSum / (hi - lo + 1), roi: capPeak > 0 ? (realized + unrealized) / capPeak : null,
   };
 

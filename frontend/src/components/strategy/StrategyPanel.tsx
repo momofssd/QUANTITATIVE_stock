@@ -14,7 +14,9 @@ import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
 import { cls, Ctl, Equity, pct, Seg, sp, StatsTable, Tile, usd } from "./ui";
-const REASON = { target: "Target", stop: "Stop", time: "Time", open: "Open" } as const;
+const REASON = { target: "Take profit", stop: "Cut loss", time: "Max hold", open: "Still held" } as const;
+/** trades listed in the trade log before "Show all" */
+const LOG_ROWS = 50;
 
 const STATE = {
   qualified: { cls: "st-qualified", icon: "✓", text: "Qualified for entry" },
@@ -89,18 +91,25 @@ interface Props {
 export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Props) {
   const [showAll, setShowAll] = useState(false);
   const o = s.opts, res = s.result, p = s.prep;
-  // optimal simulation: the result with what it was computed from (history, condition levels, date range)
+  // optimal simulation, always over the whole loaded history of the chart's symbol / interval (not the chart's date
+  // range): the result with what it was computed from (history, the settings it keeps)
   const [opt, setOpt] = useState<{ r: OptimalResult | null; prep: typeof p; sig: string } | null>(null);
   const [searching, setSearching] = useState<number | null>(null);    // share done while the search runs
   const [optError, setOptError] = useState<string | null>(null);
   const optRef = useRef<HTMLDivElement>(null);
   const worker = useRef<Worker | null>(null);
-  const sig = searchSig(o, s.span?.from, s.span?.to);
+  const [wantOpt, setWantOpt] = useState(false);      // pressed before the chart's history was loaded
+  const sig = searchSig(o);
   const stopOptimal = () => { worker.current?.terminate(); worker.current = null; setSearching(null); };
-  // ~250,000 combinations (1-3 s): in a Web Worker so the page stays responsive; pressing the button again cancels
-  const runOptimal = () => {
-    if (!p) return;
+  const onOptimal = () => {
     if (worker.current) { stopOptimal(); return; }
+    if (wantOpt) { setWantOpt(false); return; }
+    if (p && matches) { startOptimal(); return; }
+    setWantOpt(true); onRun();                       // load the chart's symbol / interval first, then search
+  };
+  // ~250,000 combinations (1-3 s): in a Web Worker so the page stays responsive; pressing the button again cancels
+  const startOptimal = () => {
+    if (!p) return;
     const w = new Worker(new URL("../../strategy/optimizeWorker.ts", import.meta.url), { type: "module" });
     worker.current = w;
     setSearching(0); setOptError(null);
@@ -113,19 +122,26 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
       else setOptError(`Optimal simulation failed: ${m.error}`);
     };
     w.onerror = (e) => { w.terminate(); worker.current = null; setSearching(null); setOptError(`Optimal simulation failed: ${e.message}`); };
-    w.postMessage({ p, o, span: s.span } satisfies OptimizeJob);
+    w.postMessage({ p, o, span: null } satisfies OptimizeJob);
   };
   useEffect(() => () => worker.current?.terminate(), []);
   useEffect(() => { if (opt) optRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [opt]);
   useEffect(() => { if (opt && opt.prep !== p) setOpt(null); }, [p, opt]);   // a new Run / symbol: drop the old search
   useEffect(() => { worker.current?.terminate(); worker.current = null; setSearching(null); }, [p]);
+  // pressed before the history was loaded: search as soon as it is (declared after the effect above, which would
+  // otherwise cancel the new search when the new history arrives)
+  useEffect(() => {
+    if (!wantOpt || s.loading) return;
+    setWantOpt(false);
+    if (p && matches && !s.error) startOptimal();
+  }, [wantOpt, s.loading, p, matches, s.error]);
   const set = (q: Partial<StrategyOptions>) => s.setOpts({ ...o, ...q });
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
   const a = res?.all ?? null;
   const edge = a?.base ? a.avg - a.base.avg : null;
   const trades = res ? [...res.trades].reverse() : [];
-  const shownTrades = showAll ? trades : trades.slice(0, 40);
+  const shownTrades = showAll ? trades : trades.slice(0, LOG_ROWS);
   const cols: [string, BtStats][] = [];
   if (res?.all) cols.push(["All history", res.all]);
   res?.halves.forEach((h, j) => { if (h) cols.push([j ? "Second half" : "First half", h]); });
@@ -138,12 +154,12 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
           {res && matches && (
             <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show buys / sells on chart</label>
           )}
-          {p && matches && (
-            <button className="btn btn-ghost" onClick={runOptimal} disabled={s.loading}
-              title={searching !== null ? "Cancel the search" : "Try every combination of entry conditions and their levels, take profit, stop and max hold (buy at the signal close) and rank them"}>
-              {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</> : "Optimal simulation"}
-            </button>
-          )}
+          <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
+            title={searching !== null || wantOpt ? "Cancel the search"
+              : `Try every combination of entry conditions and their levels, take profit, stop and max hold (buy at the signal close) over the whole ${chart.timeframe} history of ${chart.symbol}, and rank them`}>
+            {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
+              : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimal simulation"}
+          </button>
           <button className="btn btn-primary" onClick={onRun} disabled={s.loading || nOn === 0}>
             {s.loading ? <><span className="spinner spinner-sm" /> Loading…</> : p && matches ? "Run again" : "Run backtest"}
           </button>
@@ -207,7 +223,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
           </Ctl>
           <Ctl label="Stop, each lot">
             <Seg label="Stop loss" value={o.stop} onChange={(v) => set({ stop: v })}
-              options={[[null, "None"], [1, "1 ATR"], [1.5, "1.5"], [2, "2"]]} />
+              options={[[null, "None"], [0.5, "0.5 ATR"], [1, "1"], [1.5, "1.5"], [2, "2"], [2.5, "2.5"], [3, "3"]]} />
           </Ctl>
           <Ctl label="Max shares held">
             <MaxLots value={o.maxLots} onChange={(v) => set({ maxLots: v })} />
@@ -222,9 +238,9 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
         {opt && p && opt.prep === p && (
           <div ref={optRef}>
             {opt.r ? (
-              <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))} onClose={() => setOpt(null)} />
+              <OptimalPanel r={opt.r} o={o} timeframe={p.timeframe} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))} onClose={() => setOpt(null)} />
             ) : (
-              <div className="ml-check warn">The selected date range is too short for the optimal simulation (at least 50 K lines are needed). <button className="link" onClick={() => setOpt(null)}>Close</button></div>
+              <div className="ml-check warn">The loaded history is too short for the optimal simulation (at least 50 K lines are needed). <button className="link" onClick={() => setOpt(null)}>Close</button></div>
             )}
           </div>
         )}
@@ -249,6 +265,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
               <span><b>{res.verdict.label}</b> · {res.verdict.text}</span>
             </div>
             {s.result10 && <Compare sel={res} ten={s.result10} />}
+            <HeldLots r={res} dates={p.chart.date} />
 
             <div className={`bt-now ${STATE[res.latest.state].cls}`}>
               <b>Latest completed K line ({res.latest.date}): {STATE[res.latest.state].text}.</b>{" "}
@@ -288,6 +305,38 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
               </>
             )}
 
+            {trades.length > 0 && (
+              <div className="cs-log">
+                <div className="ml-section">
+                  Trade log · {showAll || trades.length <= LOG_ROWS ? `all ${trades.length.toLocaleString()}` : `newest ${LOG_ROWS} of ${trades.length.toLocaleString()}`} trade{trades.length === 1 ? "" : "s"} bought
+                  {" "}{res.range.start} → {res.range.end}, newest first
+                </div>
+                <div className="bt-trades">
+                  <table className="grid sg-small">
+                    <thead>
+                      <tr><th>#</th><th className="l">Signal K line</th><th className="l">Conditions</th><th className="l">Entry</th><th>Price</th>
+                        <th className="l">Exit</th><th>Price</th><th className="l">Why</th><th>K lines held</th><th>Return</th><th>Profit, 1 share</th><th>ATR</th></tr>
+                    </thead>
+                    <tbody>
+                      {shownTrades.map((t, i) => (
+                        <tr key={t.signal} className={t.reason === "open" ? "bt-open-row" : ""}>
+                          <td>{trades.length - i}</td><td className="l">{p.chart.date[t.signal]}</td>
+                          <td className="l">{t.fired.map((k) => COND_SHORT[k]).join(" + ")}</td>
+                          <td className="l">{p.chart.date[t.entry]}</td><td>{price(t.entry_price)}</td>
+                          <td className="l">{t.reason === "open" ? "—" : p.chart.date[t.exit]}
+                            {t.reason !== "open" && t.exit > res.money.end && <small className="op-sub">after the range: held at its end</small>}</td>
+                          <td>{price(t.exit_price)}</td>
+                          <td className="l">{REASON[t.reason]}</td><td>{t.bars}</td>
+                          <td><b className={cls(t.net)}>{sp(t.net)}</b></td><td className={cls(t.pnl)}>{usd(t.pnl)}</td><td>{t.r_atr >= 0 ? "+" : "−"}{Math.abs(t.r_atr).toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {trades.length > LOG_ROWS && <button className="btn btn-ghost sg-mt" onClick={() => setShowAll(!showAll)}>{showAll ? `Show the newest ${LOG_ROWS}` : `Show all ${trades.length.toLocaleString()}`}</button>}
+              </div>
+            )}
+
             {res.years.length > 0 && (
               <details className="bt-more">
                 <summary>By {p.chart.date[0].length > 10 ? "month" : "year"} ({res.years.length})</summary>
@@ -317,32 +366,6 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                 <p className="bt-summary">{res.signals.toLocaleString()} signals{res.skipped ? ` (${res.skipped} skipped: max shares held)` : ""} · {res.trades.filter((t) => t.reason !== "open").length} closed trades
                   {res.trades.some((t) => t.reason === "open") ? ` · ${res.trades.filter((t) => t.reason === "open").length} open` : ""}
                   {res.trades.some((t) => t.gap) ? ` · ${res.trades.filter((t) => t.gap).length} opened beyond the take profit / stop and were sold at that open` : ""}</p>
-              </details>
-            )}
-            {trades.length > 0 && (
-              <details className="bt-more">
-                <summary>Trades ({trades.length.toLocaleString()}, newest first)</summary>
-                <div className="bt-trades">
-                  <table className="grid sg-small">
-                    <thead>
-                      <tr><th>#</th><th className="l">Signal K line</th><th className="l">Conditions</th><th className="l">Entry</th><th>Price</th>
-                        <th className="l">Exit</th><th>Price</th><th className="l">Why</th><th>K lines held</th><th>Return</th><th>Profit, 1 share</th><th>ATR</th></tr>
-                    </thead>
-                    <tbody>
-                      {shownTrades.map((t, i) => (
-                        <tr key={t.signal} className={t.reason === "open" ? "bt-open-row" : ""}>
-                          <td>{trades.length - i}</td><td className="l">{p.chart.date[t.signal]}</td>
-                          <td className="l">{t.fired.map((k) => COND_SHORT[k]).join(" + ")}</td>
-                          <td className="l">{p.chart.date[t.entry]}</td><td>{price(t.entry_price)}</td>
-                          <td className="l">{t.reason === "open" ? "—" : p.chart.date[t.exit]}</td><td>{price(t.exit_price)}</td>
-                          <td className="l">{REASON[t.reason]}</td><td>{t.bars}</td>
-                          <td><b className={cls(t.net)}>{sp(t.net)}</b></td><td className={cls(t.pnl)}>{usd(t.pnl)}</td><td>{t.r_atr >= 0 ? "+" : "−"}{Math.abs(t.r_atr).toFixed(2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {trades.length > 40 && <button className="btn btn-ghost sg-mt" onClick={() => setShowAll(!showAll)}>{showAll ? "Show the newest 40" : `Show all ${trades.length}`}</button>}
               </details>
             )}
           </>
@@ -394,7 +417,18 @@ function Compare({ sel, ten }: { sel: StrategyResult; ten: StrategyResult }) {
           {row("Profit, 1 share at every buy", (_, s) => (s ? <b className={cls(s.pnl)}>{usd(s.pnl)}</b> : "—"))}
           {row("Average profit per trade", (_, s) => (s ? usd(s.pnl_avg) : "—"))}
           {row("Best / worst trade", (_, s) => (s ? `${usd(s.pnl_best)} / ${usd(s.pnl_worst)}` : "—"))}
-          {row("Holding now (lots, open profit)", (r) => (r.money.held ? <>{r.money.held} · <span className={cls(r.money.unrealized)}>{usd(r.money.unrealized)}</span></> : "0"))}
+          <tr className="cs-grp"><td className="l" colSpan={cols.length + 1}>Holding now · lots still held at the range's last K line, valued at its close</td></tr>
+          {row("Lots held", (r) => <>{r.money.held.toLocaleString()}<small className="op-sub">at {r.range.end}, close {price(r.money.close)}</small></>)}
+          {row("Cost of the held lots", (r) => (r.money.held ? <>{usd(r.money.cost, false)}<small className="op-sub">average buy {price(r.money.cost / r.money.held)}</small></> : "—"))}
+          {row("Value now", (r) => (r.money.held ? usd(r.money.held * r.money.close, false) : "—"))}
+          {row("Unrealized profit", (r) => (r.money.held ? <b className={cls(r.money.unrealized)}>{usd(r.money.unrealized)}</b> : "—"))}
+          {row("Unrealized gain", (r) => (r.money.held ? <b className={cls(r.money.unrealized)}>{sp(r.money.unrealized / r.money.cost, 2)}</b> : "—"))}
+          {row("Held lots in profit / at a loss", (r) => {
+            if (!r.money.held) return "—";
+            const up = r.money.lots.filter((t) => r.money.close > t.entry_price).length;
+            return `${up} / ${r.money.lots.filter((t) => r.money.close < t.entry_price).length}`;
+          })}
+          <tr className="cs-grp"><td className="l" colSpan={cols.length + 1}>Sold + held</td></tr>
           {row("Total profit (sold + held)", (r) => <b className={cls(r.money.total)}>{usd(r.money.total)}</b>)}
           {row("Capital used: peak / average", (r) => `${usd(r.money.capital_peak, false)} / ${usd(r.money.capital_avg, false)}`)}
           {row("ROI on capital used (peak)", (r) => <b className={cls(r.money.roi)}>{r.money.roi === null ? "—" : sp(r.money.roi, 1)}</b>)}
@@ -402,6 +436,46 @@ function Compare({ sel, ten }: { sel: StrategyResult; ten: StrategyResult }) {
           {row("Verdict", (r) => <span className={`sg-badge-v ${r.verdict.ok ? "ok" : ""}`}>{r.verdict.label}</span>)}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+/** Every lot still held at the selected range's last K line, newest first: bought when and at what, its unrealized
+ *  profit and gain at that close, and what sells it (take profit, cut loss, max hold). */
+function HeldLots({ r, dates }: { r: StrategyResult; dates: string[] }) {
+  const m = r.money, hold = r.options.hold;
+  const away = (to: number) => sp(to / m.close - 1, 1);
+  if (!m.held) return <p className="bt-summary">Holding now: no lots held at {r.range.end}.</p>;
+  return (
+    <div className="cs-held">
+      <div className="ml-section">
+        Holding now · {m.held} lot{m.held === 1 ? "" : "s"} at {r.range.end} (close {price(m.close)}) · cost {usd(m.cost, false)} ·
+        unrealized <b className={cls(m.unrealized)}>{usd(m.unrealized)}</b> (<span className={cls(m.unrealized)}>{sp(m.unrealized / m.cost, 2)}</span>)
+      </div>
+      <div className="bt-trades">
+        <table className="grid sg-small">
+          <thead>
+            <tr><th>#</th><th className="l">Signal K line</th><th className="l">Conditions</th><th className="l">Bought</th><th>Buy price</th>
+              <th>K lines held</th><th>Now</th><th>Unrealized profit</th><th>Unrealized gain</th><th>Take profit</th><th>Cut loss</th><th>Max hold left</th></tr>
+          </thead>
+          <tbody>
+            {[...m.lots].reverse().map((t, i) => {
+              const pnl = m.close - t.entry_price, left = hold === null ? null : Math.max(0, hold - (m.end - t.signal));
+              return (
+                <tr key={t.signal}>
+                  <td>{m.held - i}</td><td className="l">{dates[t.signal]}</td>
+                  <td className="l">{t.fired.map((k) => COND_SHORT[k]).join(" + ")}</td>
+                  <td className="l">{dates[t.entry]}</td><td>{price(t.entry_price)}</td><td>{m.end - t.entry + 1}</td><td>{price(m.close)}</td>
+                  <td className={cls(pnl)}>{usd(pnl)}</td><td><b className={cls(pnl)}>{sp(pnl / t.entry_price)}</b></td>
+                  <td title="sold when the high reaches it">{price(t.target)}<small className="op-sub">{away(t.target)} from now</small></td>
+                  <td title="sold when the low reaches it">{t.stop === null ? "None" : <>{price(t.stop)}<small className="op-sub">{away(t.stop)} from now</small></>}</td>
+                  <td>{left === null ? "Indefinite" : `${left} K line${left === 1 ? "" : "s"}`}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

@@ -18,7 +18,7 @@ import { COND_KEYS, condsAt, spanRows, type CondKey, type Prepared, type Span, t
 import { simulate, type Bars, type Series } from "./simulate";
 
 export const OPT_TARGETS = [1, 1.5, 2, 3];
-export const OPT_STOPS: (number | null)[] = [null, 1, 1.5, 2];
+export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3];
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
 /** the condition levels searched (the same choices as on the cards) */
 export const OPT_LEVELS = {
@@ -29,6 +29,8 @@ export const SEARCH_SHARE = 0.7;
 /** a combination is ranked only with at least this many closed trades and separate episodes in the search period */
 export const OPT_MIN_TRADES = 10;
 const TOP = 30;
+/** the user's choice of how many sold trades a ranked combination needs in the search period (10 = the minimum) */
+export const OPT_MIN_SOLD = [10, 30, 100, 300];
 
 export type RankBy = "roi" | "profit" | "avg";
 export const RANK_BY: RankBy[] = ["roi", "profit", "avg"];
@@ -63,15 +65,26 @@ export interface Candidate {
 
 export interface Period { start: string; end: string; k: number }
 
-export interface OptimalResult {
+/** The ranking among the combinations with at least `min` sold trades in the search period. */
+export interface MinView {
+  min: number;
+  /** combinations ranked */
+  ranked: number;
   /** best first on the search period, per ranking */
   top: Record<RankBy, Candidate[]>;
   /** the check period's value of the ranking measure: median of all ranked combinations */
   median: Record<RankBy, number | null>;
-  /** the current settings, if they are in the grid: their result and rank (null = not ranked) */
-  current: { cand: Candidate; rank: Record<RankBy, number | null> } | null;
-  /** combinations: all, scored (distinct buys), ranked (enough trades) */
-  tested: number; scored: number; ranked: number;
+  /** the current settings' rank (null = not ranked here) */
+  rank: Record<RankBy, number | null>;
+}
+
+export interface OptimalResult {
+  /** per choice of OPT_MIN_SOLD */
+  views: MinView[];
+  /** the current settings, if they are in the grid */
+  current: Candidate | null;
+  /** combinations: all, scored (distinct buys) */
+  tested: number; scored: number;
   setups: number;
   search: Period; check: Period;
   /** kept as the user set them */
@@ -231,11 +244,20 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   const bufs = periods.map(({ a, bars }) => new Int32Array(bars.time.length - a));
   const seen = new Map<string, number>();
   const rep = new Int32Array(all.length), twins = new Int32Array(all.length);
-  const top: Record<RankBy, Candidate[]> = { roi: [], profit: [], avg: [] };
-  // ranked combinations' measures (search, check), for the median and the current settings' rank
+  const tops = OPT_MIN_SOLD.map((): Record<RankBy, Candidate[]> => ({ roi: [], profit: [], avg: [] }));
+  // ranked combinations' measures (search, check) and sold trades, for the medians and the current settings' rank
   const size = all.length * exits.length;
   const sm = RANK_BY.map(() => new Float64Array(size)), cm = RANK_BY.map(() => new Float64Array(size));
+  const sold = new Int32Array(size);
   let ranked = 0, scored = 0;
+  const push = (x: Candidate, by: RankBy) => OPT_MIN_SOLD.forEach((min, mi) => {
+    if (x.search.closed < min) return;
+    const t = tops[mi][by];
+    if (t.length < TOP || better(x, t[t.length - 1], by) > 0) {
+      t.push(x); t.sort((u, v) => better(v, u, by));
+      if (t.length > TOP) t.pop();
+    }
+  });
 
   const fill = (si: number) => periods.map(({ a, bars }, pi) => fireRows(all[si], c.usable, a, bars.time.length - 1, bufs[pi]));
   const scoreSetup = (si: number, ms: number[], xi: number): Candidate => {
@@ -255,46 +277,48 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
       const x = scoreSetup(si, ms, xi);
       scored++;
       if (!rankable(x.search)) continue;
+      sold[ranked] = x.search.closed;
       RANK_BY.forEach((by, j) => {
         sm[j][ranked] = metric(x.search, by) ?? NaN; cm[j][ranked] = metric(x.check, by) ?? NaN;
-        const t = top[by];
-        if (t.length < TOP || better(x, t[t.length - 1], by) > 0) {
-          t.push(x); t.sort((u, v) => better(v, u, by));
-          if (t.length > TOP) t.pop();
-        }
+        push(x, by);
       });
       ranked++;
     }
   }
-  for (const by of RANK_BY) for (const x of top[by]) x.twins = twins[Number(x.id.split("-")[0])];
-
-  const median: Record<RankBy, number | null> = { roi: null, profit: null, avg: null };
-  RANK_BY.forEach((by, j) => {
-    const v = cm[j].slice(0, ranked).filter(Number.isFinite).sort();
-    median[by] = v.length ? (v.length % 2 ? v[v.length >> 1] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
-  });
+  for (const t of tops) for (const by of RANK_BY) for (const x of t[by]) x.twins = twins[Number(x.id.split("-")[0])];
 
   // the current settings, if they are a grid combination (buy at the close)
-  let current: OptimalResult["current"] = null;
+  let current: Candidate | null = null;
   const ci = all.findIndex((s) => sameConds(o, s.conds, s.combine, levelsOf(s)));
   const xi = exits.findIndex((x) => x.target === o.target && x.stop === o.stop && x.hold === o.hold);
-  if (o.entry === "close" && ci >= 0 && xi >= 0) {
-    const cand = { ...scoreSetup(ci, fill(ci), xi), twins: twins[rep[ci]] };
-    const ok = rankable(cand.search);
-    const rank = Object.fromEntries(RANK_BY.map((by, j) => {
-      if (!ok) return [by, null];
-      const mine = metric(cand.search, by)!;
-      let above = 0;
-      for (let q = 0; q < ranked; q++) if (sm[j][q] > mine) above++;
-      return [by, above + 1];
-    })) as Record<RankBy, number | null>;
-    current = { cand, rank };
-  }
+  if (o.entry === "close" && ci >= 0 && xi >= 0) current = { ...scoreSetup(ci, fill(ci), xi), twins: twins[rep[ci]] };
+
+  const views: MinView[] = OPT_MIN_SOLD.map((min, mi) => {
+    let count = 0;
+    for (let q = 0; q < ranked; q++) if (sold[q] >= min) count++;
+    const median: Record<RankBy, number | null> = { roi: null, profit: null, avg: null };
+    const rank: Record<RankBy, number | null> = { roi: null, profit: null, avg: null };
+    const curOk = !!current && rankable(current.search) && current.search.closed >= min;
+    const med = (all: Float64Array, n: number, s: Int32Array) => {
+      const v = all.slice(0, n).filter((x, q) => s[q] >= min && Number.isFinite(x)).sort();
+      return v.length ? (v.length % 2 ? v[v.length >> 1] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
+    };
+    const above = (all: Float64Array, n: number, s: Int32Array, mine: number) => {
+      let a = 0;
+      for (let q = 0; q < n; q++) if (s[q] >= min && all[q] > mine) a++;
+      return a + 1;
+    };
+    RANK_BY.forEach((by, j) => {
+      median[by] = med(cm[j], ranked, sold);
+      if (curOk) rank[by] = above(sm[j], ranked, sold, metric(current!.search, by)!);
+    });
+    return { min, ranked: count, top: tops[mi], median, rank };
+  });
 
   const per = (a: number, b: number): Period => ({ start: c.date[a], end: c.date[b], k: b - a + 1 });
   progress?.(1);
   return {
-    top, median, current, tested: size, scored, ranked, setups: all.length,
+    views, current, tested: size, scored, setups: all.length,
     search: per(lo, sEnd), check: per(sEnd + 1, hi), fixed: { window: o.window, maxLots: o.maxLots },
     ms: performance.now() - t0,
   };

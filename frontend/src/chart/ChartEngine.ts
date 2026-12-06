@@ -38,8 +38,6 @@ export interface ChartMarker {
   text?: string;
   size?: number;
 }
-/** The hovered K line and where the pointer is (px inside the price pane), or null when it leaves. */
-export type HoverInfo = { time: number; x: number; y: number } | null;
 type AnySeries = ISeriesApi<SeriesType>;
 type PointKind = "price" | "vol" | "macdHist" | string;
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -50,8 +48,6 @@ export interface ChartEngineCallbacks {
   onNeedOlder: () => void;
   /** Gain / loss over the selected range (on new data and on every live tick). */
   onRange?: (r: RangeChange | null) => void;
-  /** Pointer over a K line of the price pane (for overlay tooltips). */
-  onHover?: (h: HoverInfo) => void;
 }
 
 export interface SetDataOptions {
@@ -309,8 +305,6 @@ export class ChartEngine {
             else dst.setCrosshairPosition(v, t as Time, seriesFn());
           });
           this.emitLegend(t === undefined ? undefined : this.timeIndex.get(t));
-          if (src === this.main) this.cb.onHover?.(t === undefined || !param.point ? null : { time: t, x: param.point.x, y: param.point.y });
-          else this.cb.onHover?.(null);
         } finally {
           xSyncing = false;
         }
