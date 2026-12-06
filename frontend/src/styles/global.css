@@ -246,6 +246,10 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 .legend .l1 b { color: var(--ink); font-size: 13px; }
 .legend .l2 { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; font-size: 11px; }
 .legend .k { color: var(--ink-3); }
+.chart-tip { position: absolute; z-index: 5; max-width: 380px; padding: 7px 10px; background: rgba(255, 255, 255, .97); border: 1px solid var(--rule); border-radius: 4px; box-shadow: 0 2px 8px rgba(0, 0, 0, .15); font-size: 12px; line-height: 1.45; color: var(--ink); pointer-events: none; }
+.chart-tip-title { font-weight: 700; margin-bottom: 2px; }
+.chart-tip-line { white-space: normal; }
+.chart-tip-line.ok { color: var(--green); font-weight: 600; }
 .chart-overlay {
   position: absolute; inset: 0; display: grid; place-items: center; z-index: 10;
   background: rgba(255,255,255,.75); color: var(--ink-2); font-size: 14px; text-align: center; padding: 20px;

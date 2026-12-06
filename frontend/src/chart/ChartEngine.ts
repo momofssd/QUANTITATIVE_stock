@@ -37,6 +37,10 @@ export interface ChartMarker {
   color: string;
   text?: string;
   size?: number;
+  /** needed for a tooltip: the library reports the hovered marker by it */
+  id?: string;
+  /** shown in a tooltip while the mouse is over the marker: a title line, then detail lines */
+  tip?: string[];
 }
 type AnySeries = ISeriesApi<SeriesType>;
 type PointKind = "price" | "vol" | "macdHist" | string;
@@ -99,6 +103,8 @@ export class ChartEngine {
   private timeIndex = new Map<number, number>();
   private hoverTime: number | undefined;
   private markers: ChartMarker[] = [];
+  /** the tooltip of the marker under the mouse (strategy buys: their entry conditions) */
+  private readonly tipEl: HTMLDivElement;
   /** Price-axis zoom of the price pane (1 = normal auto-scale; < 1 zoomed in, > 1 out), always centred. */
   private yZoom = 1;
   /** Start of the selected range (chart time) - what "fit" returns to. */
@@ -180,6 +186,37 @@ export class ChartEngine {
     this.macdSignal = this.macdChart.addLineSeries({ color: COLORS.signal, lineWidth: 2, priceLineVisible: false });
 
     this.syncCharts();
+
+    // marker tooltip: the library reports the marker under the mouse by its id
+    this.tipEl = document.createElement("div");
+    this.tipEl.className = "chart-tip";
+    this.tipEl.style.display = "none";
+    if (getComputedStyle(els.main).position === "static") els.main.style.position = "relative";
+    els.main.appendChild(this.tipEl);
+    this.main.subscribeCrosshairMove((param: MouseEventParams) => this.showTip(param, els.main));
+  }
+
+  private showTip(param: MouseEventParams, host: HTMLElement): void {
+    const id = typeof param.hoveredObjectId === "string" ? param.hoveredObjectId : null;
+    const m = id === null ? undefined : this.markers.find((x) => x.id === id);
+    const el = this.tipEl;
+    if (!m?.tip?.length || !param.point) { el.style.display = "none"; return; }
+    if (el.dataset.id !== id) {
+      el.dataset.id = id!;
+      el.replaceChildren(...m.tip.map((line, k) => {
+        const d = document.createElement("div");
+        d.className = k === 0 ? "chart-tip-title" : line.startsWith("✓") ? "chart-tip-line ok" : "chart-tip-line";   // ✓ = a condition that held
+        d.textContent = line;
+        return d;
+      }));
+    }
+    el.style.display = "block";
+    // beside the mouse, flipped to stay inside the chart
+    const pad = 14, w = el.offsetWidth, h = el.offsetHeight;
+    const x = param.point.x + pad + w > host.clientWidth ? param.point.x - pad - w : param.point.x + pad;
+    const y = param.point.y + pad + h > host.clientHeight ? param.point.y - pad - h : param.point.y + pad;
+    el.style.left = `${Math.max(0, x)}px`;
+    el.style.top = `${Math.max(0, y)}px`;
   }
 
   dispose(): void {
@@ -217,7 +254,7 @@ export class ChartEngine {
     if (!this.priceSeries) return;
     const shown = this.markers.filter((m) => this.timeIndex.has(m.time)).sort((a, b) => a.time - b.time);
     try {
-      this.priceSeries.setMarkers(shown.map((m) => ({ ...m, time: m.time as Time })) as SeriesMarker<Time>[]);
+      this.priceSeries.setMarkers(shown.map(({ tip: _tip, ...m }) => ({ ...m, time: m.time as Time })) as SeriesMarker<Time>[]);
     } catch (e) { console.error("chart markers:", e); }   // an overlay must never break the chart
   }
 

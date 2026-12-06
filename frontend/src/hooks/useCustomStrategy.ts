@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, DEFAULT_STRATEGY, DIV_SWINGS, prepare, runStrategy, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, DIV_SWINGS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, SMA_MIDS, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -21,6 +21,9 @@ export function loadOpts(): StrategyOptions {
     if (o.smaTrend !== null && !SMA_TRENDS.includes(o.smaTrend)) o.smaTrend = (o.smaTrend as unknown) === "any" ? null : DEFAULT_STRATEGY.smaTrend;
     if (!DIV_SWINGS.includes(o.divSwing)) o.divSwing = DEFAULT_STRATEGY.divSwing;
     if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
+    if (o.rsiStay !== null && !RSI_STAYS.includes(o.rsiStay)) o.rsiStay = DEFAULT_STRATEGY.rsiStay;
+    if (!RSI_TOPS.includes(o.rsiStayTop)) o.rsiStayTop = DEFAULT_STRATEGY.rsiStayTop;
+    if (o.smaMid !== null && !SMA_MIDS.includes(o.smaMid)) o.smaMid = DEFAULT_STRATEGY.smaMid;
     return o;
   } catch {
     return DEFAULT_STRATEGY;

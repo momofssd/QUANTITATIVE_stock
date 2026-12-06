@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, DIV_SWINGS, type BbK, type CondKey, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, DIV_SWINGS, RSI_LEVELS, RSI_STAYS, RSI_TOPS, SMA_MIDS, type BbK, type CondKey, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -21,9 +21,9 @@ export function spanText(tf: string, n: number): string {
 
 const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   bb: (o) => `the K line breaks below the lower Bollinger band (20, ${o.bbK}): SMA 20 − ${o.bbK} standard deviations`,
-  rsi: "RSI (14) at or below the level",
+  rsi: "RSI (14) at or below the level; optionally also when it turns back up after staying low (≤ 30 / 35 / 40) for several K lines in a row",
   div: (o) => `two successive swing lows 5–60 K lines apart: price lower low, RSI higher low. A swing low is below the ${o.divSwing} K lines before it and not above the ${o.divSwing} after it (confirmed ${o.divSwing} K lines after the low)`,
-  sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below)",
+  sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below) and the close near the Bollinger band's middle (SMA 20)",
   vix: "the VIX at the K line's close is at least the margin above its value 1, 3 or 5 K lines earlier (intraday: VIX of the same interval)",
 };
 
@@ -42,8 +42,28 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
       </span>
     </span>
   );
-  if (k === "rsi") return <Seg label="RSI level" value={o.rsiLevel} onChange={(v) => set({ rsiLevel: v })}
-    options={[[15, "≤ 15"], [20, "≤ 20"], [25, "≤ 25"], [30, "≤ 30"]]} />;
+  if (k === "rsi") return (
+    <span className="cs-params cs-params-rows">
+      <span className="cs-prow">
+        <small>Level</small>
+        <Seg label="RSI level" value={o.rsiLevel} onChange={(v) => set({ rsiLevel: v })}
+          options={RSI_LEVELS.map((l) => [l, `≤ ${l}`] as [number, string])} />
+      </span>
+      <span className="cs-prow">
+        <small>Or stays low</small>
+        <Seg label="Or RSI turns up after staying low for at least this many K lines" value={o.rsiStay} onChange={(v) => set({ rsiStay: v })}
+          options={[[null, "Off", "only RSI at or below the level"],
+            ...RSI_STAYS.map((n) => [n, `${n} K`, `also an entry when RSI climbs back above ${o.rsiStayTop} after at least ${n} K lines in a row at or below it`] as [number, string, string])]} />
+      </span>
+      {o.rsiStay !== null && (
+        <span className="cs-prow">
+          <small>Low = RSI</small>
+          <Seg label="RSI counts as low at or below" value={o.rsiStayTop} onChange={(v) => set({ rsiStayTop: v })}
+            options={RSI_TOPS.map((t) => [t, `≤ ${t}`, `low = RSI at or below ${t}; the buy comes when it closes back above ${t}`] as [number, string, string])} />
+        </span>
+      )}
+    </span>
+  );
   if (k === "sma") return (
     <span className="cs-params cs-params-rows">
       <span className="cs-prow">
@@ -56,6 +76,12 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
         <Seg label="SMA 5 above SMA 10 for the last K lines" value={o.smaTrend} onChange={(v) => set({ smaTrend: v })}
           options={[[null, "Off", "SMA 5 above SMA 10 is not checked"],
             ...[5, 10, 20].map((k) => [k, `${k} K`, `SMA 5 above SMA 10 on each of the last ${k} K lines (this one included)`] as [5 | 10 | 20, string, string])]} />
+      </span>
+      <span className="cs-prow">
+        <small>Near BB mid</small>
+        <Seg label="Close near the Bollinger band's middle line (SMA 20), in ATR" value={o.smaMid} onChange={(v) => set({ smaMid: v })}
+          options={[[null, "Off", "the distance to the Bollinger middle line is not checked"],
+            ...SMA_MIDS.map((m) => [m, `≤ ${m}`, `the K line's close within ${m} ATR of the Bollinger middle line (SMA 20)`] as [number, string, string])]} />
       </span>
     </span>
   );

@@ -12,7 +12,7 @@
  */
 import type { ChartMarker } from "../../chart/ChartEngine";
 import { price } from "../../lib/format";
-import type { Prepared, StrategyResult, StrategyTrade } from "../../strategy/custom";
+import { COND_LABEL, condsAt, condValue, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
 const COLORS = { buy: "#368727", win: "#368727", loss: "#c8102e", open: "#b7791f" };
 const ret = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)}%`;
@@ -20,6 +20,27 @@ const ret = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1
 export interface Overlays { markers: ChartMarker[] }
 
 type Role = "buy" | "sell" | "open";
+
+const EXIT_WORD: Record<string, string> = { target: "take profit", stop: "cut loss", time: "max hold", open: "still held" };
+
+/** A buy arrow's tooltip: the K line, each chosen entry condition (✓ = it held / fired) with its value there, and
+ *  how the buy ended. `fired`: the conditions that made the buy. */
+function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], trades: StrategyTrade[]): string[] {
+  const o = res.options, c = p.chart;
+  const lines = [`Buy · ${c.date[i]} · close ${price(c.close[i])}`];
+  lines.push(o.combine === "all" ? `Entry: all checked conditions${o.window > 1 ? ` within ${o.window} K lines` : ""}` : "Entry: any checked condition");
+  const now = condsAt(p, o, i);
+  for (const k of res.chosen) {
+    const earlier = !now[k] && fired.includes(k);       // "all" with a window: it held on an earlier K line of the window
+    lines.push(`${now[k] || earlier ? "✓" : "✗"} ${COND_LABEL[k]}: ${condValue(p, o, k, i)}${earlier ? ` (held within the last ${o.window} K lines)` : ""}`);
+  }
+  for (const t of trades) {
+    lines.push(t.reason === "open"
+      ? `Held: ${ret(t.net)} so far · TP ${price(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}`
+      : `Sold ${c.date[t.exit]} ${ret(t.net)} · ${EXIT_WORD[t.reason] ?? t.reason} · ${t.exit - t.entry} K lines`);
+  }
+  return lines;
+}
 
 export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlays {
   const c = p.chart, last = c.time.length - 1;
@@ -36,8 +57,9 @@ export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlay
     if (buys.length) {
       // a buy on the latest K line: its levels are what to act on now
       const t = buys[buys.length - 1], now = i === last && t.reason === "open";
-      markers.push({ time: c.time[i], position: "belowBar", shape: "arrowUp", color: COLORS.buy,
-        text: now ? `Buy · TP ${price(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}` : "Buy" });
+      markers.push({ time: c.time[i], position: "belowBar", shape: "arrowUp", color: COLORS.buy, id: `buy-${i}`,
+        text: now ? `Buy · TP ${price(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}` : "Buy",
+        tip: buyTip(p, res, i, [...new Set(buys.flatMap((b) => b.fired))], buys) });
     }
     const sells = list.filter((x) => x.role === "sell").map((x) => x.trade);
     if (sells.length) {
@@ -52,7 +74,8 @@ export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlay
         text: open.length === 1 ? `Holding ${ret(avg)}` : `Holding ×${open.length} avg ${ret(avg)}` });
     }
   }
-  if (res.pending) markers.push({ time: c.time[last], position: "belowBar", shape: "arrowUp", color: COLORS.buy, size: 2,
+  if (res.pending) markers.push({ time: c.time[last], position: "belowBar", shape: "arrowUp", color: COLORS.buy, size: 2, id: "buy-next",
+    tip: [...buyTip(p, res, last, [], []), "Buys at the next open"],
     text: `Buy next open · TP ${price(res.pending.target)}${res.pending.stop !== null ? ` · SL ${price(res.pending.stop)}` : ""}` });
   return { markers };
 }

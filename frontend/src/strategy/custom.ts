@@ -5,7 +5,9 @@
  *
  * Conditions, each known at the close of K line t (no look-ahead):
  *   bb   breaks the lower Bollinger band (20, bbK = 2 / 2.5 / 3 standard deviations): the low (or the close) is below it
- *   rsi  RSI (14) at or below the chosen level (default 20)
+ *   rsi  RSI (14) at or below the chosen level (default 20); or, with rsiStay N, RSI turns back up after staying low:
+ *        it closes above rsiStayTop (30 / 35 / 40) at t after at least N K lines in a row at or below it - a slow,
+ *        drawn-out dip (that may never get as deep as the level) ending. Once per low stretch
  *   div  a regular bullish RSI divergence is confirmed at t (price lower low, RSI higher low; swing lows of divSwing
  *        (2-5) K lines on each side, confirmed divSwing K lines after the second swing low, never back-dated - see
  *        indicators.bullishDivergences)
@@ -13,8 +15,8 @@
  *        earlier (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
  *        which only covers the recent past - older K lines have no VIX and never meet the condition)
  *   sma  SMA 5 and SMA 10 within a fraction of ATR of each other: |SMA 5 - SMA 10| <= gap x ATR; with smaTrend N
- *        also SMA 5 above SMA 10 on each of the last N K lines (t included): a pullback that has not crossed below
- *        (default 0.5 ATR)
+ *        also SMA 5 above SMA 10 on each of the last N K lines (t included): a pullback that has not crossed below;
+ *        with smaMid M also the close within M x ATR of the Bollinger band's middle (SMA 20)
  * Combine: "all" = every chosen condition held at some K line of the last `window` K lines (1 = the same K line) and
  * at least one of them at t itself (so a signal fires when the set completes); "any" = at least one holds at t.
  */
@@ -30,6 +32,14 @@ export type BbK = 2 | 2.5 | 3;
 export const BB_KS: BbK[] = [2, 2.5, 3];
 export type SmaTrend = 5 | 10 | 20 | null;
 export const SMA_TRENDS: Exclude<SmaTrend, null>[] = [5, 10, 20];
+/** the RSI levels offered */
+export const RSI_LEVELS = [15, 20, 25, 30];
+/** "stays low": RSI at or below one of these ... */
+export const RSI_TOPS = [30, 35, 40];
+/** ... for this many K lines in a row */
+export const RSI_STAYS = [5, 7, 10];
+/** "near the Bollinger middle": the close within this many ATR of SMA 20 */
+export const SMA_MIDS = [0.25, 0.5, 1];
 
 export interface StrategyOptions {
   conds: Record<CondKey, boolean>;
@@ -40,10 +50,15 @@ export interface StrategyOptions {
   /** lower Bollinger band: SMA 20 - bbK x standard deviation */
   bbK: BbK;
   rsiLevel: number;
+  /** also an entry when RSI climbs back above rsiStayTop after at least rsiStay K lines in a row at or below it; null = off */
+  rsiStay: number | null;
+  rsiStayTop: number;
   /** SMA 5 / 10: "very close" = |SMA 5 - SMA 10| <= smaGap x ATR */
   smaGap: number;
   /** also SMA 5 above SMA 10 on each of the last N K lines (this one included); null = not checked */
   smaTrend: SmaTrend;
+  /** also the close within smaMid x ATR of the Bollinger middle line (SMA 20); null = not checked */
+  smaMid: number | null;
   /** VIX jump: at least vixRise % over vixDays K lines */
   vixRise: number;
   vixDays: VixDays;
@@ -75,8 +90,8 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
   (o.sizeBy === "dollars" ? `$${o.dollars.toLocaleString("en-US")}` : `${o.shares.toLocaleString("en-US")} share${o.shares === 1 ? "" : "s"}`);
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
-  conds: { bb: true, rsi: true, div: true, sma: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 20,
-  smaGap: 0.25, smaTrend: 20, vixRise: 15, vixDays: 1, divSwing: 5, target: 3, hold: 40, entry: "close", stop: null,
+  conds: { bb: true, rsi: true, div: true, sma: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 20, rsiStay: null, rsiStayTop: 35,
+  smaGap: 0.25, smaTrend: 20, smaMid: null, vixRise: 10, vixDays: 3, divSwing: 2, target: 3, hold: 40, entry: "close", stop: null,
   maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo",
 };
 
@@ -100,6 +115,8 @@ export interface Prepared {
   lower: Record<BbK, number[]>; rsi: number[];
   /** SMA 5, 10; per N: SMA 5 above SMA 10 on each of the last N K lines */
   sma5: number[]; sma10: number[]; sma5Above: Record<number, Uint8Array>;
+  /** the Bollinger band's middle line: SMA 20 of the closes */
+  mid: number[];
   /** VIX value known at each row's close and its % change over 1 / 3 / 5 K lines (NaN = unavailable) */
   vix: number[]; vixChg: Record<VixDays, number[]>;
   /** share of rows with a VIX value (0 = the server sent none) */
@@ -114,7 +131,7 @@ export interface Prepared {
 export function prepare(d: StrategyInput): Prepared {
   const n = d.close.length;
   const A = atrF(d.high, d.low, d.close, 14), R = rsiF(d.close, 14);
-  const s5 = sma(d.close, 5), s10 = sma(d.close, 10);
+  const s5 = sma(d.close, 5), s10 = sma(d.close, 10), s20 = sma(d.close, BB_LEN);
   const lowerAll = Object.fromEntries(BB_KS.map((k) => [k, lowerBand(d.close, BB_LEN, k)])) as Record<BbK, number[]>;
   const start = Math.max(WARM, n - d.limit);
   const rows = Array.from({ length: Math.max(0, n - start) }, (_, q) => start + q);
@@ -132,7 +149,7 @@ export function prepare(d: StrategyInput): Prepared {
       time: pick(d.time), date: pick(d.date), open: pick(d.open), high: pick(d.high), low: pick(d.low),
       close: pick(d.close), atr: pick(A), usable,
     },
-    lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R), sma5: pick(s5), sma10: pick(s10),
+    lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R), sma5: pick(s5), sma10: pick(s10), mid: pick(s20),
     sma5Above: Object.fromEntries(SMA_TRENDS.map((k) => [k, Uint8Array.from(rows, (i) => (above[i] >= k ? 1 : 0))])),
     divRows, scanned: rows.length,
     vix: vixCol(d.vix), vixChg: { 1: vixCol(d.vix_chg1), 3: vixCol(d.vix_chg3), 5: vixCol(d.vix_chg5) },
@@ -142,17 +159,42 @@ export function prepare(d: StrategyInput): Prepared {
   };
 }
 
+/** RSI is back above `top` at row i after at least n K lines in a row at or below it (the low stretch ending). */
+function rsiStayed(p: Prepared, top: number, n: number, i: number): boolean {
+  if (i < 1 || !(p.rsi[i] > top)) return false;
+  return rsiRun(p, top, i - 1, n) >= n;
+}
+/** K lines in a row, up to row i, with RSI <= top (counting stops at `cap`). */
+function rsiRun(p: Prepared, top: number, i: number, cap = Infinity): number {
+  let k = 0;
+  while (k < cap && i - k >= 0 && p.rsi[i - k] <= top) k++;
+  return k;
+}
+
+/** The "stays low" part of the RSI condition at row i, in words. */
+function stayText(p: Prepared, top: number, n: number, i: number): string {
+  if (p.rsi[i] <= top) {
+    const k = rsiRun(p, top, i);
+    return `; ${k} K line${k === 1 ? "" : "s"} in a row ≤ ${top} (buy when it climbs back above ${top} after ≥ ${n})`;
+  }
+  const k = i ? rsiRun(p, top, i - 1) : 0;
+  return k ? `; back above ${top} after ${k} K line${k === 1 ? "" : "s"} ≤ ${top}${k >= n ? "" : ` (needs ≥ ${n})`}` : "";
+}
+
 /** Distance between SMA 5 and SMA 10 at chart row i (price units). */
 const smaSpread = (p: Prepared, i: number) => Math.abs(p.sma5[i] - p.sma10[i]);
+/** Distance between the close and the Bollinger middle line (SMA 20) at chart row i, in ATR. */
+const midGap = (p: Prepared, i: number) => Math.abs(p.chart.close[i] - p.mid[i]) / p.chart.atr[i];
 
 /** Which conditions hold at chart row i (with the options' levels). */
 export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<CondKey, boolean> {
   const c = p.chart, px = o.bbPrice === "low" ? c.low[i] : c.close[i];
   return {
     bb: px < p.lower[o.bbK][i],
-    rsi: p.rsi[i] <= o.rsiLevel,
+    rsi: p.rsi[i] <= o.rsiLevel || (o.rsiStay !== null && rsiStayed(p, o.rsiStayTop, o.rsiStay, i)),
     div: p.divRows[o.divSwing].has(i),
-    sma: smaSpread(p, i) <= o.smaGap * c.atr[i] && (o.smaTrend === null || p.sma5Above[o.smaTrend][i] === 1),
+    sma: smaSpread(p, i) <= o.smaGap * c.atr[i] && (o.smaTrend === null || p.sma5Above[o.smaTrend][i] === 1)
+      && (o.smaMid === null || midGap(p, i) <= o.smaMid),
     vix: p.vixChg[o.vixDays][i] >= o.vixRise,
   };
 }
@@ -164,9 +206,10 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
     const d = ((o.bbPrice === "low" ? c.low[i] : c.close[i]) - p.lower[o.bbK][i]) / a;
     return `${o.bbPrice} ${Math.abs(d).toFixed(2)} ATR ${d >= 0 ? "above" : "below"} the band (20, ${o.bbK})`;
   }
-  if (k === "rsi") return `${p.rsi[i].toFixed(1)} (level ${o.rsiLevel})`;
+  if (k === "rsi") return `${p.rsi[i].toFixed(1)} (level ${o.rsiLevel})${o.rsiStay === null ? ""
+    : stayText(p, o.rsiStayTop, o.rsiStay, i)}`;
   if (k === "sma") {
-    return `gap ${(smaSpread(p, i) / a).toFixed(2)} ATR (≤ ${o.smaGap})${o.smaTrend === null ? "" : `, SMA 5 ${p.sma5Above[o.smaTrend][i] ? "above" : "not above"} SMA 10 for the last ${o.smaTrend} K lines`}`;
+    return `gap ${(smaSpread(p, i) / a).toFixed(2)} ATR (≤ ${o.smaGap})${o.smaTrend === null ? "" : `, SMA 5 ${p.sma5Above[o.smaTrend][i] ? "above" : "not above"} SMA 10 for the last ${o.smaTrend} K lines`}${o.smaMid === null ? "" : `, close ${midGap(p, i).toFixed(2)} ATR from the band's middle (≤ ${o.smaMid})`}`;
   }
   if (k === "vix") {
     const v = p.vix[i], ch = p.vixChg[o.vixDays][i];
@@ -461,8 +504,8 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const a = c.atr[last], px = o.bbPrice === "low" ? c.low[last] : c.close[last];
   const gap = smaSpread(p, last) / a;
   const condNow: CondNow[] = chosen.map((k) => {
-    const near = k === "bb" ? px - p.lower[o.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5
-      : k === "sma" ? gap <= 2 * o.smaGap && (o.smaTrend === null || p.sma5Above[o.smaTrend][last] === 1) : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise : false;
+    const near = k === "bb" ? px - p.lower[o.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5 || (o.rsiStay !== null && rsiRun(p, o.rsiStayTop, last, o.rsiStay) >= o.rsiStay)
+      : k === "sma" ? gap <= 2 * o.smaGap && (o.smaTrend === null || p.sma5Above[o.smaTrend][last] === 1) && (o.smaMid === null || midGap(p, last) <= 2 * o.smaMid) : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise : false;
     return { key: k, met: at[last][k], recent: within(k, last), near, now: condValue(p, o, k, last) };
   });
   const firedNow = fires(last).length > 0;
