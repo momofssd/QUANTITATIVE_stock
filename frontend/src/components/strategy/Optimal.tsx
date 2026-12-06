@@ -22,7 +22,7 @@ function condWithLevel(k: CondKey, x: Candidate): string {
   const L = x.levels;
   if (k === "bb") return `BB (${L.bbPrice})`;
   if (k === "rsi") return `RSI ≤ ${L.rsiLevel}`;
-  if (k === "sma") return `SMA ≤ ${L.smaGap} ATR${L.smaTrend ? ` + SMA 20 ↑ ${L.smaTrend} K` : ""}`;
+  if (k === "sma") return `SMA ≤ ${L.smaGap} ATR${L.smaTrend ? ` + SMA 5 > 10 for ${L.smaTrend} K` : ""}`;
   if (k === "vix") return `VIX +${L.vixRise}% / ${L.vixDays} K`;
   return COND_SHORT[k];
 }
@@ -97,7 +97,7 @@ export function OptimalPanel({ r, o, timeframe, stale, onApply, onClose }: Props
         Ranked on the <b>search period</b> {r.search.start} → {r.search.end} (first {Math.round(SEARCH_SHARE * 100)}%, {r.search.k.toLocaleString()} K lines)
         and checked on the <b>check period</b> {r.check.start} → {r.check.end} ({r.check.k.toLocaleString()} K lines), which the ranking never saw.
         Condition setups: every subset of the conditions, "all must be met" and "any one", at every level: band break by the
-        {" "}{L.bbPrice.join(" / ")}; RSI ≤ {L.rsiLevel.join(" / ")}; SMA 5/10 gap ≤ {L.smaGap.join(" / ")} ATR, SMA 20 any / rising over 20 K lines; VIX +{L.vixRise.join(" / ")}% over
+        {" "}{L.bbPrice.join(" / ")}; RSI ≤ {L.rsiLevel.join(" / ")}; SMA 5/10 gap ≤ {L.smaGap.join(" / ")} ATR, SMA 5 above SMA 10 any / for the last 20 K lines; VIX +{L.vixRise.join(" / ")}% over
         {" "}{L.vixDays.join(" / ")} K lines. Your settings, not searched: "all" within <b>{r.fixed.window === 1 ? "the same K line" : `the last ${r.fixed.window} K lines`}</b>,
         max lots held <b>{r.fixed.maxLots === null ? "no limit" : r.fixed.maxLots}</b>, each buy <b>{sizeText(r.fixed)}</b>, selling <b>{r.fixed.sellOrder === "fifo" ? "first in, first out" : r.fixed.sellOrder === "all" ? "everything held at the first level hit" : "each lot by its own levels"}</b>.
         {" "}{r.scored.toLocaleString()} combinations made distinct buys (setups with exactly the same buys are scored once);

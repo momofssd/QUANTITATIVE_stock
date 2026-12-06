@@ -14,8 +14,8 @@
  * period). Money: each buy sized as in the backtest. Condition setups that make exactly the same buys are scored
  * once (the simplest one stands for them).
  */
-import { COND_KEYS, condsAt, qtyAt, sellRank, spanRows, type CondKey, type Prepared, type Span, type StrategyOptions, type VixDays } from "./custom";
-import { simulate, type Bars, type Series } from "./simulate";
+import { COND_KEYS, condsAt, qtyAt, spanRows, type CondKey, type Prepared, type Span, type StrategyOptions, type VixDays } from "./custom";
+import { sellRank, simulate, type Bars, type Series } from "./simulate";
 
 export const OPT_TARGETS = [1, 1.5, 2, 3];
 export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3];
@@ -104,7 +104,7 @@ export function cut(c: Bars, b: number): Bars {
 /** Outcome of a buy at the close of every usable row a..b, for one exit setting (index = row - a). */
 interface Outcomes { net: Float64Array; pnl: Float64Array; exit: Int32Array; open: Uint8Array; rank: Uint8Array; base: number | null }
 
-function outcomes(bars: Bars, a: number, target: number, stop: number | null, hold: number | null): Outcomes {
+function outcomes(bars: Bars, a: number, target: number, stop: number | null, hold: number | null, sellAll = false): Outcomes {
   const b = bars.time.length - 1, len = b - a + 1;
   const r: Series = { chart: bars, horizon: hold ?? Infinity };
   const net = new Float64Array(len), pnl = new Float64Array(len), exit = new Int32Array(len), open = new Uint8Array(len), rank = new Uint8Array(len);
@@ -119,6 +119,26 @@ function outcomes(bars: Bars, a: number, target: number, stop: number | null, ho
     rank[q] = s.reason === "open" ? 9 : sellRank(s.reason, s.price, bars.open[s.exit]);
     // random entry, as in the backtest's statistics: closed outcomes of K lines whose whole window is known
     if (!open[q] && (hold === null || i + hold <= b)) { bs += net[q]; bn++; }
+  }
+  if (sellAll) {
+    // random entry sold like the strategy: bought at every usable close, all sold together at the first level any of
+    // them hits (lots never sold are left out)
+    bs = 0; bn = 0;
+    let g0 = -1, fx = Infinity, fr = 0, fp = 0;
+    const settle = (upTo: number) => {
+      if (fx !== Infinity) for (let j = g0; j < upTo; j++) if (bars.usable[j]) { bs += fp / bars.close[j] - 1; bn++; }
+      g0 = -1; fx = Infinity;
+    };
+    for (let i = a; i <= b; i++) {
+      if (!bars.usable[i]) continue;
+      if (fx <= i) settle(i);
+      if (g0 < 0) g0 = i;
+      const q = i - a;
+      if (open[q]) continue;
+      const x = exit[q], r = rank[q], px = bars.close[i] + pnl[q];
+      if (x < fx || (x === fx && (r < fr || (r === fr && (r === 1 ? px > fp : px < fp))))) { fx = x; fr = r; fp = px; }
+    }
+    if (g0 >= 0) settle(b + 1);
   }
   return { net, pnl, exit, open, rank, base: bn ? bs / bn : null };
 }
@@ -338,7 +358,7 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   const sEnd = lo + Math.floor(k * SEARCH_SHARE) - 1;
   const periods = [{ a: lo, bars: cut(c, sEnd) }, { a: sEnd + 1, bars: cut(c, hi) }];
   const exits = OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold }))));
-  const outs = exits.map(({ target, stop, hold }) => periods.map(({ a, bars }) => outcomes(bars, a, target, stop, hold)));
+  const outs = exits.map(({ target, stop, hold }) => periods.map(({ a, bars }) => outcomes(bars, a, target, stop, hold, o.sellOrder === "all")));
 
   const all = setups(variants(p, o));
   const cap = new Float64Array(n + 2);

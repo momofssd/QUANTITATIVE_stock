@@ -592,6 +592,11 @@ label.bt-field { flex-direction: column; }
 .sg-badge-v { color: #6b4a00; font-weight: 700; }
 .sg-badge-v.ok { color: #1f4f16; }
 .cs-params { display: flex; flex-wrap: wrap; gap: 6px; }
+/* a condition with two settings: one row each, a short caption before its buttons */
+.cs-params-rows { flex-direction: column; align-items: flex-start; }
+.cs-prow { display: flex; align-items: center; gap: 8px; }
+.cs-prow > small { width: 58px; flex: none; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.cs-cond .seg button { white-space: nowrap; }
 
 /* optimal simulation */
 .op-box { margin: 0 0 14px; padding: 10px 12px 12px; border: 1px solid var(--rule); border-radius: var(--radius); background: #fcfcfd; }
@@ -624,3 +629,4 @@ label.bt-field { flex-direction: column; }
 .cs-held .bt-trades { max-height: 320px; }
 .cs-log { margin: 0 0 12px; }
 .cs-log .bt-trades { max-height: 640px; }
+.cs-log .cs-pos { white-space: nowrap; }

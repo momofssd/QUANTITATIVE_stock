@@ -22,6 +22,25 @@ export interface ExecOptions {
   entry: "next_open" | "close";
   stop: number | null;
   mode: "every" | "single";
+  /** sell everything: the first sell level hit by any lot held sells every lot held (win rate per sale; random
+   *  entry sold the same way) */
+  sellAll?: boolean;
+}
+
+/** Order of sells within one K line, to find which of several lots' levels is hit first: the open (a gap), a stop
+ *  (highest first), a take profit (lowest first), the close (max hold). */
+export const sellRank = (reason: ExitReason, price: number, open: number) =>
+  (reason !== "time" && price === open ? 0 : reason === "stop" ? 1 : reason === "target" ? 2 : 3);
+export const sellsFirst = (a: { exit: number; rank: number; price: number }, b: { exit: number; rank: number; price: number }) =>
+  a.exit !== b.exit ? a.exit < b.exit : a.rank !== b.rank ? a.rank < b.rank : a.rank === 1 ? a.price > b.price : a.price < b.price;
+
+/** Sell everything: each sale (the lots sold together on one K line) and how many made money in total. */
+export function salesOf(closed: TradeCore[]): { n: number; wins: number } {
+  const by = new Map<number, number>();
+  for (const t of closed) by.set(t.exit, (by.get(t.exit) ?? 0) + t.pnl);
+  let wins = 0;
+  for (const v of by.values()) if (v > 0) wins++;
+  return { n: by.size, wins };
 }
 
 /** One simulated trade. */
@@ -36,7 +55,10 @@ export interface TradeCore {
 }
 
 export interface BtStats {
+  /** wins / win_rate: lots with a return > 0 - with sell everything, sales that made money (see sales) */
   trades: number; wins: number; win_rate: number; targets: number; stops: number; times: number;
+  /** sell everything: the sales (lots sold together) and how many made money; lot_win_rate: lots with a return > 0 */
+  sales: { n: number; wins: number } | null; lot_win_rate: number;
   avg: number; median: number; avg_win: number | null; avg_loss: number | null; best: number; worst: number;
   profit_factor: number | null; avg_bars: number; avg_r: number;
   /** compounded return and trade-to-trade drawdown: one position at a time only (null for "every signal") */
@@ -44,7 +66,8 @@ export interface BtStats {
   /** groups of trades that overlap in time - the number of really separate episodes */
   clusters: number;
   ci: [number, number] | null; p_le0: number | null;
-  /** entering at every eligible K line of the same rows with the same exits */
+  /** entering at every eligible K line of the same rows with the same exits (sell everything: sold together, the
+   *  same way) */
   base: { n: number; avg: number; hit: number } | null;
   hold: number | null;                              // buy & hold over the rows
   /** money (each trade's own shares): the closed trades' sum, average, best and worst; buy & hold over the same rows
@@ -125,7 +148,31 @@ export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOpt
   // random entry: every usable K line in these rows, same exits, overlapping allowed
   const base: number[] = [];
   let baseHit = 0;
-  for (const i of rows) {
+  if (o.sellAll) {
+    // bought at every K line and, like the strategy, all sold together at the first level any of them hits; lots
+    // never sold (still held at the end) are left out, as with the indefinite hold below
+    let grp: number[] = [], first: { exit: number; rank: number; price: number; reason: ExitReason } | null = null;
+    const settle = () => {
+      if (first) for (const px of grp) { base.push(first.price / px - 1); if (first.reason === "target") baseHit++; }
+      grp = []; first = null;
+    };
+    for (const i of rows) {
+      if (!c.usable[i]) continue;
+      const e = o.entry === "next_open" ? i + 1 : i;
+      if (e >= c.time.length) continue;
+      if (first && (o.entry === "close" ? first.exit <= e : first.exit < e)) settle();
+      const px = o.entry === "next_open" ? c.open[e] : c.close[i];
+      const tp = c.close[i] + mult * c.atr[i], sl = o.stop === null ? null : c.close[i] - o.stop * c.atr[i];
+      const s = simulate(r, i, e, px, tp, sl, o.entry === "close");
+      const ev = typeof s === "string" ? { exit: e, price: px, reason: (s === "gap_above" ? "target" : "stop") as ExitReason } : s;
+      grp.push(px);
+      if (ev.reason === "open") continue;
+      const cand = { exit: ev.exit, price: ev.price, reason: ev.reason, rank: sellRank(ev.reason, ev.price, c.open[ev.exit]) };
+      if (!first || sellsFirst(cand, first)) first = cand;
+    }
+    settle();
+  }
+  for (const i of o.sellAll ? [] : rows) {
     if (!c.usable[i]) continue;
     const e = o.entry === "next_open" ? i + 1 : i;
     // finite max hold: only K lines whose whole window is known; indefinite: the ones that were sold (below)
@@ -138,9 +185,11 @@ export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOpt
     if (s.reason === "target") baseHit++;
   }
   const bs = bootstrapMean(net, cluster, seed);
+  const sales = o.sellAll ? salesOf(closed) : null, lotRate = closed.length ? wins.length / closed.length : 0;
   const inTrade = closed.reduce((s, t) => s + t.bars, 0);
   return {
-    trades: closed.length, wins: wins.length, win_rate: closed.length ? wins.length / closed.length : 0,
+    trades: closed.length, wins: sales ? sales.wins : wins.length, win_rate: sales ? (sales.n ? sales.wins / sales.n : 0) : lotRate,
+    sales, lot_win_rate: lotRate,
     targets: closed.filter((t) => t.reason === "target").length, stops: closed.filter((t) => t.reason === "stop").length,
     times: closed.filter((t) => t.reason === "time").length,
     avg: mean(net), median: net.length ? median(net) : 0,

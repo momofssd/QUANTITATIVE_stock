@@ -102,7 +102,10 @@ export function StatsTable({ cols, size }: { cols: [string, BtStats][]; size: st
         <tbody>
           {row("K lines", (s) => <small>{s.start} → {s.end}</small>)}
           {row("Trades", (s) => s.trades)}
-          {row("Win rate (return > 0)", (s) => pct(s.win_rate, 0))}
+          {cols.some(([, s]) => s.sales) ? <>
+            {row("Win rate, per sale (sale profit > 0)", (s) => pct(s.win_rate, 0), "sell everything: the lots sold together count as one result")}
+            {row("Sales / lots won", (s) => (s.sales ? `${s.sales.n} sales · ${pct(s.lot_win_rate, 0)} of lots` : "—"))}
+          </> : row("Win rate (return > 0)", (s) => pct(s.win_rate, 0))}
           {row("Exits: target / stop / time", (s) => `${s.targets} / ${s.stops} / ${s.times}`)}
           {row("Average return per trade", (s) => <b className={cls(s.avg)}>{sp(s.avg)}</b>)}
           {row("95% interval of the average", (s) => (s.ci ? `${sp(s.ci[0])} to ${sp(s.ci[1])}` : "—"), "bootstrap over separate episodes (overlapping trades resampled together)")}
@@ -112,7 +115,9 @@ export function StatsTable({ cols, size }: { cols: [string, BtStats][]; size: st
           {row("Average return (ATR)", (s) => `${s.avg_r >= 0 ? "+" : "−"}${Math.abs(s.avg_r).toFixed(2)}`)}
           {row("Average K lines held", (s) => s.avg_bars.toFixed(1))}
           {row("Separate episodes (overlapping trades grouped)", (s) => s.clusters)}
-          {row("Random entry: average per K line", (s) => (s.base ? sp(s.base.avg) : "—"), "entering at every eligible K line with the same exits (overlapping)")}
+          {row("Random entry: average per K line", (s) => (s.base ? sp(s.base.avg) : "—"), cols.some(([, s]) => s.sales)
+            ? "entering at every eligible K line with the same exits, all sold together at the first level hit (your sell rule)"
+            : "entering at every eligible K line with the same exits (overlapping)")}
           {row("Edge over random entry", (s) => (s.base ? <b className={cls(s.avg - s.base.avg)}>{sp(s.avg - s.base.avg)}</b> : "—"))}
           {row("Random entry: target reached", (s) => (s.base ? pct(s.base.hit, 0) : "—"))}
           {row("Buy & hold, same K lines", (s) => <span className={cls(s.hold)}>{sp(s.hold, 1)}</span>)}

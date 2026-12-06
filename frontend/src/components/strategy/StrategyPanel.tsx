@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_LABEL, COND_SHORT, DEFAULT_STRATEGY, sizeText, type CondKey, type StrategyOptions, type StrategyResult,
+  COND_KEYS, COND_LABEL, COND_SHORT, DEFAULT_STRATEGY, positionAt, sizeText, type CondKey, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import type { BtStats } from "../../strategy/simulate";
 import { applyCandidate, type OptimalResult } from "../../strategy/optimize";
@@ -39,7 +39,7 @@ const DESC: Record<CondKey, string> = {
   bb: "the K line breaks below the lower Bollinger band (20, 2)",
   rsi: "RSI (14) at or below the level",
   div: "two successive swing lows 5–60 K lines apart: price lower low, RSI higher low (confirmed 3 K lines after the low)",
-  sma: "SMA 5 and SMA 10 close together (the gap between them within a fraction of ATR); optionally SMA 20 rising: above the previous K line's and its value 5, 10 or 20 K lines earlier",
+  sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below)",
   vix: "the VIX at the K line's close is at least the margin above its value 1, 3 or 5 K lines earlier (intraday: VIX of the same interval)",
 };
 
@@ -49,12 +49,18 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
   if (k === "rsi") return <Seg label="RSI level" value={o.rsiLevel} onChange={(v) => set({ rsiLevel: v })}
     options={[[15, "≤ 15"], [20, "≤ 20"], [25, "≤ 25"], [30, "≤ 30"]]} />;
   if (k === "sma") return (
-    <span className="cs-params">
-      <Seg label="Gap between SMA 5 and 10" value={o.smaGap} onChange={(v) => set({ smaGap: v })}
-        options={[[0.25, "≤ 0.25 ATR"], [0.5, "≤ 0.5"], [1, "≤ 1"]]} />
-      <Seg label="SMA 20 rising" value={o.smaTrend} onChange={(v) => set({ smaTrend: v })}
-        options={[[null, "SMA 20 any", "SMA 20 is not checked"],
-          ...[5, 10, 20].map((k) => [k, k === 5 ? "↑ 5 K" : `${k} K`, `SMA 20 rising: above its value on the previous K line (rising now) and ${k} K lines earlier (the trend)`] as [5 | 10 | 20, string, string])]} />
+    <span className="cs-params cs-params-rows">
+      <span className="cs-prow">
+        <small>Gap (ATR)</small>
+        <Seg label="Gap between SMA 5 and 10, in ATR" value={o.smaGap} onChange={(v) => set({ smaGap: v })}
+          options={[[0.25, "≤ 0.25"], [0.5, "≤ 0.5"], [1, "≤ 1"]]} />
+      </span>
+      <span className="cs-prow">
+        <small>5 &gt; 10 for</small>
+        <Seg label="SMA 5 above SMA 10 for the last K lines" value={o.smaTrend} onChange={(v) => set({ smaTrend: v })}
+          options={[[null, "Off", "SMA 5 above SMA 10 is not checked"],
+            ...[5, 10, 20].map((k) => [k, `${k} K`, `SMA 5 above SMA 10 on each of the last ${k} K lines (this one included)`] as [5 | 10 | 20, string, string])]} />
+      </span>
     </span>
   );
   if (k === "vix") return (
@@ -71,6 +77,8 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
 /** Shares of a lot: whole numbers as they are, fractional ones to 4 decimals. */
 const qtyText = (q: number) => q.toLocaleString("en-US", { maximumFractionDigits: Number.isInteger(q) ? 0 : 4 });
 const shareText = (q: number) => `${qtyText(q)} share${q === 1 ? "" : "s"}`;
+/** "5 sh · avg 160.20" / "none" */
+const posText = (x: { shares: number; cost: number }) => (x.shares > 1e-9 ? `${qtyText(x.shares)} sh · avg ${price(x.cost / x.shares)}` : "none");
 
 /** Most lots held at once: a number, or empty = no limit. */
 function MaxLots({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
@@ -329,7 +337,8 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                 <div className="ml-section">{res.range.start} → {res.range.end} · {res.range.k.toLocaleString()} K lines · {res.buys.toLocaleString()} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` · ${res.skipped.toLocaleString()} signals skipped (already holding ${o.maxLots})` : ""}</div>
                 <div className="bt-tiles">
                   <Tile label="Trades" value={a.trades} sub={`${a.clusters} separate episode${a.clusters === 1 ? "" : "s"}`} />
-                  <Tile label="Win rate" value={pct(a.win_rate, 0)} sub={`target reached ${pct(a.targets / Math.max(1, a.trades), 0)}`} />
+                  <Tile label={a.sales ? "Win rate, per sale" : "Win rate"} value={pct(a.win_rate, 0)}
+                    sub={a.sales ? `${a.sales.wins} of ${a.sales.n} sales made money · ${pct(a.lot_win_rate, 0)} of lots won` : `target reached ${pct(a.targets / Math.max(1, a.trades), 0)}`} />
                   <Tile label="Average return per trade" value={sp(a.avg)} tone={cls(a.avg)} sub={a.ci ? `95%: ${sp(a.ci[0])} to ${sp(a.ci[1])}` : "interval: too few episodes"} />
                   <Tile label="Edge vs random entry" value={sp(edge)} tone={cls(edge)} sub={a.base ? `random entry ${sp(a.base.avg)}` : undefined} />
                   <Tile label="Average win / loss" value={`${sp(a.avg_win, 1)} / ${sp(a.avg_loss, 1)}`} sub={a.profit_factor === null ? undefined : `profit factor ${a.profit_factor.toFixed(2)}`} />
@@ -363,7 +372,8 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                   <table className="grid sg-small">
                     <thead>
                       <tr><th>#</th><th className="l">Signal K line</th><th className="l">Conditions</th><th className="l">Entry</th><th>Price</th><th>Shares</th>
-                        <th className="l">Exit</th><th>Price</th><th className="l">Why</th><th>K lines held</th><th>Return</th><th>Profit</th><th>ATR</th></tr>
+                        <th className="l">Exit</th><th>Price</th><th className="l">Why</th><th>K lines held</th><th>Return</th><th>Profit</th><th>ATR</th>
+                        <th className="l" title="all lots held right after this buy: shares and average cost a share (below: right after this lot's sell)">Position after</th></tr>
                     </thead>
                     <tbody>
                       {shownTrades.map((t, i) => (
@@ -377,6 +387,8 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                           <td className="l">{REASON[t.reason]}{t.sell_signal !== undefined && t.sell_signal !== t.signal && (
                             <small className="op-sub">{t.reason === "open" ? "waits on" : "level of"} the lot of {p.chart.date[t.sell_signal]} ({o.sellOrder === "all" ? "sell all" : "FIFO"})</small>)}</td><td>{t.bars}</td>
                           <td><b className={cls(t.net)}>{sp(t.net)}</b></td><td className={cls(t.pnl)}>{usd(t.pnl)}</td><td>{t.r_atr >= 0 ? "+" : "−"}{Math.abs(t.r_atr).toFixed(2)}</td>
+                          <td className="l cs-pos">{posText(positionAt(res.trades, o.entry, t.entry, "buy"))}
+                            {t.reason !== "open" && <small className="op-sub">after the sell: {posText(positionAt(res.trades, o.entry, t.exit, "sell"))}</small>}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -391,7 +403,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                 <summary>By {p.chart.date[0].length > 10 ? "month" : "year"} ({res.years.length})</summary>
                 <div className="table-scroll">
                   <table className="grid sg-small">
-                    <thead><tr><th className="l">Period</th><th>Trades</th><th>Win rate</th><th>Average return</th><th>Random entry</th><th>Edge</th><th>Buy &amp; hold</th><th>Profit</th></tr></thead>
+                    <thead><tr><th className="l">Period</th><th>Trades</th><th>{o.sellOrder === "all" ? "Win rate, per sale" : "Win rate"}</th><th>Average return</th><th>Random entry</th><th>Edge</th><th>Buy &amp; hold</th><th>Profit</th></tr></thead>
                     <tbody>
                       {[...res.years].reverse().map(({ year, s: y }) => (
                         <tr key={year}>
@@ -466,7 +478,7 @@ function Compare({ sel, ten }: { sel: StrategyResult; ten: StrategyResult }) {
         <tbody>
           {row("Buys", (r) => <>{r.buys.toLocaleString()}{r.skipped ? <small className="op-sub">{r.skipped} signals skipped (max held)</small> : null}</>)}
           {row("Sold (closed trades)", (_, s) => (s ? `${s.trades} (${s.clusters} episode${s.clusters === 1 ? "" : "s"})` : "0"))}
-          {row("Win rate", (_, s) => (s ? pct(s.win_rate, 0) : "—"))}
+          {row(sel.options.sellOrder === "all" ? "Win rate, per sale (lots won)" : "Win rate", (_, s) => (s ? <>{pct(s.win_rate, 0)}{s.sales && <small className="op-sub">{s.sales.wins} of {s.sales.n} sales · {pct(s.lot_win_rate, 0)} of lots</small>}</> : "—"))}
           {row("Average return per trade", (_, s) => (s ? <b className={cls(s.avg)}>{sp(s.avg)}</b> : "—"))}
           {row(`Profit, ${sizeText(sel.options)} at every buy`, (_, s) => (s ? <b className={cls(s.pnl)}>{usd(s.pnl)}</b> : "—"))}
           {row("Average profit per trade", (_, s) => (s ? usd(s.pnl_avg) : "—"))}
@@ -484,6 +496,8 @@ function Compare({ sel, ten }: { sel: StrategyResult; ten: StrategyResult }) {
           })}
           <tr className="cs-grp"><td className="l" colSpan={cols.length + 1}>Sold + held</td></tr>
           {row("Total profit (sold + held)", (r) => <b className={cls(r.money.total)}>{usd(r.money.total)}</b>)}
+          {row("Most shares held at once", (r) => (r.money.shares_peak > 0 ? <>{shareText(r.money.shares_peak)}<small className="op-sub">
+            on {r.money.shares_peak_date} · cost {usd(r.money.shares_peak_cost, false)}, avg {price(r.money.shares_peak_cost / r.money.shares_peak)}</small></> : "—"))}
           {row("Capital used: peak / average", (r) => `${usd(r.money.capital_peak, false)} / ${usd(r.money.capital_avg, false)}`)}
           {row("ROI on capital used (peak)", (r) => <b className={cls(r.money.roi)}>{r.money.roi === null ? "—" : sp(r.money.roi, 1)}</b>)}
           {row(`Buy & hold ${sizeText(sel.options)} instead`, (r) => <span className={cls(r.decisions.pnl_hold)}>{usd(r.decisions.pnl_hold)} ({sp(r.decisions.hold, 1)})</span>)}
@@ -566,7 +580,7 @@ export function StrategyStrip({ res, dates, onOpen }: { res: StrategyResult; dat
           <span className="es-meta">{pend ? `also holding ${open.length} · ` : ""}open <b className={cls(d.pnl_open)}>{usd(d.pnl_open)}</b> ({sp(openAvg, 1)} avg)</span>
         )}
         <span className="es-meta">
-          {res.buys} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` (${res.skipped} skipped, max held)` : ""} · {d.closed} sold, won {d.closed ? pct(d.wins / d.closed, 0) : "—"} · profit, {sizeText(res.options)} each <b className={cls(d.pnl)}>{usd(d.pnl)}</b>
+          {res.buys} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` (${res.skipped} skipped, max held)` : ""} · {d.sales ? <>{d.closed} sold in {d.sales.n} sale{d.sales.n === 1 ? "" : "s"}, {d.sales.n ? pct(d.sales.wins / d.sales.n, 0) : "—"} made money</> : <>{d.closed} sold, won {d.closed ? pct(d.wins / d.closed, 0) : "—"}</>} · profit, {sizeText(res.options)} each <b className={cls(d.pnl)}>{usd(d.pnl)}</b>
           {" "}· ROI on capital used <b className={cls(res.money.roi)}>{res.money.roi === null ? "—" : sp(res.money.roi, 1)}</b>
           {" "}vs buy &amp; hold {sp(d.hold, 1)} since {res.range.start}
         </span>
