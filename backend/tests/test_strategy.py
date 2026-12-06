@@ -55,3 +55,10 @@ def test_vix_inputs_handle_missing_vix():
 
 def test_rejects_unknown_interval(client):
     assert client.get("/api/strategy/data/AAPL", params={"timeframe": "2Day"}).status_code == 400
+
+
+def test_limit_sets_how_many_k_lines_are_loaded(client):
+    d = client.get("/api/strategy/data/AAPL", params={"timeframe": "5Min", "limit": 300}).json()
+    assert d["limit"] == 300 and len(d["time"]) == strategy_service.WARMUP + 300
+    for bad in (50, 20001):
+        assert client.get("/api/strategy/data/AAPL", params={"timeframe": "1Day", "limit": bad}).status_code == 422

@@ -11,6 +11,7 @@ export function SiteHeader({ page, onPickSymbol }: { page: Page; onPickSymbol: (
       </a>
       <nav className="main-nav" aria-label="Primary">
         <a href="#/" className={page === "chart" ? "active" : ""}>Live Charts</a>
+        <a href="#/benchmark" className={page === "benchmark" ? "active" : ""}>Backtest Benchmark</a>
         <a href="#/portfolio" className={page === "portfolio" ? "active" : ""}>Portfolio Strategy</a>
       </nav>
       <SearchBox onPick={onPickSymbol} />

@@ -11,7 +11,8 @@ import { api, ApiError, isAbort } from "../services/api";
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
 const KEY = "qm.strategy.opts3";       // 3: all checked conditions required, one position at a time
 
-function loadOpts(): StrategyOptions {
+/** The strategy settings saved by the Live Charts backtest (the defaults if none). */
+export function loadOpts(): StrategyOptions {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<StrategyOptions> | null;
     if (!s || typeof s !== "object") return DEFAULT_STRATEGY;

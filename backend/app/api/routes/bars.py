@@ -22,7 +22,7 @@ async def bars(
     load_from: str | None = Query(None, description="intraday: extend history back to YYYY-MM-DD"),
     sma: str | None = Query(None, description="three SMA lengths, e.g. 20,50,200"),
     ema: str | None = Query(None, description="two EMA lengths, e.g. 12,26"),
-    bb: str | None = Query(None, description="Bollinger length,multiplier, e.g. 20,2"),
+    bb: str | None = Query(None, description="Bollinger length,multiplier, e.g. 20,2.5"),
     rsi: str | None = Query(None, description="RSI length, e.g. 14"),
     macd: str | None = Query(None, description="MACD fast,slow,signal, e.g. 12,26,9"),
 ):

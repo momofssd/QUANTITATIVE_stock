@@ -14,6 +14,11 @@ export function SubNav({ page, clock }: { page: Page; clock: Clock | null }) {
       <div className="wrap sub-row">
         {page === "chart" ? (
           <a href="#/" className="active">Quote &amp; Chart</a>
+        ) : page === "benchmark" ? (
+          <>
+            <a href="#/">Quote &amp; Chart</a>
+            <a href="#/benchmark" className="active">Your strategy across tickers</a>
+          </>
         ) : (
           <>
             <a href="#/">Quote &amp; Chart</a>

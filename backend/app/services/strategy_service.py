@@ -25,9 +25,10 @@ from .bars_service import TIMEFRAME_MINUTES, _load_vix, fetch_frame, warmup_days
 
 log = logging.getLogger(__name__)
 
-HISTORY_LIMIT = 5000           # completed K lines backtested (the warm-up K lines are extra)
+HISTORY_LIMIT = 5000           # completed K lines backtested by default (the warm-up K lines are extra)
+MAX_LIMIT = 20000              # the most a caller may ask for (10 years of 1-hour K lines is ~17,600)
 WARMUP = 60                    # Bollinger 20, SMA 21, RSI / ATR 14 seeds before the first backtested K line
-LOAD = WARMUP + HISTORY_LIMIT
+LOAD = WARMUP + HISTORY_LIMIT  # K lines loaded by default
 REGULAR_CLOSE = pd.Timedelta(hours=16)
 VIX_LOOKBACKS = (1, 3, 5)      # K lines
 VIX_YAHOO = {"1Min": "1m", "5Min": "5m", "15Min": "15m", "30Min": "30m", "1Hour": "1h", "4Hour": "1h"}
@@ -99,14 +100,17 @@ def bar_end(index_utc: pd.DatetimeIndex, session: pd.Series, tf_min: int) -> pd.
     return (days + REGULAR_CLOSE).tz_localize("America/New_York")
 
 
-async def strategy_data(symbol: str, tf: str, extended: bool) -> dict:
+async def strategy_data(symbol: str, tf: str, extended: bool, limit: int = HISTORY_LIMIT) -> dict:
     if tf not in TIMEFRAME_MINUTES:
         raise ApiError(400, f"Unknown interval '{tf}'.")
+    if not 100 <= limit <= MAX_LIMIT:
+        raise ApiError(400, f"limit must be 100-{MAX_LIMIT}.")
+    load = WARMUP + limit
     tf_min = TIMEFRAME_MINUTES[tf]
     intraday = tf_min < 1440
     start = EARLIEST
     if intraday:
-        start = max(now_et() - pd.Timedelta(days=warmup_days(tf_min, int((LOAD + 1) * 1.15), extended)), EARLIEST)
+        start = max(now_et() - pd.Timedelta(days=warmup_days(tf_min, int((load + 1) * 1.15), extended)), EARLIEST)
     df, session, _ = await fetch_frame(symbol, tf, start, None, extended and intraday)
     if df.empty:
         raise ApiError(404, f"No {tf} bars for {symbol}.")
@@ -115,7 +119,7 @@ async def strategy_data(symbol: str, tf: str, extended: bool) -> dict:
     df, session = df[done], session[done]
     if df.empty:
         raise ApiError(404, f"No completed {tf} bars for {symbol} yet.")
-    df, session = df.iloc[-LOAD:], session.iloc[-LOAD:]
+    df, session = df.iloc[-load:], session.iloc[-load:]
     et = df.index.tz_convert("America/New_York")
     fmt = "%Y-%m-%d %H:%M" if intraday else "%Y-%m-%d"
     if intraday:
@@ -129,7 +133,7 @@ async def strategy_data(symbol: str, tf: str, extended: bool) -> dict:
     vix = vix_inputs(levels)
     return {
         "symbol": symbol, "timeframe": tf, "extended": bool(extended and intraday), "intraday": intraday,
-        "limit": HISTORY_LIMIT,
+        "limit": limit,
         "time": [int(t) for t in et_epoch(df.index)],
         "date": list(et.strftime(fmt)),
         "open": [float(v) for v in df["open"]], "high": [float(v) for v in df["high"]],

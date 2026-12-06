@@ -76,7 +76,7 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, div: true, sma: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 20,
-  smaGap: 0.25, smaTrend: 20, vixRise: 15, vixDays: 1, divSwing: 5, target: 3, hold: null, entry: "close", stop: null,
+  smaGap: 0.25, smaTrend: 20, vixRise: 15, vixDays: 1, divSwing: 5, target: 3, hold: 40, entry: "close", stop: null,
   maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo",
 };
 

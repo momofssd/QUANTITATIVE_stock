@@ -69,7 +69,7 @@ export const api = {
     max_dd?: number; measure?: DropMeasure; rebalance?: RebalanceMode; band?: number },
     signal?: AbortSignal) => get<OptimizeResult>("/api/portfolio/optimize", { ...q }, signal),
   /** Strategy backtest: up to 5,000 completed K lines (+ indicator warm-up) of one interval. */
-  strategyData: (symbol: string, q: { timeframe: string; extended: boolean }, signal?: AbortSignal) =>
+  strategyData: (symbol: string, q: { timeframe: string; extended: boolean; limit?: number }, signal?: AbortSignal) =>
     get<StrategyInput>(`/api/strategy/data/${encodeURIComponent(symbol)}`, { ...q }, signal),
 };
 

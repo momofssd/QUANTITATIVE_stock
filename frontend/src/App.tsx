@@ -13,6 +13,7 @@ import { buildStrategyOverlays } from "./components/strategy/strategyOverlays";
 import type { PriceChartHandle } from "./components/chart/PriceChart";
 import { HistoryTable } from "./components/history/HistoryTable";
 import { PortfolioPage } from "./components/portfolio/PortfolioPage";
+import { BenchmarkPage } from "./components/benchmark/BenchmarkPage";
 import { Banner } from "./components/layout/Banner";
 import { SiteFooter } from "./components/layout/SiteFooter";
 import { SiteHeader } from "./components/layout/SiteHeader";
@@ -45,7 +46,7 @@ const NO_MARKERS: ChartMarker[] = [];
 const scrollTo = (id: string) => window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
 
 export default function App() {
-  const page = useRoute(); // "#/portfolio" -> Portfolio Strategy; otherwise Quote & Chart
+  const page = useRoute(); // "#/portfolio" -> Portfolio Strategy; "#/benchmark" -> Backtest Benchmark; otherwise Quote & Chart
   const settings = useChartSettings();
   const { symbol, range, timeframe, from, to, extended, params } = settings;
   const banner = useBanner();
@@ -146,6 +147,13 @@ export default function App() {
           <Banner banner={{ kind: "error", title: "Alpaca credentials missing.", message: "", envHint: true }} />
         )}
 
+        {/* Mounted from the start and kept (settings, results) - it runs its saved tickers the first time it is shown. */}
+        <div hidden={page !== "benchmark"}>
+          <Boundary label="The backtest benchmark">
+            <BenchmarkPage active={page === "benchmark"}
+              onOpen={(sym) => { settings.actions.setSymbol(sym); window.location.hash = "#/"; }} />
+          </Boundary>
+        </div>
         {/* Mounted from the start and kept (settings, results) - it runs its defaults the first time it is shown. */}
         <div hidden={page !== "portfolio"}>
           <PortfolioPage symbol={symbol} active={page === "portfolio"} onError={banner.showApiError}

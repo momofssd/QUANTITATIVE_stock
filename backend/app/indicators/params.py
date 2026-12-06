@@ -11,7 +11,7 @@ class IndicatorParams:
     sma: tuple[int, int, int] = (20, 50, 200)
     ema: tuple[int, int] = (12, 26)
     bb_len: int = 20
-    bb_mult: float = 2.0
+    bb_mult: float = 2.5
     rsi: int = 14
     macd: tuple[int, int, int] = (12, 26, 9)  # fast, slow, signal
 
@@ -49,7 +49,7 @@ def parse_params(sma: str | None, ema: str | None, bb: str | None, rsi: str | No
         try:
             bb_len, bb_mult = int(parts[0]), float(parts[1]) if len(parts) > 1 else d.bb_mult
         except ValueError:
-            raise ValueError("bb must be 'length,multiplier', e.g. 20,2") from None
+            raise ValueError("bb must be 'length,multiplier', e.g. 20,2.5") from None
         if not (2 <= bb_len <= MAX_PERIOD and 0.1 <= bb_mult <= 5):
             raise ValueError(f"Bollinger length must be 2-{MAX_PERIOD} and multiplier 0.1-5.")
     macd_v = _ints(macd, 3, d.macd, "macd")
