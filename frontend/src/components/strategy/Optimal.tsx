@@ -4,7 +4,7 @@
  * last 30%, which the ranking never saw. Apply loads a combination into the backtest.
  */
 import { useState } from "react";
-import { COND_SHORT, type CondKey, type StrategyOptions } from "../../strategy/custom";
+import { COND_SHORT, sizeText, type CondKey, type StrategyOptions } from "../../strategy/custom";
 import {
   OPT_HOLDS, OPT_LEVELS, OPT_MIN_SOLD, OPT_MIN_TRADES, OPT_STOPS, OPT_TARGETS, metric, sameSetup, SEARCH_SHARE,
   type Candidate, type OptimalResult, type PeriodScore, type RankBy,
@@ -13,7 +13,7 @@ import { cls, Seg, sp, usd } from "./ui";
 
 const BY: [RankBy, string, string][] = [
   ["roi", "ROI on capital used", "profit (sold + still held) / the most money tied up in lots at once"],
-  ["profit", "Total profit", "dollars made buying 1 share at every buy (sold + still held)"],
+  ["profit", "Total profit", "dollars made at every buy's size (sold + still held)"],
   ["avg", "Average return per buy", "every buy, lots still held valued at the period's last close"],
 ];
 
@@ -22,7 +22,7 @@ function condWithLevel(k: CondKey, x: Candidate): string {
   const L = x.levels;
   if (k === "bb") return `BB (${L.bbPrice})`;
   if (k === "rsi") return `RSI ≤ ${L.rsiLevel}`;
-  if (k === "sma") return `SMA ≤ ${L.smaGap} ATR`;
+  if (k === "sma") return `SMA ≤ ${L.smaGap} ATR${L.smaTrend ? ` + SMA 20 ↑ ${L.smaTrend} K` : ""}`;
   if (k === "vix") return `VIX +${L.vixRise}% / ${L.vixDays} K`;
   return COND_SHORT[k];
 }
@@ -65,7 +65,7 @@ interface Props {
   r: OptimalResult;
   o: StrategyOptions;
   timeframe: string;
-  /** the date range, the "all" window or the max shares held changed since the search */
+  /** the "all" window, the max lots held, the size of each buy or the selling order changed since the search */
   stale: boolean;
   onApply: (x: Candidate) => void;
   onClose: () => void;
@@ -97,13 +97,13 @@ export function OptimalPanel({ r, o, timeframe, stale, onApply, onClose }: Props
         Ranked on the <b>search period</b> {r.search.start} → {r.search.end} (first {Math.round(SEARCH_SHARE * 100)}%, {r.search.k.toLocaleString()} K lines)
         and checked on the <b>check period</b> {r.check.start} → {r.check.end} ({r.check.k.toLocaleString()} K lines), which the ranking never saw.
         Condition setups: every subset of the conditions, "all must be met" and "any one", at every level: band break by the
-        {" "}{L.bbPrice.join(" / ")}; RSI ≤ {L.rsiLevel.join(" / ")}; SMA spread ≤ {L.smaGap.join(" / ")} ATR; VIX +{L.vixRise.join(" / ")}% over
+        {" "}{L.bbPrice.join(" / ")}; RSI ≤ {L.rsiLevel.join(" / ")}; SMA 5/10 gap ≤ {L.smaGap.join(" / ")} ATR, SMA 20 any / rising over 20 K lines; VIX +{L.vixRise.join(" / ")}% over
         {" "}{L.vixDays.join(" / ")} K lines. Your settings, not searched: "all" within <b>{r.fixed.window === 1 ? "the same K line" : `the last ${r.fixed.window} K lines`}</b>,
-        max shares held <b>{r.fixed.maxLots === null ? "no limit" : r.fixed.maxLots}</b>.
+        max lots held <b>{r.fixed.maxLots === null ? "no limit" : r.fixed.maxLots}</b>, each buy <b>{sizeText(r.fixed)}</b>, selling <b>{r.fixed.sellOrder === "fifo" ? "first in, first out" : r.fixed.sellOrder === "all" ? "everything held at the first level hit" : "each lot by its own levels"}</b>.
         {" "}{r.scored.toLocaleString()} combinations made distinct buys (setups with exactly the same buys are scored once);
         {" "}{view.ranked.toLocaleString()} had at least {view.min} sold trades (in at least {OPT_MIN_TRADES} separate episodes) in the search period and are ranked.
       </p>
-      {stale && <div className="ml-check warn">The "all" window or the max shares held changed since this search: press Optimal simulation again.</div>}
+      {stale && <div className="ml-check warn">The "all" window, the max lots held, the size of each buy or the selling order changed since this search: press Optimal simulation again.</div>}
       <div className="op-by">
         <span>Rank by</span>
         <Seg label="Rank by" value={by} onChange={setBy} options={BY} />
@@ -162,4 +162,4 @@ export function OptimalPanel({ r, o, timeframe, stale, onApply, onClose }: Props
 }
 
 /** What the search depends on besides the loaded history: the settings it keeps. */
-export const searchSig = (o: StrategyOptions) => JSON.stringify([o.window, o.maxLots]);
+export const searchSig = (o: StrategyOptions) => JSON.stringify([o.window, o.maxLots, o.sizeBy, o.sizeBy === "dollars" ? o.dollars : o.shares, o.sellOrder]);

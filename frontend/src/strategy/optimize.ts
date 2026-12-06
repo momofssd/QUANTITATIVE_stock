@@ -4,17 +4,17 @@
  *                     band break by the low / close; RSI <= 15 / 20 / 25 / 30; SMA spread <= 0.25 / 0.5 / 1 ATR;
  *                     VIX +10 / 15 / 20 / 30% over 1 / 3 / 5 K lines (the divergence has no level)
  *   exits             take profit x stop x max hold
- * buying at the signal K line's close. Kept as the user set them (not searched): the "all" window and the max
- * shares held.
+ * buying at the signal K line's close. Kept as the user set them (not searched): the "all" window, the max lots
+ * held, the size of each buy and the selling order.
  *
- * Picking the best of ~250,000 combinations on the same K lines finds luck as easily as an edge, so the selected
+ * Picking the best of ~760,000 combinations on the same K lines finds luck as easily as an edge, so the selected
  * range is split in time: the combinations are ranked on its first 70% ("search") only, and each one's result on
  * the last 30% ("check"), which the ranking never saw, is shown beside it. Each period is simulated as if it ended
  * at its own last K line: lots still held then are valued at that close (the search cannot peek into the check
- * period). Money: 1 share per buy, as in the backtest. Condition setups that make exactly the same buys are scored
+ * period). Money: each buy sized as in the backtest. Condition setups that make exactly the same buys are scored
  * once (the simplest one stands for them).
  */
-import { COND_KEYS, condsAt, spanRows, type CondKey, type Prepared, type Span, type StrategyOptions, type VixDays } from "./custom";
+import { COND_KEYS, condsAt, qtyAt, sellRank, spanRows, type CondKey, type Prepared, type Span, type StrategyOptions, type VixDays } from "./custom";
 import { simulate, type Bars, type Series } from "./simulate";
 
 export const OPT_TARGETS = [1, 1.5, 2, 3];
@@ -22,7 +22,7 @@ export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3];
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
 /** the condition levels searched (the same choices as on the cards) */
 export const OPT_LEVELS = {
-  bbPrice: ["low", "close"] as const, rsiLevel: [15, 20, 25, 30], smaGap: [0.25, 0.5, 1],
+  bbPrice: ["low", "close"] as const, rsiLevel: [15, 20, 25, 30], smaGap: [0.25, 0.5, 1], smaTrend: [null, 20] as (5 | 10 | 20 | null)[],
   vixRise: [10, 15, 20, 30], vixDays: [1, 3, 5] as VixDays[],
 };
 export const SEARCH_SHARE = 0.7;
@@ -36,9 +36,9 @@ export type RankBy = "roi" | "profit" | "avg";
 export const RANK_BY: RankBy[] = ["roi", "profit", "avg"];
 
 /** A condition's level: the options it reads. */
-export type Levels = Partial<Pick<StrategyOptions, "bbPrice" | "rsiLevel" | "smaGap" | "vixRise" | "vixDays">>;
+export type Levels = Partial<Pick<StrategyOptions, "bbPrice" | "rsiLevel" | "smaGap" | "smaTrend" | "vixRise" | "vixDays">>;
 
-/** One combination's result in one period (1 share per buy). */
+/** One combination's result in one period (each buy sized by the user's setting). */
 export interface PeriodScore {
   buys: number; closed: number; wins: number;
   /** average return of the closed trades (null = none) and its edge over entering at every K line, same exits */
@@ -88,7 +88,7 @@ export interface OptimalResult {
   setups: number;
   search: Period; check: Period;
   /** kept as the user set them */
-  fixed: Pick<StrategyOptions, "window" | "maxLots">;
+  fixed: Pick<StrategyOptions, "window" | "maxLots" | "sizeBy" | "shares" | "dollars" | "sellOrder">;
   ms: number;
 }
 
@@ -102,12 +102,12 @@ export function cut(c: Bars, b: number): Bars {
 }
 
 /** Outcome of a buy at the close of every usable row a..b, for one exit setting (index = row - a). */
-interface Outcomes { net: Float64Array; pnl: Float64Array; exit: Int32Array; open: Uint8Array; base: number | null }
+interface Outcomes { net: Float64Array; pnl: Float64Array; exit: Int32Array; open: Uint8Array; rank: Uint8Array; base: number | null }
 
 function outcomes(bars: Bars, a: number, target: number, stop: number | null, hold: number | null): Outcomes {
   const b = bars.time.length - 1, len = b - a + 1;
   const r: Series = { chart: bars, horizon: hold ?? Infinity };
-  const net = new Float64Array(len), pnl = new Float64Array(len), exit = new Int32Array(len), open = new Uint8Array(len);
+  const net = new Float64Array(len), pnl = new Float64Array(len), exit = new Int32Array(len), open = new Uint8Array(len), rank = new Uint8Array(len);
   let bs = 0, bn = 0;
   for (let i = a; i <= b; i++) {
     if (!bars.usable[i]) continue;
@@ -116,18 +116,20 @@ function outcomes(bars: Bars, a: number, target: number, stop: number | null, ho
     const q = i - a;
     if (typeof s === "string") { exit[q] = i; continue; }       // cannot happen at the close (ATR > 0); return 0
     net[q] = s.price / px - 1; pnl[q] = s.price - px; exit[q] = s.exit; open[q] = s.reason === "open" ? 1 : 0;
+    rank[q] = s.reason === "open" ? 9 : sellRank(s.reason, s.price, bars.open[s.exit]);
     // random entry, as in the backtest's statistics: closed outcomes of K lines whose whole window is known
     if (!open[q] && (hold === null || i + hold <= b)) { bs += net[q]; bn++; }
   }
-  return { net, pnl, exit, open, base: bn ? bs / bn : null };
+  return { net, pnl, exit, open, rank, base: bn ? bs / bn : null };
 }
 
 /** Scores the buys fire[0..m) (ascending rows) of one period. */
-function score(fire: Int32Array, m: number, o: Outcomes, bars: Bars, a: number, cap: Float64Array, maxLots: number | null): PeriodScore {
+function score(fire: Int32Array, m: number, o: Outcomes, bars: Bars, a: number, cap: Float64Array, maxLots: number | null,
+  qn: Float64Array): PeriodScore {
   const b = bars.time.length - 1, len = b - a + 1;
   let closed = 0, wins = 0, sumNet = 0, sumAll = 0, realized = 0, unreal = 0, held = 0, episodes = 0, until = -1, buys = 0;
   let first = -1;
-  // max shares held (the user's setting): sell K lines of the lots held (a lot held to the end: Infinity)
+  // max lots held (the user's setting): sell K lines of the lots held (a lot held to the end: Infinity)
   let active: number[] = [];
   for (let f = 0; f < m; f++) {
     const i = fire[f], q = i - a, px = bars.close[i];
@@ -138,16 +140,115 @@ function score(fire: Int32Array, m: number, o: Outcomes, bars: Bars, a: number, 
     }
     if (first < 0) { first = q; cap.fill(0, q, len + 1); }
     buys++;
-    cap[q] += px; cap[(o.open[q] ? b : o.exit[q]) - a + 1] -= px;
+    const n = qn[i];
+    cap[q] += px * n; cap[(o.open[q] ? b : o.exit[q]) - a + 1] -= px * n;
     sumAll += o.net[q];
-    if (o.open[q]) { held++; unreal += o.pnl[q]; continue; }
-    closed++; sumNet += o.net[q]; realized += o.pnl[q];
+    if (o.open[q]) { held++; unreal += o.pnl[q] * n; continue; }
+    closed++; sumNet += o.net[q]; realized += o.pnl[q] * n;
     if (o.net[q] > 0) wins++;
     if (i > until) episodes++;
     until = Math.max(until, o.exit[q]);
   }
   let run = 0, peak = 0;
   if (first >= 0) for (let q = first; q < len; q++) { run += cap[q]; if (run > peak) peak = run; }
+  const avg = closed ? sumNet / closed : null, profit = realized + unreal;
+  return {
+    buys, closed, wins, avg, avg_all: buys ? sumAll / buys : null, edge: avg !== null && o.base !== null ? avg - o.base : null,
+    episodes, held, profit, capital: peak, roi: peak > 0 ? profit / peak : null,
+  };
+}
+
+/** score() with first in, first out: the k-th sell in time (a lot's own level firing) sells the k-th lot bought. */
+function scoreFifo(fire: Int32Array, m: number, o: Outcomes, bars: Bars, a: number, cap: Float64Array, maxLots: number | null,
+  qn: Float64Array): PeriodScore {
+  const b = bars.time.length - 1, len = b - a + 1;
+  const rows: number[] = [];
+  let active: number[] = [];
+  for (let f = 0; f < m; f++) {
+    const i = fire[f], q = i - a;
+    if (maxLots !== null) {
+      active = active.filter((x) => x > i);
+      if (active.length >= maxLots) continue;
+      active.push(o.open[q] ? Infinity : o.exit[q]);
+    }
+    rows.push(i);
+  }
+  // the sells, in time: K line and price of each closed lot's own exit (stable sort: buy order on ties)
+  const sells = rows.filter((i) => !o.open[i - a]).map((i) => ({ x: o.exit[i - a], px: bars.close[i] + o.pnl[i - a] }))
+    .sort((u, v) => u.x - v.x);
+  let closed = 0, wins = 0, sumNet = 0, sumAll = 0, realized = 0, unreal = 0, held = 0, episodes = 0, until = -1;
+  if (rows.length) cap.fill(0, rows[0] - a, len + 1);
+  rows.forEach((i, k) => {
+    const bp = bars.close[i], n = qn[i];
+    cap[i - a] += bp * n;
+    if (k >= sells.length) {
+      held++; unreal += (bars.close[b] - bp) * n; sumAll += bars.close[b] / bp - 1; cap[len] -= bp * n;
+      return;
+    }
+    const s = sells[k], net = s.px / bp - 1;
+    cap[s.x - a + 1] -= bp * n;
+    closed++; sumNet += net; sumAll += net; realized += (s.px - bp) * n;
+    if (net > 0) wins++;
+    if (i > until) episodes++;
+    until = Math.max(until, s.x);
+  });
+  let run = 0, peak = 0;
+  if (rows.length) for (let q = rows[0] - a; q < len; q++) { run += cap[q]; if (run > peak) peak = run; }
+  const avg = closed ? sumNet / closed : null, profit = realized + unreal, buys = rows.length;
+  return {
+    buys, closed, wins, avg, avg_all: buys ? sumAll / buys : null, edge: avg !== null && o.base !== null ? avg - o.base : null,
+    episodes, held, profit, capital: peak, roi: peak > 0 ? profit / peak : null,
+  };
+}
+
+let groupBuf = new Int32Array(1024);
+
+/** score() selling everything held when the first of the held lots' levels is hit (at that K line and price; the
+ *  same order within a K line as sellsFirst in ./custom). */
+function scoreAll(fire: Int32Array, m: number, o: Outcomes, bars: Bars, a: number, _cap: Float64Array, maxLots: number | null,
+  qn: Float64Array): PeriodScore {
+  // hot loop (once per combination): plain numbers and a reused buffer, no objects per buy. The capital in use is
+  // the cost of the lots held together (all sold at once), so its peak is tracked as they are bought; as in score(),
+  // a group sold on a K line still counts on it, beside a buy at that K line's close
+  const b = bars.time.length - 1, close = bars.close, endPx = close[b];
+  let cost = 0, peak = 0, soldAt = -1, soldCost = 0;
+  let closed = 0, wins = 0, sumNet = 0, sumAll = 0, realized = 0, unreal = 0, held = 0, episodes = 0, until = -1, buys = 0;
+  if (groupBuf.length < m) groupBuf = new Int32Array(Math.max(m, 2 * groupBuf.length));
+  const grp = groupBuf;
+  let gn = 0;                                         // the lots held together: rows grp[0..gn)
+  let fx = Infinity, fr = 0, fp = 0;                  // the first of their sell levels: K line (none: Infinity), rank, price
+  // f = m: the period's end, where the lots still together are settled (no closure: the totals stay local)
+  for (let f = 0; f <= m; f++) {
+    const i = f < m ? fire[f] : Infinity, q = i - a;
+    if (fx <= i || f === m) {                         // sold by this close (the buy comes after), or the end
+      for (let k = 0; k < gn; k++) {
+        const gi = grp[k], bp = close[gi], n = qn[gi];
+        if (fx === Infinity) {                        // none of their levels hit by the period's end: still held
+          held++; unreal += (endPx - bp) * n; sumAll += endPx / bp - 1;
+          continue;
+        }
+        const net = fp / bp - 1;
+        closed++; sumNet += net; sumAll += net; realized += (fp - bp) * n;
+        if (net > 0) wins++;
+        if (gi > until) episodes++;
+        if (fx > until) until = fx;
+      }
+      soldAt = fx; soldCost = cost; cost = 0;
+      gn = 0; fx = Infinity;
+      if (f === m) break;
+    }
+    if (maxLots !== null && gn >= maxLots) continue;
+    const bp = close[i];
+    buys++;
+    cost += bp * qn[i];
+    const inUse = cost + (i === soldAt ? soldCost : 0);
+    if (inUse > peak) peak = inUse;
+    grp[gn++] = i;
+    if (!o.open[q]) {
+      const x = o.exit[q], r = o.rank[q], px = bp + o.pnl[q];
+      if (x < fx || (x === fx && (r < fr || (r === fr && (r === 1 ? px > fp : px < fp))))) { fx = x; fr = r; fp = px; }
+    }
+  }
   const avg = closed ? sumNet / closed : null, profit = realized + unreal;
   return {
     buys, closed, wins, avg, avg_all: buys ? sumAll / buys : null, edge: avg !== null && o.base !== null ? avg - o.base : null,
@@ -175,7 +276,7 @@ function variants(p: Prepared, o: StrategyOptions): Record<CondKey, Variant[]> {
     bb: L.bbPrice.map((bbPrice) => make("bb", { bbPrice })),
     rsi: L.rsiLevel.map((rsiLevel) => make("rsi", { rsiLevel })),
     div: [make("div", {})],
-    sma: L.smaGap.map((smaGap) => make("sma", { smaGap })),
+    sma: L.smaTrend.flatMap((smaTrend) => L.smaGap.map((smaGap) => make("sma", { smaGap, smaTrend }))),
     vix: L.vixDays.flatMap((vixDays) => L.vixRise.map((vixRise) => make("vix", { vixRise, vixDays }))),
   };
 }
@@ -242,6 +343,8 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   const all = setups(variants(p, o));
   const cap = new Float64Array(n + 2);
   const bufs = periods.map(({ a, bars }) => new Int32Array(bars.time.length - a));
+  // shares one buy gets at each K line's close (the grid buys at the close)
+  const qn = Float64Array.from(c.close, (px) => qtyAt(o, px));
   const seen = new Map<string, number>();
   const rep = new Int32Array(all.length), twins = new Int32Array(all.length);
   const tops = OPT_MIN_SOLD.map((): Record<RankBy, Candidate[]> => ({ roi: [], profit: [], avg: [] }));
@@ -262,7 +365,7 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   const fill = (si: number) => periods.map(({ a, bars }, pi) => fireRows(all[si], c.usable, a, bars.time.length - 1, bufs[pi]));
   const scoreSetup = (si: number, ms: number[], xi: number): Candidate => {
     const s = all[si], { target, stop, hold } = exits[xi];
-    const [search, check] = periods.map(({ a, bars }, pi) => score(bufs[pi], ms[pi], outs[xi][pi], bars, a, cap, o.maxLots));
+    const [search, check] = periods.map(({ a, bars }, pi) => (o.sellOrder === "fifo" ? scoreFifo : o.sellOrder === "all" ? scoreAll : score)(bufs[pi], ms[pi], outs[xi][pi], bars, a, cap, o.maxLots, qn));
     return { id: `${si}-${xi}`, conds: s.conds, combine: s.combine, levels: levelsOf(s), target, stop, hold, search, check, twins: 0 };
   };
 
@@ -319,7 +422,7 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   progress?.(1);
   return {
     views, current, tested: size, scored, setups: all.length,
-    search: per(lo, sEnd), check: per(sEnd + 1, hi), fixed: { window: o.window, maxLots: o.maxLots },
+    search: per(lo, sEnd), check: per(sEnd + 1, hi), fixed: { window: o.window, maxLots: o.maxLots, sizeBy: o.sizeBy, shares: o.shares, dollars: o.dollars, sellOrder: o.sellOrder },
     ms: performance.now() - t0,
   };
 }

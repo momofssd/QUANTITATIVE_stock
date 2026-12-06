@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_STRATEGY, prepare, runStrategy, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { DEFAULT_STRATEGY, prepare, runStrategy, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -15,7 +15,10 @@ function loadOpts(): StrategyOptions {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<StrategyOptions> | null;
     if (!s || typeof s !== "object") return DEFAULT_STRATEGY;
-    return { ...DEFAULT_STRATEGY, ...s, conds: { ...DEFAULT_STRATEGY.conds, ...(s.conds ?? {}) } };
+    const o = { ...DEFAULT_STRATEGY, ...s, conds: { ...DEFAULT_STRATEGY.conds, ...(s.conds ?? {}) } };
+    // settings saved by an older version: smaTrend was "any" / "up"
+    if (o.smaTrend !== null && !SMA_TRENDS.includes(o.smaTrend)) o.smaTrend = (o.smaTrend as unknown) === "any" ? null : DEFAULT_STRATEGY.smaTrend;
+    return o;
   } catch {
     return DEFAULT_STRATEGY;
   }

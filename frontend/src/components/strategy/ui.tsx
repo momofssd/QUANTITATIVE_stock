@@ -25,6 +25,19 @@ export function Seg<T extends string | number | null>({ value, options, onChange
   );
 }
 
+/** Short dollar label for an axis: "$883", "−$3.5k", "$35k", "$1.2M". */
+const usdShort = (v: number) => {
+  const a = Math.abs(v), sign = v < 0 ? "−" : "";
+  const short = (x: number, unit: string) => `${Number(x.toFixed(x >= 10 ? 0 : 1))}${unit}`;
+  return `${sign}$${a >= 1e6 ? short(a / 1e6, "M") : a >= 1e3 ? short(a / 1e3, "k") : a.toFixed(0)}`;
+};
+
+/** A round step near `span / n` (1, 2, 2.5 or 5 x a power of ten). */
+const niceStep = (span: number, n: number) => {
+  const raw = span / n || 1, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+};
+
 /** money = false: growth of 1 (values are multiples); true: dollars made (values are $, 0 = start). */
 export function Equity({ e, label = "Strategy", holdLabel = "Buy & hold, same K lines", money = false }: {
   e: EquityCurve; label?: string; holdLabel?: string; money?: boolean;
@@ -33,13 +46,19 @@ export function Equity({ e, label = "Strategy", holdLabel = "Buy & hold, same K 
   const zero = money ? 0 : 1;
   const [hover, setHover] = useState<number | null>(null);
   if (e.time.length < 2) return null;
-  const W = 760, H = 220, L = 48, R = 12, T = 12, B = 28, pw = W - L - R, ph = H - T - B;
   const all = [...e.strategy, ...e.hold];
   const lo = Math.min(...all), hi = Math.max(...all);
+  // round tick values inside the data range, labelled short so they fit left of the plot
+  const step = niceStep(hi - lo, 4);
+  const ticks: number[] = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) ticks.push(v);
+  const axis = (v: number) => (money ? usdShort(v) : sp(v - 1, step < 0.01 ? 1 : 0));
+  const W = 760, H = 220, R = 12, T = 12, B = 28;
+  const L = Math.max(40, 12 + 6.5 * Math.max(...ticks.map((v) => axis(v).length)));   // ~6.5 px a character at 10.5 px
+  const pw = W - L - R, ph = H - T - B;
   const x = (i: number) => L + (i / (e.time.length - 1)) * pw;
   const y = (v: number) => T + ph - ((v - lo) / (hi - lo || 1)) * ph;
   const path = (v: number[]) => v.map((z, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(z).toFixed(1)}`).join("");
-  const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4);
   const date = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
   const onMove = (ev: MouseEvent<SVGSVGElement>) => {
     const b = ev.currentTarget.getBoundingClientRect();
@@ -54,11 +73,11 @@ export function Equity({ e, label = "Strategy", holdLabel = "Buy & hold, same K 
         {hover !== null && <span className="bt-eq-h">{date(e.time[hover])}: strategy {fmt(e.strategy[hover], 1)} · hold {fmt(e.hold[hover], 1)}</span>}
       </figcaption>
       <svg viewBox={`0 0 ${W} ${H}`} onMouseMove={onMove} onMouseLeave={() => setHover(null)} role="img"
-        aria-label={money ? "Money made by the strategy vs holding 1 share" : "Growth of 1 with the strategy vs buy and hold"}>
+        aria-label={money ? "Money made by the strategy vs buy and hold" : "Growth of 1 with the strategy vs buy and hold"}>
         {ticks.map((v) => (
           <g key={v}>
             <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} stroke="#e6e8eb" />
-            <text x={L - 6} y={y(v) + 4} textAnchor="end" className="sg-ax">{fmt(v, 0)}</text>
+            <text x={L - 6} y={y(v) + 4} textAnchor="end" className="sg-ax">{axis(v)}</text>
           </g>
         ))}
         <line x1={L} x2={W - R} y1={y(zero)} y2={y(zero)} stroke="#9a9a9a" strokeDasharray="4 3" />
@@ -72,7 +91,7 @@ export function Equity({ e, label = "Strategy", holdLabel = "Buy & hold, same K 
   );
 }
 
-export function StatsTable({ cols }: { cols: [string, BtStats][] }) {
+export function StatsTable({ cols, size }: { cols: [string, BtStats][]; size: string }) {
   const row = (label: string, f: (s: BtStats) => ReactNode, title?: string) => (
     <tr title={title}><td className="l">{label}</td>{cols.map(([n, s]) => <td key={n}>{f(s)}</td>)}</tr>
   );
@@ -97,10 +116,10 @@ export function StatsTable({ cols }: { cols: [string, BtStats][] }) {
           {row("Edge over random entry", (s) => (s.base ? <b className={cls(s.avg - s.base.avg)}>{sp(s.avg - s.base.avg)}</b> : "—"))}
           {row("Random entry: target reached", (s) => (s.base ? pct(s.base.hit, 0) : "—"))}
           {row("Buy & hold, same K lines", (s) => <span className={cls(s.hold)}>{sp(s.hold, 1)}</span>)}
-          {row("Profit, 1 share at every buy (sum)", (s) => <b className={cls(s.pnl)}>{usd(s.pnl)}</b>)}
-          {row("Average profit per trade (1 share)", (s) => usd(s.pnl_avg))}
-          {row("Best / worst trade (1 share)", (s) => `${usd(s.pnl_best)} / ${usd(s.pnl_worst)}`)}
-          {row("Buy & hold 1 share, same K lines", (s) => <span className={cls(s.pnl_hold)}>{usd(s.pnl_hold)}</span>)}
+          {row(`Profit, ${size} at every buy (sum)`, (s) => <b className={cls(s.pnl)}>{usd(s.pnl)}</b>)}
+          {row("Average profit per trade", (s) => usd(s.pnl_avg))}
+          {row("Best / worst trade", (s) => `${usd(s.pnl_best)} / ${usd(s.pnl_worst)}`)}
+          {row(`Buy & hold ${size}, same K lines`, (s) => <span className={cls(s.pnl_hold)}>{usd(s.pnl_hold)}</span>)}
         </tbody>
       </table>
     </div>

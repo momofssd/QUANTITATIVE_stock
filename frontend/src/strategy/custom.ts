@@ -11,7 +11,8 @@
  *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above its value vixDays K lines
  *        earlier (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
  *        which only covers the recent past - older K lines have no VIX and never meet the condition)
- *   sma  SMA 5, SMA 10 and SMA 20 within a fraction of ATR of each other: highest - lowest <= gap x ATR
+ *   sma  SMA 5 and SMA 10 within a fraction of ATR of each other: |SMA 5 - SMA 10| <= gap x ATR; with smaTrend N
+ *        also SMA 20 rising: above its value on the previous K line (rising now) and N K lines earlier (the trend)
  *        (default 0.5 ATR)
  * Combine: "all" = every chosen condition held at some K line of the last `window` K lines (1 = the same K line) and
  * at least one of them at t itself (so a signal fires when the set completes); "any" = at least one holds at t.
@@ -22,6 +23,8 @@ import { stats, simulate, type Bars, type BtStats, type ExitReason, type Series,
 export type CondKey = "bb" | "rsi" | "div" | "sma" | "vix";
 export const COND_KEYS: CondKey[] = ["bb", "rsi", "div", "sma", "vix"];
 export type VixDays = 1 | 3 | 5;
+export type SmaTrend = 5 | 10 | 20 | null;
+export const SMA_TRENDS: Exclude<SmaTrend, null>[] = [5, 10, 20];
 
 export interface StrategyOptions {
   conds: Record<CondKey, boolean>;
@@ -30,8 +33,10 @@ export interface StrategyOptions {
   window: number;
   bbPrice: "low" | "close";
   rsiLevel: number;
-  /** SMA 5 / 10 / 20: "very close" = highest - lowest <= smaGap x ATR */
+  /** SMA 5 / 10: "very close" = |SMA 5 - SMA 10| <= smaGap x ATR */
   smaGap: number;
+  /** SMA 20 as well: N = rising - above its value on the previous K line and N K lines earlier; null = not checked */
+  smaTrend: SmaTrend;
   /** VIX jump: at least vixRise % over vixDays K lines */
   vixRise: number;
   vixDays: VixDays;
@@ -41,18 +46,33 @@ export interface StrategyOptions {
   hold: number | null;     // null = indefinite: only the take profit / stop sells
   entry: "next_open" | "close";
   stop: number | null;
-  /** most lots (1 share each) held at once: a signal while that many are held is skipped (null = no limit) */
+  /** most lots held at once: a signal while that many are held is skipped (null = no limit) */
   maxLots: number | null;
+  /** each buy (a lot): a fixed number of shares, or a fixed dollar amount (fractional shares: dollars / buy price) */
+  sizeBy: "shares" | "dollars";
+  shares: number;
+  dollars: number;
+  /** which lots a sell sells: "own" = the lot whose take profit / stop / max hold fired; "fifo" = first in, first out:
+   *  the oldest lot held (the lot whose level fired stays held, waiting for another sell level); "all" = every lot
+   *  held, at that sell's price (their other levels are dropped; later buys start a new position) */
+  sellOrder: "own" | "fifo" | "all";
 }
 
+/** Shares one buy gets at `price`. */
+export const qtyAt = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars">, price: number) =>
+  (o.sizeBy === "dollars" ? o.dollars / price : o.shares);
+/** "1 share" / "10 shares" / "$1,000" - what each buy is. */
+export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars">) =>
+  (o.sizeBy === "dollars" ? `$${o.dollars.toLocaleString("en-US")}` : `${o.shares.toLocaleString("en-US")} share${o.shares === 1 ? "" : "s"}`);
+
 export const DEFAULT_STRATEGY: StrategyOptions = {
-  conds: { bb: true, rsi: true, div: true, sma: true, vix: false }, combine: "all", window: 1, bbPrice: "low", rsiLevel: 20,
-  smaGap: 0.5, vixRise: 15, vixDays: 1, target: 1.5, hold: 20, entry: "next_open", stop: null,
-  maxLots: null,
+  conds: { bb: true, rsi: true, div: true, sma: true, vix: true }, combine: "any", window: 1, bbPrice: "close", rsiLevel: 20,
+  smaGap: 0.25, smaTrend: 5, vixRise: 15, vixDays: 1, target: 3, hold: null, entry: "close", stop: null,
+  maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "all",
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
-  bb: "Breaks the lower Bollinger band", rsi: "RSI reaches the level", div: "Bullish divergence", sma: "SMA 5, 10 and 20 very close",
+  bb: "Breaks the lower Bollinger band", rsi: "RSI reaches the level", div: "Bullish divergence", sma: "SMA 5 and 10 very close",
   vix: "VIX jumps",
 };
 
@@ -68,8 +88,8 @@ export interface Prepared {
   chart: Bars;
   /** per chart row */
   lower: number[]; rsi: number[];
-  /** SMA 5, 10, 20 */
-  sma5: number[]; sma10: number[]; sma20: number[];
+  /** SMA 5, 10; SMA 20 rising, per lookback N: above its value on the previous K line and N K lines earlier */
+  sma5: number[]; sma10: number[]; sma20Up: Record<number, Uint8Array>;
   /** VIX value known at each row's close and its % change over 1 / 3 / 5 K lines (NaN = unavailable) */
   vix: number[]; vixChg: Record<VixDays, number[]>;
   /** share of rows with a VIX value (0 = the server sent none) */
@@ -90,14 +110,16 @@ export function prepare(d: StrategyInput): Prepared {
   const pick = <T,>(a: T[]) => rows.map((i) => a[i]);
   const vixCol = (a: (number | null)[] | undefined) => rows.map((i) => a?.[i] ?? NaN);
   const divRows = new Set(bullishDivergences(d.low, R, A).filter((at) => at >= start).map((at) => at - start));
-  const usable = Uint8Array.from(rows, (i) => (A[i] > 0 && [lowerAll[i], R[i], s5[i], s10[i], s20[i]].every(Number.isFinite) ? 1 : 0));
+  const usable = Uint8Array.from(rows, (i) => (A[i] > 0 && [lowerAll[i], R[i], s5[i], s10[i]].every(Number.isFinite) ? 1 : 0));
   return {
     symbol: d.symbol, timeframe: d.timeframe, extended: d.extended, start,
     chart: {
       time: pick(d.time), date: pick(d.date), open: pick(d.open), high: pick(d.high), low: pick(d.low),
       close: pick(d.close), atr: pick(A), usable,
     },
-    lower: pick(lowerAll), rsi: pick(R), sma5: pick(s5), sma10: pick(s10), sma20: pick(s20), divRows, scanned: rows.length,
+    lower: pick(lowerAll), rsi: pick(R), sma5: pick(s5), sma10: pick(s10),
+    sma20Up: Object.fromEntries(SMA_TRENDS.map((k) => [k, Uint8Array.from(rows, (i) => (i >= k && s20[i] > s20[i - 1] && s20[i] > s20[i - k] ? 1 : 0))])),
+    divRows, scanned: rows.length,
     vix: vixCol(d.vix), vixChg: { 1: vixCol(d.vix_chg1), 3: vixCol(d.vix_chg3), 5: vixCol(d.vix_chg5) },
     vixAvailable: rows.length ? rows.filter((i) => Number.isFinite(d.vix?.[i] ?? NaN)).length / rows.length : 0,
     vixSource: d.vix_source ?? "VIX",
@@ -105,9 +127,8 @@ export function prepare(d: StrategyInput): Prepared {
   };
 }
 
-/** Highest minus lowest of SMA 5, 10 and 20 at chart row i (price units). */
-const smaSpread = (p: Prepared, i: number) =>
-  Math.max(p.sma5[i], p.sma10[i], p.sma20[i]) - Math.min(p.sma5[i], p.sma10[i], p.sma20[i]);
+/** Distance between SMA 5 and SMA 10 at chart row i (price units). */
+const smaSpread = (p: Prepared, i: number) => Math.abs(p.sma5[i] - p.sma10[i]);
 
 /** Which conditions hold at chart row i (with the options' levels). */
 export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<CondKey, boolean> {
@@ -116,7 +137,7 @@ export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<Cond
     bb: px < p.lower[i],
     rsi: p.rsi[i] <= o.rsiLevel,
     div: p.divRows.has(i),
-    sma: smaSpread(p, i) <= o.smaGap * c.atr[i],
+    sma: smaSpread(p, i) <= o.smaGap * c.atr[i] && (o.smaTrend === null || p.sma20Up[o.smaTrend][i] === 1),
     vix: p.vixChg[o.vixDays][i] >= o.vixRise,
   };
 }
@@ -130,7 +151,7 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
   }
   if (k === "rsi") return `${p.rsi[i].toFixed(1)} (level ${o.rsiLevel})`;
   if (k === "sma") {
-    return `spread ${(smaSpread(p, i) / a).toFixed(2)} ATR (≤ ${o.smaGap})`;
+    return `gap ${(smaSpread(p, i) / a).toFixed(2)} ATR (≤ ${o.smaGap})${o.smaTrend === null ? "" : `, SMA 20 ${p.sma20Up[o.smaTrend][i] ? "rising" : "not rising"} (vs the previous K line and ${o.smaTrend} K lines earlier)`}`;
   }
   if (k === "vix") {
     const v = p.vix[i], ch = p.vixChg[o.vixDays][i];
@@ -148,7 +169,14 @@ export const condsHeld = (p: Prepared, o: StrategyOptions, i: number): CondKey[]
 
 /** One buy decision and its sell. gap: the buy K line opened beyond the take profit / stop, so the share is sold at
  *  that open (return 0). */
-export interface StrategyTrade extends TradeCore { fired: CondKey[]; gap?: "above" | "below" }
+export interface StrategyTrade extends TradeCore {
+  fired: CondKey[]; gap?: "above" | "below";
+  /** shares bought */
+  qty: number;
+  /** first in, first out / sell all: the signal K line of the lot whose sell level sold this lot (FIFO, held: is
+   *  waiting to); with FIFO target / stop are that lot's levels */
+  sell_signal?: number;
+}
 
 export interface YearRow { year: string; s: BtStats }
 
@@ -167,7 +195,8 @@ export interface StrategyResult {
   /** the rules fired on the latest completed K line and "buy at" is the next open: that buy happens next */
   pending: { target: number; stop: number | null } | null;
   all: BtStats | null; halves: [BtStats | null, BtStats | null]; years: YearRow[];
-  /** money, 1 share at every buy: closed trades' profit summed at their sells vs holding 1 share from the range's start */
+  /** money (each buy sized by the options): closed trades' profit summed at their sells vs holding what one buy
+   *  would get at the range's first close */
   equity: { time: number[]; strategy: number[]; hold: number[] };
   decisions: {
     /** positions still open at the latest K line */
@@ -175,19 +204,19 @@ export interface StrategyResult {
     closed: number; wins: number;
     /** buy & hold over the range */
     hold: number;
-    /** money buying 1 share each time: closed trades' sum, the open positions' so far; 1 share held over the range */
+    /** money: closed trades' sum, the open positions' so far; one buy's worth held over the range */
     pnl: number; pnl_open: number; pnl_hold: number;
   };
-  /** money at the range's end (its last K line), 1 share per lot */
+  /** money at the range's end (its last K line) */
   money: {
-    /** lots still held at the range's end, and their profit so far (at that K line's close) */
-    held: number; unrealized: number;
-    /** those lots (oldest first), what they cost (sum of buy prices), and the range's last K line and close they are valued at */
+    /** lots still held at the range's end, their shares, and their profit so far (at that K line's close) */
+    held: number; shares: number; unrealized: number;
+    /** those lots (oldest first), what they cost (buy price x shares), and the range's last K line and close they are valued at */
     lots: StrategyTrade[]; cost: number; end: number; close: number;
     /** profit of the lots sold by the range's end */
     realized: number;
     total: number;
-    /** capital tied up in held lots (sum of their buy prices): the most at any K line, and the average over the range */
+    /** capital tied up in held lots (their cost): the most at any K line, and the average over the range */
     capital_peak: number; capital_avg: number;
     /** total / capital_peak (null = never bought) */
     roi: number | null;
@@ -202,6 +231,37 @@ export interface StrategyResult {
 }
 
 const MIN_EPISODES = 10;
+
+/** First in, first out: the sells happen exactly as each lot's own levels say (same K line, same price), but each
+ *  one sells the oldest lot still held - the k-th sell in time sells the k-th lot bought. Lots left held are paired
+ *  with the sell levels still waiting, oldest with oldest. */
+/** A sell, to find which of several lots' levels is hit first: K line, then within it the open (a gap), a stop
+ *  (highest first), a take profit (lowest first), the close (max hold). exit = Infinity: none yet. */
+interface SellEvent { exit: number; price: number; reason: ExitReason; signal: number; rank: number }
+export const sellRank = (reason: ExitReason, price: number, open: number) =>
+  (reason !== "time" && price === open ? 0 : reason === "stop" ? 1 : reason === "target" ? 2 : 3);
+const eventOf = (t: StrategyTrade, c: Bars): SellEvent => ({
+  exit: t.reason === "open" ? Infinity : t.exit, price: t.exit_price, reason: t.reason, signal: t.signal,
+  rank: t.reason === "open" ? 9 : sellRank(t.reason, t.exit_price, c.open[t.exit]),
+});
+export const sellsFirst = (a: { exit: number; rank: number; price: number }, b: { exit: number; rank: number; price: number }) =>
+  a.exit !== b.exit ? a.exit < b.exit : a.rank !== b.rank ? a.rank < b.rank : a.rank === 1 ? a.price > b.price : a.price < b.price;
+
+function fifoMatch(trades: StrategyTrade[], c: Bars): StrategyTrade[] {
+  const buys = [...trades].sort((a, b) => a.entry - b.entry || a.signal - b.signal);
+  const sells = trades.filter((t) => t.reason !== "open").sort((a, b) => a.exit - b.exit || a.signal - b.signal);
+  const waiting = trades.filter((t) => t.reason === "open").sort((a, b) => a.signal - b.signal);
+  return buys.map((b, k) => {
+    const s = k < sells.length ? sells[k] : waiting[k - sells.length];
+    const { gap: _gap, ...lot } = b;
+    return {
+      ...lot, exit: s.exit, exit_price: s.exit_price, reason: s.reason, target: s.target, stop: s.stop, sell_signal: s.signal,
+      net: s.exit_price / b.entry_price - 1, pnl: (s.exit_price - b.entry_price) * b.qty,
+      r_atr: (s.exit_price - b.entry_price) / c.atr[b.signal], bars: s.exit - b.entry + 1,
+      ...(s === b && b.gap ? { gap: b.gap } : {}),
+    };
+  });
+}
 const pct = (v: number, d = 2) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(d)}%`;
 
 /** The chart's selected date range (chart times, inclusive): only signals inside it are counted. */
@@ -235,56 +295,84 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
     return now.length && chosen.every((k) => within(k, i)) ? chosen : [];
   };
 
-  // every K line where the rules fire is a buy (1 share), each with its own sell - overlapping positions allowed
+  // every K line where the rules fire is a buy (sized by the options), each with its own sell - overlapping positions allowed
   const trades: StrategyTrade[] = [];
   let pending: StrategyResult["pending"] = null, signals = 0, skipped = 0;
   // lots held at a buy on K line e: bought earlier and not sold before it. A lot sold on the buy's own K line frees
   // its place for a buy at that close (the sell came first) but not for one at that open.
   const heldAt = (e: number) => trades.filter((t) => t.reason === "open" || (o.entry === "close" ? t.exit > e : t.exit >= e)).length;
+  // sell all: the lots held together and the first of their sell levels to be hit; when it is, every one of them is
+  // sold at that K line and price (a buy at that K line's open joins before the sell, one at its close comes after)
+  const sellAll = o.sellOrder === "all";
+  let group: StrategyTrade[] = [], first: SellEvent | null = null;
+  const settle = () => {
+    if (first && first.exit !== Infinity) {
+      for (const t of group) {
+        const own = t.signal === first.signal;
+        Object.assign(t, {
+          exit: first.exit, exit_price: first.price, reason: first.reason, net: first.price / t.entry_price - 1,
+          pnl: (first.price - t.entry_price) * t.qty, r_atr: (first.price - t.entry_price) / c.atr[t.signal],
+          bars: first.exit - t.entry + 1, ...(own ? {} : { sell_signal: first.signal, gap: undefined }),
+        });
+      }
+    }
+    group = []; first = null;
+  };
   for (let i = lo; i <= hi; i++) {
     const fired = fires(i);
     if (!fired.length) continue;
     signals++;
     const tp = c.close[i] + o.target * c.atr[i], sl = o.stop === null ? null : c.close[i] - o.stop * c.atr[i];
     const e = o.entry === "next_open" ? i + 1 : i;
-    if (o.maxLots !== null && heldAt(e) >= o.maxLots) { skipped++; continue; }
+    if (sellAll && first && (o.entry === "close" ? first.exit <= e : first.exit < e)) settle();
+    if (o.maxLots !== null && (sellAll ? group.length : heldAt(e)) >= o.maxLots) { skipped++; continue; }
     if (e > last) { pending = { target: tp, stop: sl }; continue; }
     const px = o.entry === "next_open" ? c.open[e] : c.close[i];
     const s = simulate(series, i, e, px, tp, sl, o.entry === "close");
     // opened beyond a level: bought and sold at that open (no gain, no loss) - the decision still counts
     const sim = typeof s === "string" ? { exit: e, price: px, reason: (s === "gap_above" ? "target" : "stop") as ExitReason } : s;
+    const qty = qtyAt(o, px);
     trades.push({
-      signal: i, entry: e, exit: sim.exit, entry_price: px, exit_price: sim.price, target: tp, stop: sl,
-      reason: sim.reason, net: sim.price / px - 1, pnl: sim.price - px, r_atr: (sim.price - px) / c.atr[i],
+      signal: i, entry: e, exit: sim.exit, entry_price: px, exit_price: sim.price, target: tp, stop: sl, qty,
+      reason: sim.reason, net: sim.price / px - 1, pnl: (sim.price - px) * qty, r_atr: (sim.price - px) / c.atr[i],
       bars: sim.exit - e + 1, fired, ...(typeof s === "string" ? { gap: s === "gap_above" ? "above" as const : "below" as const } : {}),
     });
+    if (sellAll) {
+      const ev = eventOf(trades[trades.length - 1], c);
+      group.push(trades[trades.length - 1]);
+      if (!first || sellsFirst(ev, first)) first = ev;
+    }
   }
+  if (sellAll) settle();
+  if (o.sellOrder === "fifo") trades.splice(0, trades.length, ...fifoMatch(trades, c));
   const so = { ...o, mode: "every" as const };
+  const q = (price: number) => qtyAt(o, price);
 
   const rows = Array.from({ length: hi - lo + 1 }, (_, q) => lo + q);
   const half = lo + Math.floor(rows.length / 2);
-  const all = stats(series, trades, rows, so, o.target, 11);
+  const all = stats(series, trades, rows, so, o.target, 11, q);
   const halves: StrategyResult["halves"] = [
-    stats(series, trades.filter((t) => t.signal < half), rows.filter((i) => i < half), so, o.target, 12),
-    stats(series, trades.filter((t) => t.signal >= half), rows.filter((i) => i >= half), so, o.target, 13),
+    stats(series, trades.filter((t) => t.signal < half), rows.filter((i) => i < half), so, o.target, 12, q),
+    stats(series, trades.filter((t) => t.signal >= half), rows.filter((i) => i >= half), so, o.target, 13, q),
   ];
   const intraday = c.date[0].length > 10;     // "YYYY-MM-DD HH:MM": split by month, daily and longer by year
   const yearOf = (i: number) => c.date[i].slice(0, intraday ? 7 : 4);
-  const years: YearRow[] = [...new Set(rows.map(yearOf))].flatMap((y, q) => {
+  const years: YearRow[] = [...new Set(rows.map(yearOf))].flatMap((y, j) => {
     const ry = rows.filter((i) => yearOf(i) === y);
-    const s = stats(series, trades.filter((t) => yearOf(t.signal) === y), ry, so, o.target, 100 + q);
+    const s = stats(series, trades.filter((t) => yearOf(t.signal) === y), ry, so, o.target, 100 + j, q);
     return s ? [{ year: y, s }] : [];
   });
 
-  // money over the range: each closed trade's profit (1 share) booked at its sell (a trade still running at the
-  // range's end at its last K line) vs holding 1 share bought at the range's first close
+  // money over the range: each closed trade's profit booked at its sell (a trade still running at the range's end at
+  // its last K line) vs holding what one buy gets at the range's first close
   const equity = { time: [] as number[], strategy: [] as number[], hold: [] as number[] };
   const byExit = new Map<number, number>();
   for (const t of trades) if (t.reason !== "open") byExit.set(Math.min(t.exit, hi), (byExit.get(Math.min(t.exit, hi)) ?? 0) + t.pnl);
   let cum = 0;
+  const holdQ = q(c.close[lo]);
   for (let i = lo; i <= hi; i++) {
     cum += byExit.get(i) ?? 0;
-    equity.time.push(c.time[i]); equity.strategy.push(cum); equity.hold.push(c.close[i] - c.close[lo]);
+    equity.time.push(c.time[i]); equity.strategy.push(cum); equity.hold.push((c.close[i] - c.close[lo]) * holdQ);
   }
 
   // latest completed K line: which conditions hold, which are close
@@ -292,7 +380,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const gap = smaSpread(p, last) / a;
   const condNow: CondNow[] = chosen.map((k) => {
     const near = k === "bb" ? px - p.lower[last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5
-      : k === "sma" ? gap <= 2 * o.smaGap : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise : false;
+      : k === "sma" ? gap <= 2 * o.smaGap && (o.smaTrend === null || p.sma20Up[o.smaTrend][last] === 1) : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise : false;
     return { key: k, met: at[last][k], recent: within(k, last), near, now: condValue(p, o, k, last) };
   });
   const firedNow = fires(last).length > 0;
@@ -306,20 +394,21 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const closed = trades.filter((t) => t.reason !== "open"), open = trades.filter((t) => t.reason === "open");
   const decisions: StrategyResult["decisions"] = {
     open, closed: closed.length, wins: closed.filter((t) => t.net > 0).length, hold: c.close[hi] / c.close[lo] - 1,
-    pnl: closed.reduce((s, t) => s + t.pnl, 0), pnl_open: open.reduce((s, t) => s + t.pnl, 0), pnl_hold: c.close[hi] - c.close[lo],
+    pnl: closed.reduce((s, t) => s + t.pnl, 0), pnl_open: open.reduce((s, t) => s + t.pnl, 0), pnl_hold: (c.close[hi] - c.close[lo]) * holdQ,
   };
 
-  // money at the range's end: lots held at each K line tie up their buy price (a lot is held from its buy K line
-  // through its sell K line)
+  // money at the range's end: lots held at each K line tie up their cost (a lot is held from its buy K line through
+  // its sell K line)
   const capDelta = new Float64Array(n + 1);
-  for (const t of trades) { capDelta[t.entry] += t.entry_price; capDelta[(t.reason === "open" ? last : t.exit) + 1] -= t.entry_price; }
+  for (const t of trades) { const k = t.entry_price * t.qty; capDelta[t.entry] += k; capDelta[(t.reason === "open" ? last : t.exit) + 1] -= k; }
   let cap = 0, capPeak = 0, capSum = 0;
   for (let i = 0; i <= hi; i++) { cap += capDelta[i]; if (i >= lo) { capPeak = Math.max(capPeak, cap); capSum += cap; } }
   const heldEnd = trades.filter((t) => t.entry <= hi && (t.reason === "open" || t.exit > hi));
   const realized = trades.filter((t) => t.reason !== "open" && t.exit <= hi).reduce((s, t) => s + t.pnl, 0);
-  const unrealized = heldEnd.reduce((s, t) => s + c.close[hi] - t.entry_price, 0);
+  const unrealized = heldEnd.reduce((s, t) => s + (c.close[hi] - t.entry_price) * t.qty, 0);
   const money: StrategyResult["money"] = {
-    held: heldEnd.length, unrealized, lots: heldEnd, cost: heldEnd.reduce((s, t) => s + t.entry_price, 0), end: hi, close: c.close[hi],
+    held: heldEnd.length, shares: heldEnd.reduce((s, t) => s + t.qty, 0), unrealized, lots: heldEnd,
+    cost: heldEnd.reduce((s, t) => s + t.entry_price * t.qty, 0), end: hi, close: c.close[hi],
     realized, total: realized + unrealized,
     capital_peak: capPeak, capital_avg: capSum / (hi - lo + 1), roi: capPeak > 0 ? (realized + unrealized) / capPeak : null,
   };

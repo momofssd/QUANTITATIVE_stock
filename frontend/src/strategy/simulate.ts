@@ -30,7 +30,7 @@ export interface TradeCore {
   entry_price: number; exit_price: number; target: number; stop: number | null;
   reason: ExitReason;
   net: number;                                      // return, sell / buy - 1 (0.012 = +1.2%)
-  pnl: number;                                      // money made buying 1 share: sell price - buy price
+  pnl: number;                                      // money made on the trade's shares: (sell - buy) x shares
   r_atr: number;                                    // (exit - entry) / ATR at the signal
   bars: number;                                     // K lines from entry to exit (inclusive of the exit K line)
 }
@@ -47,8 +47,8 @@ export interface BtStats {
   /** entering at every eligible K line of the same rows with the same exits */
   base: { n: number; avg: number; hit: number } | null;
   hold: number | null;                              // buy & hold over the rows
-  /** money, buying 1 share at every entry: the closed trades' sum, average, best and worst; buy & hold of 1 share
-   *  over the same rows */
+  /** money (each trade's own shares): the closed trades' sum, average, best and worst; buy & hold over the same rows
+   *  of what one buy would get at their first close (see `qty`) */
   pnl: number; pnl_avg: number; pnl_best: number; pnl_worst: number; pnl_hold: number;
   exposure: number | null;                          // share of the rows spent in a trade
   start: string; end: string;
@@ -108,7 +108,7 @@ function bootstrapMean(v: number[], cluster: number[], seed: number, reps = 2000
 
 /** Statistics of the closed trades over chart rows `rows` (+ random entry at every usable row of them, same exits). */
 export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOptions,
-  mult: number, seed: number): BtStats | null {
+  mult: number, seed: number, qty: (price: number) => number = () => 1): BtStats | null {
   const c = r.chart;
   if (!rows.length) return null;
   const closed = trades.filter((t) => t.reason !== "open").sort((a, b) => a.entry - b.entry);
@@ -153,7 +153,7 @@ export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOpt
     hold: c.close[rows[rows.length - 1]] / c.close[rows[0]] - 1,
     pnl: closed.reduce((s, t) => s + t.pnl, 0), pnl_avg: mean(closed.map((t) => t.pnl)),
     pnl_best: closed.length ? Math.max(...closed.map((t) => t.pnl)) : 0, pnl_worst: closed.length ? Math.min(...closed.map((t) => t.pnl)) : 0,
-    pnl_hold: c.close[rows[rows.length - 1]] - c.close[rows[0]],
+    pnl_hold: (c.close[rows[rows.length - 1]] - c.close[rows[0]]) * qty(c.close[rows[0]]),
     exposure: single && rows.length ? Math.min(1, inTrade / rows.length) : null,
     start: c.date[rows[0]], end: c.date[rows[rows.length - 1]],
   };
