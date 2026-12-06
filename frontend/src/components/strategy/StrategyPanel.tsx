@@ -6,10 +6,10 @@
 import { useEffect, useRef, useState } from "react";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_LABEL, COND_SHORT, DEFAULT_STRATEGY, DIV_SWINGS, positionAt, sizeText, type CondKey, type StrategyOptions, type StrategyResult,
+  BB_KS, COND_KEYS, COND_LABEL, COND_SHORT, DEFAULT_STRATEGY, DIV_SWINGS, positionAt, sizeText, type BbK, type CondKey, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
-import type { BtStats } from "../../strategy/simulate";
-import { applyCandidate, type OptimalResult } from "../../strategy/optimize";
+import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
+import { applyExit, OPT_HOLDS, OPT_STOPS, OPT_TARGETS, type OptimalResult } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
@@ -36,7 +36,7 @@ function spanText(tf: string, n: number): string {
 }
 
 const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
-  bb: "the K line breaks below the lower Bollinger band (20, 2)",
+  bb: (o) => `the K line breaks below the lower Bollinger band (20, ${o.bbK}): SMA 20 − ${o.bbK} standard deviations`,
   rsi: "RSI (14) at or below the level",
   div: (o) => `two successive swing lows 5–60 K lines apart: price lower low, RSI higher low. A swing low is below the ${o.divSwing} K lines before it and not above the ${o.divSwing} after it (confirmed ${o.divSwing} K lines after the low)`,
   sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below)",
@@ -44,8 +44,20 @@ const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
 };
 
 function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Partial<StrategyOptions>) => void }) {
-  if (k === "bb") return <Seg label="Price that breaks the band" value={o.bbPrice} onChange={(v) => set({ bbPrice: v })}
-    options={[["low", "Low", "the K line's low goes below the band"], ["close", "Close", "the K line closes below the band"]]} />;
+  if (k === "bb") return (
+    <span className="cs-params cs-params-rows">
+      <span className="cs-prow">
+        <small>Width</small>
+        <Seg label="Band width, in standard deviations" value={o.bbK} onChange={(v) => set({ bbK: v })}
+          options={BB_KS.map((k) => [k, `${k} SD`, `lower band = SMA 20 − ${k} × standard deviation of the last 20 closes${k > 2 ? " (wider: fewer, deeper breaks)" : ""}`] as [BbK, string, string])} />
+      </span>
+      <span className="cs-prow">
+        <small>Price</small>
+        <Seg label="Price that breaks the band" value={o.bbPrice} onChange={(v) => set({ bbPrice: v })}
+          options={[["low", "Low", "the K line's low goes below the band"], ["close", "Close", "the K line closes below the band"]]} />
+      </span>
+    </span>
+  );
   if (k === "rsi") return <Seg label="RSI level" value={o.rsiLevel} onChange={(v) => set({ rsiLevel: v })}
     options={[[15, "≤ 15"], [20, "≤ 20"], [25, "≤ 25"], [30, "≤ 30"]]} />;
   if (k === "sma") return (
@@ -145,15 +157,15 @@ interface Props {
 export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Props) {
   const [showAll, setShowAll] = useState(false);
   const o = s.opts, res = s.result, p = s.prep;
-  // optimal simulation, always over the whole loaded history of the chart's symbol / interval (not the chart's date
-  // range): the result with what it was computed from (history, the settings it keeps)
+  // exit optimizer over the chart's selected date range (the backtest's range): the result with what it was computed
+  // from (history, the entry settings and the range)
   const [opt, setOpt] = useState<{ r: OptimalResult | null; prep: typeof p; sig: string } | null>(null);
   const [searching, setSearching] = useState<number | null>(null);    // share done while the search runs
   const [optError, setOptError] = useState<string | null>(null);
   const optRef = useRef<HTMLDivElement>(null);
   const worker = useRef<Worker | null>(null);
   const [wantOpt, setWantOpt] = useState(false);      // pressed before the chart's history was loaded
-  const sig = searchSig(o);
+  const sig = searchSig(o, s.span);
   const stopOptimal = () => { worker.current?.terminate(); worker.current = null; setSearching(null); };
   const onOptimal = () => {
     if (worker.current) { stopOptimal(); return; }
@@ -161,7 +173,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
     if (p && matches) { startOptimal(); return; }
     setWantOpt(true); onRun();                       // load the chart's symbol / interval first, then search
   };
-  // ~760,000 combinations (2-5 s): in a Web Worker so the page stays responsive; pressing the button again cancels
+  // every exit of the grid: in a Web Worker so the page stays responsive; pressing the button again cancels
   const startOptimal = () => {
     if (!p) return;
     const w = new Worker(new URL("../../strategy/optimizeWorker.ts", import.meta.url), { type: "module" });
@@ -173,10 +185,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
       if (m.type === "progress") { setSearching(m.done); return; }
       w.terminate(); worker.current = null; setSearching(null);
       if (m.type === "done") setOpt({ r: m.result, prep, sig: at });
-      else setOptError(`Optimal simulation failed: ${m.error}`);
+      else setOptError(`Exit optimizer failed: ${m.error}`);
     };
-    w.onerror = (e) => { w.terminate(); worker.current = null; setSearching(null); setOptError(`Optimal simulation failed: ${e.message}`); };
-    w.postMessage({ p, o, span: null } satisfies OptimizeJob);
+    w.onerror = (e) => { w.terminate(); worker.current = null; setSearching(null); setOptError(`Exit optimizer failed: ${e.message}`); };
+    w.postMessage({ p, o, span: s.span } satisfies OptimizeJob);
   };
   useEffect(() => () => worker.current?.terminate(), []);
   useEffect(() => { if (opt) optRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [opt]);
@@ -210,9 +222,9 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
           )}
           <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
             title={searching !== null || wantOpt ? "Cancel the search"
-              : `Try every combination of entry conditions and their levels, take profit, stop and max hold (buy at the signal close) over the whole ${chart.timeframe} history of ${chart.symbol}, and rank them`}>
+              : `Keep your entry rules and try every take profit (${OPT_TARGETS.length}) × stop (${OPT_STOPS.length}) × max hold (${OPT_HOLDS.length}) over the chart's date range: the highest ROI on capital used among the exits with nearly the best total profit`}>
             {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
-              : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimal simulation"}
+              : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimize exits"}
           </button>
           <button className="btn btn-primary" onClick={onRun} disabled={s.loading || nOn === 0}>
             {s.loading ? <><span className="spinner spinner-sm" /> Loading…</> : p && matches ? "Run again" : "Run backtest"}
@@ -267,7 +279,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
         <div className="bt-bar">
           <Ctl label="Take profit, each lot">
             <Seg label="Target" value={o.target} onChange={(v) => set({ target: v })}
-              options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [3, "+3"]]} />
+              options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [2.5, "+2.5"], [3, "+3"]]} />
           </Ctl>
           <Ctl label={`Max hold, each lot · ${o.hold === null ? "until take profit / stop" : spanText(chart.timeframe, o.hold)}`}>
             <Seg<number | null> label="Time exit" value={o.hold} onChange={(v) => set({ hold: v })}
@@ -303,9 +315,9 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
         {opt && p && opt.prep === p && (
           <div ref={optRef}>
             {opt.r ? (
-              <OptimalPanel r={opt.r} o={o} timeframe={p.timeframe} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))} onClose={() => setOpt(null)} />
+              <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyExit(o, x))} onClose={() => setOpt(null)} />
             ) : (
-              <div className="ml-check warn">The loaded history is too short for the optimal simulation (at least 50 K lines are needed). <button className="link" onClick={() => setOpt(null)}>Close</button></div>
+              <div className="ml-check warn">The chart's date range is too short for the exit optimizer (at least 50 K lines are needed). <button className="link" onClick={() => setOpt(null)}>Close</button></div>
             )}
           </div>
         )}
@@ -347,8 +359,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                 <div className="ml-section">{res.range.start} → {res.range.end} · {res.range.k.toLocaleString()} K lines · {res.buys.toLocaleString()} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` · ${res.skipped.toLocaleString()} signals skipped (already holding ${o.maxLots})` : ""}</div>
                 <div className="bt-tiles">
                   <Tile label="Trades" value={a.trades} sub={`${a.clusters} separate episode${a.clusters === 1 ? "" : "s"}`} />
-                  <Tile label={a.sales ? "Win rate, per sale" : "Win rate"} value={pct(a.win_rate, 0)}
-                    sub={a.sales ? `${a.sales.wins} of ${a.sales.n} sales made money · ${pct(a.lot_win_rate, 0)} of lots won` : `target reached ${pct(a.targets / Math.max(1, a.trades), 0)}`} />
+                  <Tile label={a.sales ? "Win rate, per sale" : `Win rate (sold at a profit within ${WIN_WITHIN} K lines)`}
+                    value={a.sales || a.judged.won + a.judged.lost ? pct(a.win_rate, 0) : "—"}
+                    sub={a.sales ? `${a.sales.wins} of ${a.sales.n} sales made money · ${pct(a.lot_win_rate, 0)} of buys won`
+                      : `${a.judged.won} won · ${a.judged.lost} lost${a.judged.pending ? ` · ${a.judged.pending} held ≤ ${WIN_WITHIN} K lines, not counted yet` : ""}`} />
                   <Tile label="Average return per trade" value={sp(a.avg)} tone={cls(a.avg)} sub={a.ci ? `95%: ${sp(a.ci[0])} to ${sp(a.ci[1])}` : "interval: too few episodes"} />
                   <Tile label="Edge vs random entry" value={sp(edge)} tone={cls(edge)} sub={a.base ? `random entry ${sp(a.base.avg)}` : undefined} />
                   <Tile label="Average win / loss" value={`${sp(a.avg_win, 1)} / ${sp(a.avg_loss, 1)}`} sub={a.profit_factor === null ? undefined : `profit factor ${a.profit_factor.toFixed(2)}`} />
@@ -417,7 +431,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                     <tbody>
                       {[...res.years].reverse().map(({ year, s: y }) => (
                         <tr key={year}>
-                          <td className="l">{year}</td><td>{y.trades}</td><td>{y.trades ? pct(y.win_rate, 0) : "—"}</td>
+                          <td className="l">{year}</td><td>{y.trades}</td><td>{y.sales ? (y.sales.n ? pct(y.win_rate, 0) : "—") : y.judged.won + y.judged.lost ? pct(y.win_rate, 0) : "—"}</td>
                           <td><b className={cls(y.trades ? y.avg : null)}>{y.trades ? sp(y.avg) : "—"}</b></td>
                           <td>{y.base ? sp(y.base.avg) : "—"}</td>
                           <td className={cls(y.trades && y.base ? y.avg - y.base.avg : null)}>{y.trades && y.base ? sp(y.avg - y.base.avg) : "—"}</td>
@@ -488,7 +502,7 @@ function Compare({ sel, ten }: { sel: StrategyResult; ten: StrategyResult }) {
         <tbody>
           {row("Buys", (r) => <>{r.buys.toLocaleString()}{r.skipped ? <small className="op-sub">{r.skipped} signals skipped (max held)</small> : null}</>)}
           {row("Sold (closed trades)", (_, s) => (s ? `${s.trades} (${s.clusters} episode${s.clusters === 1 ? "" : "s"})` : "0"))}
-          {row(sel.options.sellOrder === "all" ? "Win rate, per sale (lots won)" : "Win rate", (_, s) => (s ? <>{pct(s.win_rate, 0)}{s.sales && <small className="op-sub">{s.sales.wins} of {s.sales.n} sales · {pct(s.lot_win_rate, 0)} of lots</small>}</> : "—"))}
+          {row(sel.options.sellOrder === "all" ? "Win rate, per sale (buys won)" : `Win rate (profit within ${WIN_WITHIN} K lines)`, (_, s) => (s ? <>{pct(s.win_rate, 0)}{s.sales ? <small className="op-sub">{s.sales.wins} of {s.sales.n} sales · {pct(s.lot_win_rate, 0)} of buys</small> : <small className="op-sub">{s.judged.won} won · {s.judged.lost} lost</small>}</> : "—"))}
           {row("Average return per trade", (_, s) => (s ? <b className={cls(s.avg)}>{sp(s.avg)}</b> : "—"))}
           {row(`Profit, ${sizeText(sel.options)} at every buy`, (_, s) => (s ? <b className={cls(s.pnl)}>{usd(s.pnl)}</b> : "—"))}
           {row("Average profit per trade", (_, s) => (s ? usd(s.pnl_avg) : "—"))}

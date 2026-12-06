@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_STRATEGY, DIV_SWINGS, prepare, runStrategy, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, DIV_SWINGS, prepare, runStrategy, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -19,6 +19,7 @@ function loadOpts(): StrategyOptions {
     // settings saved by an older version: smaTrend was "any" / "up"
     if (o.smaTrend !== null && !SMA_TRENDS.includes(o.smaTrend)) o.smaTrend = (o.smaTrend as unknown) === "any" ? null : DEFAULT_STRATEGY.smaTrend;
     if (!DIV_SWINGS.includes(o.divSwing)) o.divSwing = DEFAULT_STRATEGY.divSwing;
+    if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
     return o;
   } catch {
     return DEFAULT_STRATEGY;

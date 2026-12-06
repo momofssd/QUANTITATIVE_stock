@@ -1,7 +1,7 @@
 /** Building blocks of the strategy backtest panel: segmented buttons, toolbar controls, number tiles, the growth
  * chart and the statistics table. */
 import { useState, type MouseEvent, type ReactNode } from "react";
-import type { BtStats } from "../../strategy/simulate";
+import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
 
 export const pct = (v: number | null | undefined, d = 1) => (v === null || v === undefined ? "—" : `${(v * 100).toFixed(d)}%`);
 export const sp = (v: number | null | undefined, d = 2) => (v === null || v === undefined ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(d)}%`);
@@ -104,8 +104,9 @@ export function StatsTable({ cols, size }: { cols: [string, BtStats][]; size: st
           {row("Trades", (s) => s.trades)}
           {cols.some(([, s]) => s.sales) ? <>
             {row("Win rate, per sale (sale profit > 0)", (s) => pct(s.win_rate, 0), "sell everything: the lots sold together count as one result")}
-            {row("Sales / lots won", (s) => (s.sales ? `${s.sales.n} sales · ${pct(s.lot_win_rate, 0)} of lots` : "—"))}
-          </> : row("Win rate (return > 0)", (s) => pct(s.win_rate, 0))}
+            {row(`Sales / buys won (profit within ${WIN_WITHIN} K lines)`, (s) => (s.sales ? `${s.sales.n} sales · ${pct(s.lot_win_rate, 0)} of buys` : "—"))}
+          </> : row(`Win rate (sold at a profit within ${WIN_WITHIN} K lines)`, (s) => `${pct(s.win_rate, 0)} · ${s.judged.won} won / ${s.judged.lost} lost${s.judged.pending ? ` / ${s.judged.pending} not counted yet` : ""}`,
+            `a buy sold at a loss, or held longer than ${WIN_WITHIN} K lines (sold later or still held), is lost; one still held for ${WIN_WITHIN} K lines or less is not counted yet`)}
           {row("Exits: target / stop / time", (s) => `${s.targets} / ${s.stops} / ${s.times}`)}
           {row("Average return per trade", (s) => <b className={cls(s.avg)}>{sp(s.avg)}</b>)}
           {row("95% interval of the average", (s) => (s.ci ? `${sp(s.ci[0])} to ${sp(s.ci[1])}` : "—"), "bootstrap over separate episodes (overlapping trades resampled together)")}

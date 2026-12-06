@@ -17,7 +17,7 @@ export const DEFAULT_ENABLED: IndicatorKey[] = ["volume", "sma1", "sma2", "vwap"
 /** Lines added to the defaults later: switched on once for indicator settings saved before they existed. */
 export const NEW_DEFAULTS: IndicatorKey[] = ["vix", "vwap"];
 
-const STD: IndicatorParams = { sma: [20, 50, 200], ema: [12, 26], bb: [20, 2], rsi: 14, macd: [12, 26, 9] };
+const STD: IndicatorParams = { sma: [20, 50, 200], ema: [12, 26], bb: [20, 2.5], rsi: 14, macd: [12, 26, 9] };
 
 /** Lengths are counted in bars, so each interval gets its own sensible defaults. */
 export const PRESETS: Record<Timeframe, IndicatorParams> = {

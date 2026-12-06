@@ -54,10 +54,25 @@ export interface TradeCore {
   bars: number;                                     // K lines from entry to exit (inclusive of the exit K line)
 }
 
+/** A buy is won if it is sold at a profit within this many K lines of its buy K line. */
+export const WIN_WITHIN = 40;
+
+/** Each buy judged: "win" sold at a profit within WIN_WITHIN K lines; "loss" sold at a loss, or held longer than
+ *  that (sold later or still held); "pending" still held, bought WIN_WITHIN K lines ago or less (not judged yet). */
+export function judge(t: TradeCore): "win" | "loss" | "pending" {
+  const held = t.exit - t.entry;     // an open lot: K lines held so far (exit = the latest K line)
+  if (held > WIN_WITHIN) return "loss";
+  if (t.reason === "open") return "pending";
+  return t.net > 0 ? "win" : "loss";
+}
+
 export interface BtStats {
-  /** wins / win_rate: lots with a return > 0 - with sell everything, sales that made money (see sales) */
+  /** trades: closed lots. wins / win_rate: buys judged (see judge) - won / (won + lost); with sell everything,
+   *  sales that made money (see sales) */
   trades: number; wins: number; win_rate: number; targets: number; stops: number; times: number;
-  /** sell everything: the sales (lots sold together) and how many made money; lot_win_rate: lots with a return > 0 */
+  /** buys judged (see judge): won, lost, and still held within WIN_WITHIN K lines (not counted) */
+  judged: { won: number; lost: number; pending: number };
+  /** sell everything: the sales (lots sold together) and how many made money; lot_win_rate: buys judged won */
   sales: { n: number; wins: number } | null; lot_win_rate: number;
   avg: number; median: number; avg_win: number | null; avg_loss: number | null; best: number; worst: number;
   profit_factor: number | null; avg_bars: number; avg_r: number;
@@ -185,11 +200,14 @@ export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOpt
     if (s.reason === "target") baseHit++;
   }
   const bs = bootstrapMean(net, cluster, seed);
-  const sales = o.sellAll ? salesOf(closed) : null, lotRate = closed.length ? wins.length / closed.length : 0;
+  const judged = { won: 0, lost: 0, pending: 0 };
+  for (const t of trades) { const j = judge(t); if (j === "win") judged.won++; else if (j === "loss") judged.lost++; else judged.pending++; }
+  const sales = o.sellAll ? salesOf(closed) : null;
+  const lotRate = judged.won + judged.lost ? judged.won / (judged.won + judged.lost) : 0;
   const inTrade = closed.reduce((s, t) => s + t.bars, 0);
   return {
-    trades: closed.length, wins: sales ? sales.wins : wins.length, win_rate: sales ? (sales.n ? sales.wins / sales.n : 0) : lotRate,
-    sales, lot_win_rate: lotRate,
+    trades: closed.length, wins: sales ? sales.wins : judged.won, win_rate: sales ? (sales.n ? sales.wins / sales.n : 0) : lotRate,
+    judged, sales, lot_win_rate: lotRate,
     targets: closed.filter((t) => t.reason === "target").length, stops: closed.filter((t) => t.reason === "stop").length,
     times: closed.filter((t) => t.reason === "time").length,
     avg: mean(net), median: net.length ? median(net) : 0,
