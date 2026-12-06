@@ -40,7 +40,7 @@ const DESC: Record<CondKey, string> = {
   rsi: "RSI (14) at or below the level",
   div: "two successive swing lows 5–60 K lines apart: price lower low, RSI higher low (confirmed 3 K lines after the low)",
   sma: "SMA 5, SMA 10 and SMA 20 bunched together: highest minus lowest within a fraction of ATR",
-  vix: "the VIX closes at least the margin above its close 1, 3 or 5 sessions earlier (intraday K lines use the previous session's close)",
+  vix: "the VIX at the K line's close is at least the margin above its value 1, 3 or 5 K lines earlier (intraday: VIX of the same interval)",
 };
 
 function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Partial<StrategyOptions>) => void }) {
@@ -54,8 +54,8 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
     <span className="cs-params">
       <Seg label="VIX increase at least" value={o.vixRise} onChange={(v) => set({ vixRise: v })}
         options={[[10, "+10%"], [15, "+15%"], [20, "+20%"], [30, "+30%"]]} />
-      <Seg label="Over sessions" value={o.vixDays} onChange={(v) => set({ vixDays: v })}
-        options={[[1, "1 day", "vs the previous close"], [3, "3 days"], [5, "5 days"]]} />
+      <Seg label="Over K lines" value={o.vixDays} onChange={(v) => set({ vixDays: v })}
+        options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3"], [5, "5"]]} />
     </span>
   );
   return <span className="cs-fixed">regular, RSI 14</span>;
@@ -200,9 +200,11 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                 {res && <small className="cs-count" title="K lines of this history where the condition held">{res.counts[k].toLocaleString()} K line{res.counts[k] === 1 ? "" : "s"}</small>}
               </label>
               <span className="cs-desc">{DESC[k]}</span>
-              {k === "vix" && p && p.vixAvailable < 0.5 && (
-                <span className="cs-range-w">No VIX data for most of this history: press Run backtest again (restart the backend if it is old).</span>
-              )}
+              {k === "vix" && p && (p.vixFrom === null ? (
+                <span className="cs-range-w">No VIX data for this history ({p.vixSource} unavailable): press Run backtest again later.</span>
+              ) : p.vixAvailable < 0.99 && (
+                <span className="cs-range-w">{p.vixSource} only from {p.vixFrom} ({Math.round(p.vixAvailable * 100)}% of this history): earlier K lines can't meet this condition.</span>
+              ))}
               <CondParam k={k} o={o} set={set} />
             </div>
           ))}
@@ -291,7 +293,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                     sub={`${usd(a.pnl_avg)} per trade · buy & hold 1 share ${usd(a.pnl_hold)}`} />
                   <Tile label={`Holding now (${res.range.end})`} value={`${res.money.held} lot${res.money.held === 1 ? "" : "s"}`}
                     tone={res.money.held ? cls(res.money.unrealized) : undefined}
-                    sub={res.money.held ? `open profit ${usd(res.money.unrealized)}` : "nothing held"} />
+                    sub={res.money.held ? `average cost ${price(res.money.cost / res.money.held)} · open profit ${usd(res.money.unrealized)}` : "nothing held"} />
                   <Tile label="ROI on capital used" value={res.money.roi === null ? "—" : sp(res.money.roi, 1)} tone={cls(res.money.roi)}
                     sub={`${usd(res.money.total)} (sold + held) on ${usd(res.money.capital_peak, false)} peak capital · avg in use ${usd(res.money.capital_avg, false)}`} />
                 </div>
@@ -450,6 +452,7 @@ function HeldLots({ r, dates }: { r: StrategyResult; dates: string[] }) {
     <div className="cs-held">
       <div className="ml-section">
         Holding now · {m.held} lot{m.held === 1 ? "" : "s"} at {r.range.end} (close {price(m.close)}) · cost {usd(m.cost, false)} ·
+        average cost <b>{price(m.cost / m.held)}</b> ·
         unrealized <b className={cls(m.unrealized)}>{usd(m.unrealized)}</b> (<span className={cls(m.unrealized)}>{sp(m.unrealized / m.cost, 2)}</span>)
       </div>
       <div className="bt-trades">

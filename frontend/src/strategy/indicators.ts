@@ -10,10 +10,12 @@ export interface StrategyInput {
   limit: number;
   time: number[]; date: string[];
   open: number[]; high: number[]; low: number[]; close: number[];
-  /** the latest VIX close known at each K line (intraday: the previous session's) and its % change over 1 / 3 / 5
-   *  sessions; null where unavailable (missing on older servers) */
+  /** the latest VIX value known at each K line's close (daily+: its period's close; intraday: the last Yahoo
+   *  intraday VIX bar of the same interval) and its % change over 1 / 3 / 5 K lines; null where unavailable */
   vix?: (number | null)[]; vix_chg1?: (number | null)[]; vix_chg3?: (number | null)[]; vix_chg5?: (number | null)[];
   vix_rule?: string;
+  /** e.g. "Yahoo 5-minute VIX"; the first K line date with a VIX value (null = none) */
+  vix_source?: string; vix_from?: string | null;
   dropped_incomplete: number;
 }
 

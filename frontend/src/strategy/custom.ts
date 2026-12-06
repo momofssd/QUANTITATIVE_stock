@@ -8,8 +8,9 @@
  *   rsi  RSI (14) at or below the chosen level (default 20)
  *   div  a regular bullish RSI divergence is confirmed at t (price lower low, RSI higher low; confirmed 3 K lines
  *        after the second swing low, never back-dated - see indicators.bullishDivergences)
- *   vix  the VIX jumped: its latest known close is at least vixRise % above its close vixDays sessions earlier
- *        (daily and longer K lines: the K line's own period close; intraday: the previous session's close)
+ *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above its value vixDays K lines
+ *        earlier (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
+ *        which only covers the recent past - older K lines have no VIX and never meet the condition)
  *   sma  SMA 5, SMA 10 and SMA 20 within a fraction of ATR of each other: highest - lowest <= gap x ATR
  *        (default 0.5 ATR)
  * Combine: "all" = every chosen condition held at some K line of the last `window` K lines (1 = the same K line) and
@@ -31,7 +32,7 @@ export interface StrategyOptions {
   rsiLevel: number;
   /** SMA 5 / 10 / 20: "very close" = highest - lowest <= smaGap x ATR */
   smaGap: number;
-  /** VIX jump: at least vixRise % over vixDays sessions */
+  /** VIX jump: at least vixRise % over vixDays K lines */
   vixRise: number;
   vixDays: VixDays;
   /** take profit at close + target x ATR */
@@ -69,10 +70,12 @@ export interface Prepared {
   lower: number[]; rsi: number[];
   /** SMA 5, 10, 20 */
   sma5: number[]; sma10: number[]; sma20: number[];
-  /** VIX close known at each row and its % change over 1 / 3 / 5 sessions (NaN = unavailable) */
+  /** VIX value known at each row's close and its % change over 1 / 3 / 5 K lines (NaN = unavailable) */
   vix: number[]; vixChg: Record<VixDays, number[]>;
   /** share of rows with a VIX value (0 = the server sent none) */
   vixAvailable: number;
+  /** where the VIX comes from ("Yahoo 5-minute VIX") and the first analysed row date with a value */
+  vixSource: string; vixFrom: string | null;
   /** chart rows where a regular bullish divergence was confirmed */
   divRows: Set<number>;
   scanned: number;
@@ -97,6 +100,8 @@ export function prepare(d: StrategyInput): Prepared {
     lower: pick(lowerAll), rsi: pick(R), sma5: pick(s5), sma10: pick(s10), sma20: pick(s20), divRows, scanned: rows.length,
     vix: vixCol(d.vix), vixChg: { 1: vixCol(d.vix_chg1), 3: vixCol(d.vix_chg3), 5: vixCol(d.vix_chg5) },
     vixAvailable: rows.length ? rows.filter((i) => Number.isFinite(d.vix?.[i] ?? NaN)).length / rows.length : 0,
+    vixSource: d.vix_source ?? "VIX",
+    vixFrom: (() => { const i = rows.find((r) => Number.isFinite(d.vix?.[r] ?? NaN)); return i === undefined ? null : d.date[i]; })(),
   };
 }
 
@@ -130,7 +135,7 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
   if (k === "vix") {
     const v = p.vix[i], ch = p.vixChg[o.vixDays][i];
     if (!Number.isFinite(v)) return "no VIX data";
-    return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} over ${o.vixDays} session${o.vixDays === 1 ? "" : "s"} (≥ ${o.vixRise}%)`;
+    return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} over ${o.vixDays} K line${o.vixDays === 1 ? "" : "s"} (≥ ${o.vixRise}%)`;
   }
   for (let j = i; j >= 0; j--) if (p.divRows.has(j)) return j === i ? "confirmed on this K line" : `last one ${i - j} K lines earlier`;
   return "none in this history";

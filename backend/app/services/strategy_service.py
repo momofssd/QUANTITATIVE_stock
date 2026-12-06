@@ -5,55 +5,85 @@ server nothing but the bar download. The forming K line is never included: a sig
 
 VIX per K line, never from its future (for the "VIX jumps" entry condition):
   daily / weekly / monthly  the VIX close of the K line's own period (known by the K line's close)
-  intraday                  the previous session's VIX close (the session's own close is not known yet)
-  vix_chg{1,3,5}            % change of that close vs the VIX close 1 / 3 / 5 sessions before it
+  intraday                  the close of the last Yahoo intraday VIX bar (same interval; hourly for 4-hour K lines)
+                            that ended by the K line's close. Yahoo keeps 1m ~29 days, 5m-30m 60 days, 1h 730 days:
+                            older K lines get no VIX (the condition never holds there; vix_from says where it starts)
+  vix_chg{1,3,5}            % change of that value vs the value 1 / 3 / 5 K lines before
 """
 from __future__ import annotations
+
+import asyncio
+import logging
 
 import numpy as np
 import pandas as pd
 
 from ..core.errors import ApiError
 from ..core.timeutil import EARLIEST, et_epoch, now_et
+from ..yahoo_api import client as yahoo
 from .bars_service import TIMEFRAME_MINUTES, _load_vix, fetch_frame, warmup_days
+
+log = logging.getLogger(__name__)
 
 HISTORY_LIMIT = 5000           # completed K lines backtested (the warm-up K lines are extra)
 WARMUP = 60                    # Bollinger 20, SMA 21, RSI / ATR 14 seeds before the first backtested K line
 LOAD = WARMUP + HISTORY_LIMIT
 REGULAR_CLOSE = pd.Timedelta(hours=16)
-VIX_LOOKBACKS = (1, 3, 5)      # sessions
+VIX_LOOKBACKS = (1, 3, 5)      # K lines
+VIX_YAHOO = {"1Min": "1m", "5Min": "5m", "15Min": "15m", "30Min": "30m", "1Hour": "1h", "4Hour": "1h"}
+VIX_STALE = pd.Timedelta(days=4)   # an intraday VIX value older than this (a hole in Yahoo's data) is not used
+VIX_LABEL = {"1m": "1-minute", "5m": "5-minute", "15m": "15-minute", "30m": "30-minute", "1h": "hourly"}
 
 
-def vix_inputs(vix: pd.Series | None, session: pd.Series, tf_min: int) -> dict[str, list]:
-    """Per K line: the latest VIX close known at its close (see the module notes) and its % change over
-    VIX_LOOKBACKS sessions. None where unavailable."""
+def vix_daily_levels(vix: pd.Series | None, session: pd.Series, tf_min: int) -> np.ndarray:
+    """Daily+ K lines: the VIX close of the K line's own period (day / week / month). NaN where unavailable."""
     n = len(session)
-    keys = ["vix", *(f"vix_chg{k}" for k in VIX_LOOKBACKS)]
     if vix is None or vix.empty or n == 0:
-        return {k: [None] * n for k in keys}
-    days = pd.DatetimeIndex(session.to_numpy())
-    if tf_min < 1440:
-        pos = vix.index.searchsorted(days, side="left") - 1                 # last close BEFORE the session
-    else:
-        ends = days
-        if tf_min >= TIMEFRAME_MINUTES["1Month"]:
-            ends = ends + pd.offsets.MonthEnd(0)
-        elif tf_min >= TIMEFRAME_MINUTES["1Week"]:
-            ends = ends + pd.to_timedelta(6 - ends.dayofweek, unit="D")
-        pos = vix.index.searchsorted(ends, side="right") - 1                # the period's own last close
+        return np.full(n, np.nan)
+    ends = pd.DatetimeIndex(session.to_numpy())
+    if tf_min >= TIMEFRAME_MINUTES["1Month"]:
+        ends = ends + pd.offsets.MonthEnd(0)
+    elif tf_min >= TIMEFRAME_MINUTES["1Week"]:
+        ends = ends + pd.to_timedelta(6 - np.asarray(ends.dayofweek), unit="D")
+    pos = vix.index.searchsorted(ends, side="right") - 1
     v = vix.to_numpy(dtype=float)
+    return np.where(pos >= 0, v[np.clip(pos, 0, None)], np.nan)
 
-    def at(p: int) -> float | None:
-        return float(v[p]) if p >= 0 and np.isfinite(v[p]) else None
 
-    out: dict[str, list] = {k: [] for k in keys}
-    for p in pos:
-        now = at(p)
-        out["vix"].append(now)
-        for k in VIX_LOOKBACKS:
-            before = at(p - k) if p - k >= 0 else None
-            out[f"vix_chg{k}"].append(round((now / before - 1) * 100, 4) if now is not None and before else None)
+def vix_intraday_levels(vix: pd.Series | None, step_min: int, index_utc: pd.DatetimeIndex, tf_min: int) -> np.ndarray:
+    """Intraday K lines: the close of the last VIX bar (`step_min` long, indexed by start) that ended by the K line's
+    close. NaN before Yahoo's data starts or after a hole longer than VIX_STALE."""
+    n = len(index_utc)
+    if vix is None or vix.empty or n == 0:
+        return np.full(n, np.nan)
+    vix_end = vix.index + pd.Timedelta(minutes=step_min)
+    bar_end = index_utc.tz_convert("UTC") + pd.Timedelta(minutes=tf_min)
+    pos = vix_end.searchsorted(bar_end, side="right") - 1
+    ok = pos >= 0
+    safe = np.clip(pos, 0, None)
+    ok &= np.asarray(bar_end - vix_end[safe]) <= VIX_STALE.to_timedelta64()
+    return np.where(ok, vix.to_numpy(dtype=float)[safe], np.nan)
+
+
+def vix_inputs(levels: np.ndarray) -> dict[str, list]:
+    """Per K line: its VIX level and the % change vs the level VIX_LOOKBACKS K lines earlier. None where unavailable."""
+    out: dict[str, list] = {"vix": [round(float(x), 4) if np.isfinite(x) else None for x in levels]}
+    for k in VIX_LOOKBACKS:
+        before = np.full(len(levels), np.nan)
+        before[k:] = levels[:-k] if k < len(levels) else before[k:]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            chg = (levels / before - 1) * 100
+        out[f"vix_chg{k}"] = [round(float(x), 4) if np.isfinite(x) else None for x in chg]
     return out
+
+
+async def _load_vix_intraday(interval: str) -> pd.Series | None:
+    """Intraday VIX from Yahoo, or None if unavailable (the backtest still runs; the VIX condition never holds)."""
+    try:
+        return await asyncio.to_thread(yahoo.fetch_vix_intraday, interval)
+    except Exception as exc:  # noqa: BLE001 - VIX is optional
+        log.warning("intraday VIX unavailable: %s", exc)
+        return None
 
 
 def bar_end(index_utc: pd.DatetimeIndex, session: pd.Series, tf_min: int) -> pd.DatetimeIndex:
@@ -65,7 +95,7 @@ def bar_end(index_utc: pd.DatetimeIndex, session: pd.Series, tf_min: int) -> pd.
     if tf_min >= TIMEFRAME_MINUTES["1Month"]:
         days = days + pd.offsets.BMonthEnd(0)
     elif tf_min >= TIMEFRAME_MINUTES["1Week"]:
-        days = days + pd.to_timedelta((4 - days.dayofweek).clip(min=0), unit="D")
+        days = days + pd.to_timedelta(np.clip(4 - np.asarray(days.dayofweek), 0, None), unit="D")
     return (days + REGULAR_CLOSE).tz_localize("America/New_York")
 
 
@@ -86,9 +116,17 @@ async def strategy_data(symbol: str, tf: str, extended: bool) -> dict:
     if df.empty:
         raise ApiError(404, f"No completed {tf} bars for {symbol} yet.")
     df, session = df.iloc[-LOAD:], session.iloc[-LOAD:]
-    vix = vix_inputs(await _load_vix(pd.Timestamp(session.iloc[0]) - pd.Timedelta(days=15)), session, tf_min)
     et = df.index.tz_convert("America/New_York")
     fmt = "%Y-%m-%d %H:%M" if intraday else "%Y-%m-%d"
+    if intraday:
+        yi = VIX_YAHOO[tf]
+        levels = vix_intraday_levels(await _load_vix_intraday(yi), yahoo.VIX_INTRADAY[yi], df.index, tf_min)
+        vix_source = f"Yahoo {VIX_LABEL[yi]} VIX"
+    else:
+        levels = vix_daily_levels(await _load_vix(pd.Timestamp(session.iloc[0]) - pd.Timedelta(days=15)), session, tf_min)
+        vix_source = "Yahoo daily VIX"
+    have = np.flatnonzero(np.isfinite(levels))
+    vix = vix_inputs(levels)
     return {
         "symbol": symbol, "timeframe": tf, "extended": bool(extended and intraday), "intraday": intraday,
         "limit": HISTORY_LIMIT,
@@ -97,6 +135,8 @@ async def strategy_data(symbol: str, tf: str, extended: bool) -> dict:
         "open": [float(v) for v in df["open"]], "high": [float(v) for v in df["high"]],
         "low": [float(v) for v in df["low"]], "close": [float(v) for v in df["close"]],
         **vix,
-        "vix_rule": "previous session's VIX close" if intraday else "VIX close of the K line's own period",
+        "vix_rule": "last VIX close by the K line's close" if intraday else "VIX close of the K line's own period",
+        "vix_source": vix_source,
+        "vix_from": et[have[0]].strftime(fmt) if len(have) else None,
         "dropped_incomplete": dropped,
     }

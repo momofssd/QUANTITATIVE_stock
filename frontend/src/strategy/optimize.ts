@@ -2,7 +2,7 @@
  * Optimal simulation: every combination of
  *   entry conditions  each subset of the five, with "all must be met" and "any one", and each condition's level:
  *                     band break by the low / close; RSI <= 15 / 20 / 25 / 30; SMA spread <= 0.25 / 0.5 / 1 ATR;
- *                     VIX +10 / 15 / 20 / 30% over 1 / 3 / 5 sessions (the divergence has no level)
+ *                     VIX +10 / 15 / 20 / 30% over 1 / 3 / 5 K lines (the divergence has no level)
  *   exits             take profit x stop x max hold
  * buying at the signal K line's close. Kept as the user set them (not searched): the "all" window and the max
  * shares held.

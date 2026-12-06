@@ -1,5 +1,6 @@
-"""Yahoo Finance daily data: the VIX line on the chart (fetch_vix) and total-return closes for the Portfolio
-Strategy page (fetch_total_return).
+"""Yahoo Finance data: daily VIX (fetch_vix: the chart's VIX line, daily+ strategy backtests), intraday VIX
+(fetch_vix_intraday: intraday strategy backtests) and total-return closes for the Portfolio Strategy page
+(fetch_total_return).
 
 yfinance is synchronous, so callers run these in a worker thread. Results are cached in memory.
 """
@@ -45,6 +46,55 @@ def fetch_vix(start: str) -> pd.Series:
         series.index = pd.to_datetime(series.index).tz_localize(None).normalize().as_unit("ns")
         series = series.sort_index()
         _vix_cache.update(at=time.time(), start=start, series=series)
+        return series.copy()
+
+
+VIX_INTRADAY_TTL = 5 * 60  # seconds
+VIX_INTRADAY = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}   # Yahoo interval -> minutes
+_VIX_PERIOD = {"5m": "60d", "15m": "60d", "30m": "60d", "1h": "730d"}  # all Yahoo serves of each
+_vix_intraday_cache: dict[str, tuple[float, pd.Series]] = {}
+
+
+def _vix_download(**kw) -> pd.Series:
+    import yfinance as yf
+
+    raw = yf.download(VIX_TICKER, auto_adjust=False, progress=False, threads=False, **kw)
+    if raw is None or raw.empty or "Close" not in raw:
+        return pd.Series(dtype=float)
+    close = raw["Close"]
+    if isinstance(close, pd.DataFrame):
+        close = close.iloc[:, 0]
+    return close.dropna().astype(float)
+
+
+def fetch_vix_intraday(interval: str) -> pd.Series:
+    """Intraday ^VIX closes at one of VIX_INTRADAY's intervals, indexed by bar START (tz-aware UTC), as far back as
+    Yahoo serves them: 1m ~29 days (fetched 7 days at a time), 5m / 15m / 30m 60 days, 1h 730 days. Includes Cboe's
+    early session (from ~3:15 ET).
+
+    Cached per interval for VIX_INTRADAY_TTL. Raises ApiError(502) if Yahoo is unreachable or returns nothing.
+    """
+    with _vix_lock:
+        hit = _vix_intraday_cache.get(interval)
+        if hit is not None and time.time() - hit[0] < VIX_INTRADAY_TTL:
+            return hit[1].copy()
+        try:
+            if interval == "1m":
+                today = pd.Timestamp.now("UTC").normalize()
+                parts = [_vix_download(interval="1m", start=(today - pd.Timedelta(days=d)).strftime("%Y-%m-%d"),
+                                       end=(today - pd.Timedelta(days=d - 7 - (d == 7))).strftime("%Y-%m-%d"))
+                         for d in (28, 21, 14, 7)]               # the last chunk ends tomorrow: includes today
+                series = pd.concat(parts) if parts else pd.Series(dtype=float)
+            else:
+                series = _vix_download(interval=interval, period=_VIX_PERIOD[interval])
+        except Exception as exc:  # noqa: BLE001 - network / parsing issues inside yfinance
+            raise ApiError(502, f"Yahoo Finance request failed: {exc}") from exc
+        if series.empty:
+            raise ApiError(502, f"Yahoo Finance returned no {interval} VIX data.")
+        idx = pd.DatetimeIndex(series.index)
+        series.index = (idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")).as_unit("ns")
+        series = series[~series.index.duplicated(keep="last")].sort_index()
+        _vix_intraday_cache[interval] = (time.time(), series)
         return series.copy()
 
 

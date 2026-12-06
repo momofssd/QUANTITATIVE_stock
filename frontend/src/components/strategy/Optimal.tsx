@@ -17,13 +17,13 @@ const BY: [RankBy, string, string][] = [
   ["avg", "Average return per buy", "every buy, lots still held valued at the period's last close"],
 ];
 
-/** A condition with its level: "BB (low)", "RSI ≤ 25", "SMA ≤ 0.5 ATR", "VIX +15% / 1 day". */
+/** A condition with its level: "BB (low)", "RSI ≤ 25", "SMA ≤ 0.5 ATR", "VIX +15% / 1 K". */
 function condWithLevel(k: CondKey, x: Candidate): string {
   const L = x.levels;
   if (k === "bb") return `BB (${L.bbPrice})`;
   if (k === "rsi") return `RSI ≤ ${L.rsiLevel}`;
   if (k === "sma") return `SMA ≤ ${L.smaGap} ATR`;
-  if (k === "vix") return `VIX +${L.vixRise}% / ${L.vixDays} day${L.vixDays === 1 ? "" : "s"}`;
+  if (k === "vix") return `VIX +${L.vixRise}% / ${L.vixDays} K`;
   return COND_SHORT[k];
 }
 const condText = (x: Candidate) => x.conds.map((k) => condWithLevel(k, x)).join(x.combine === "all" ? " + " : " or ");
@@ -98,7 +98,7 @@ export function OptimalPanel({ r, o, timeframe, stale, onApply, onClose }: Props
         and checked on the <b>check period</b> {r.check.start} → {r.check.end} ({r.check.k.toLocaleString()} K lines), which the ranking never saw.
         Condition setups: every subset of the conditions, "all must be met" and "any one", at every level: band break by the
         {" "}{L.bbPrice.join(" / ")}; RSI ≤ {L.rsiLevel.join(" / ")}; SMA spread ≤ {L.smaGap.join(" / ")} ATR; VIX +{L.vixRise.join(" / ")}% over
-        {" "}{L.vixDays.join(" / ")} sessions. Your settings, not searched: "all" within <b>{r.fixed.window === 1 ? "the same K line" : `the last ${r.fixed.window} K lines`}</b>,
+        {" "}{L.vixDays.join(" / ")} K lines. Your settings, not searched: "all" within <b>{r.fixed.window === 1 ? "the same K line" : `the last ${r.fixed.window} K lines`}</b>,
         max shares held <b>{r.fixed.maxLots === null ? "no limit" : r.fixed.maxLots}</b>.
         {" "}{r.scored.toLocaleString()} combinations made distinct buys (setups with exactly the same buys are scored once);
         {" "}{view.ranked.toLocaleString()} had at least {view.min} sold trades (in at least {OPT_MIN_TRADES} separate episodes) in the search period and are ranked.
