@@ -24,7 +24,7 @@ const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   rsi: "RSI (14) at or below the level; optionally also when it turns back up after staying low (≤ 30 / 35 / 40) for several K lines in a row",
   div: (o) => `two successive swing lows 5–60 K lines apart: price lower low, RSI higher low. A swing low is below the ${o.divSwing} K lines before it and not above the ${o.divSwing} after it (confirmed ${o.divSwing} K lines after the low)`,
   sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below) and the close near the Bollinger band's middle (SMA 20)",
-  vix: "the VIX at the K line's close is at least the margin above its value 1, 3 or 5 K lines earlier (intraday: VIX of the same interval)",
+  vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
 };
 
 function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Partial<StrategyOptions>) => void }) {
@@ -89,8 +89,8 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
     <span className="cs-params">
       <Seg label="VIX increase at least" value={o.vixRise} onChange={(v) => set({ vixRise: v })}
         options={[[10, "+10%"], [15, "+15%"], [20, "+20%"], [30, "+30%"]]} />
-      <Seg label="Over K lines" value={o.vixDays} onChange={(v) => set({ vixDays: v })}
-        options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3"], [5, "5"]]} />
+      <Seg label="Above the average of the previous K lines" value={o.vixDays} onChange={(v) => set({ vixDays: v })}
+        options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3", "vs the average VIX of the previous 3 K lines"], [5, "5", "vs the average VIX of the previous 5 K lines"]]} />
     </span>
   );
   return (
@@ -216,8 +216,9 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
 
       <div className="bt-bar">
         <Ctl label="Take profit, each lot">
-          <Seg label="Target" value={o.target} onChange={(v) => set({ target: v })}
-            options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [2.5, "+2.5"], [3, "+3"]]} />
+          <Seg<number | null> label="Target" value={o.target} onChange={(v) => set({ target: v })}
+            options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [2.5, "+2.5"], [3, "+3"],
+              [null, "Indefinite", "no take profit: a lot is sold only by its stop or max hold; otherwise it is still held"]]} />
         </Ctl>
         <Ctl label={`Max hold, each lot · ${o.hold === null ? "until take profit / stop" : spanText(timeframe, o.hold)}`}>
           <Seg<number | null> label="Time exit" value={o.hold} onChange={(v) => set({ hold: v })}

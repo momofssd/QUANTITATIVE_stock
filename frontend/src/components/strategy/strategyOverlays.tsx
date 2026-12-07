@@ -15,6 +15,8 @@ import { price } from "../../lib/format";
 import { COND_LABEL, condsAt, condValue, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
 const COLORS = { buy: "#368727", win: "#368727", loss: "#c8102e", open: "#b7791f" };
+/** " · TP 123.45" (nothing when there is no take profit) */
+const tpPart = (t: number | null) => (t === null ? "" : ` · TP ${price(t)}`);
 const ret = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)}%`;
 
 export interface Overlays { markers: ChartMarker[] }
@@ -36,7 +38,7 @@ function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], tr
   }
   for (const t of trades) {
     lines.push(t.reason === "open"
-      ? `Held: ${ret(t.net)} so far · TP ${price(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}`
+      ? `Held: ${ret(t.net)} so far${tpPart(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}`
       : `Sold ${c.date[t.exit]} ${ret(t.net)} · ${EXIT_WORD[t.reason] ?? t.reason} · ${t.exit - t.entry} K lines`);
   }
   return lines;
@@ -58,7 +60,7 @@ export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlay
       // a buy on the latest K line: its levels are what to act on now
       const t = buys[buys.length - 1], now = i === last && t.reason === "open";
       markers.push({ time: c.time[i], position: "belowBar", shape: "arrowUp", color: COLORS.buy, id: `buy-${i}`,
-        text: now ? `Buy · TP ${price(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}` : "Buy",
+        text: now ? `Buy${tpPart(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}` : "Buy",
         tip: buyTip(p, res, i, [...new Set(buys.flatMap((b) => b.fired))], buys) });
     }
     const sells = list.filter((x) => x.role === "sell").map((x) => x.trade);
@@ -76,6 +78,6 @@ export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlay
   }
   if (res.pending) markers.push({ time: c.time[last], position: "belowBar", shape: "arrowUp", color: COLORS.buy, size: 2, id: "buy-next",
     tip: [...buyTip(p, res, last, [], []), "Buys at the next open"],
-    text: `Buy next open · TP ${price(res.pending.target)}${res.pending.stop !== null ? ` · SL ${price(res.pending.stop)}` : ""}` });
+    text: `Buy next open${tpPart(res.pending.target)}${res.pending.stop !== null ? ` · SL ${price(res.pending.stop)}` : ""}` });
   return { markers };
 }

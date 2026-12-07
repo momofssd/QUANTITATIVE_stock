@@ -46,7 +46,7 @@ export function salesOf(closed: TradeCore[]): { n: number; wins: number } {
 /** One simulated trade. */
 export interface TradeCore {
   signal: number; entry: number; exit: number;      // chart indices (exit = last K line seen for an open trade)
-  entry_price: number; exit_price: number; target: number; stop: number | null;
+  entry_price: number; exit_price: number; target: number | null; stop: number | null;
   reason: ExitReason;
   net: number;                                      // return, sell / buy - 1 (0.012 = +1.2%)
   pnl: number;                                      // money made on the trade's shares: (sell - buy) x shares

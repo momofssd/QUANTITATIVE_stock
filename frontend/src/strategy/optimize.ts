@@ -1,7 +1,7 @@
 /**
  * Exit optimizer: keeps the entry rules exactly as set (conditions, levels, "all" window, buy at, size of each buy,
  * max lots held, selling order) and tries every exit the panel offers:
- *   take profit  OPT_TARGETS x ATR    stop  OPT_STOPS x ATR (or none)    max hold  OPT_HOLDS K lines (or indefinite)
+ *   take profit  OPT_TARGETS x ATR (or none)    stop  OPT_STOPS x ATR (or none)    max hold  OPT_HOLDS K lines (or indefinite)
  *
  * Goal: the highest ROI on capital used (profit, sold + held, / the most money tied up in lots at once) among the
  * exits whose total profit is at least KEEP_PROFIT of the best total profit found.
@@ -14,7 +14,7 @@
 import { bookTrades, moneyOf, signalsOf, spanRows, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
-export const OPT_TARGETS = [1, 1.5, 2, 2.5, 3];
+export const OPT_TARGETS: (number | null)[] = [1, 1.5, 2, 2.5, 3, null];
 export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3];
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
 export const SEARCH_SHARE = 0.7;
@@ -23,7 +23,7 @@ export const KEEP_PROFIT = 0.9;
 /** fewer buys than this in a period: too few to judge */
 export const MIN_BUYS = 10;
 
-export interface Exit { target: number; stop: number | null; hold: number | null }
+export interface Exit { target: number | null; stop: number | null; hold: number | null }
 
 /** One exit's money in one period. */
 export interface ExitScore {
@@ -63,8 +63,10 @@ export function cut(c: Bars, b: number): Bars {
   };
 }
 
-const exitsGrid = (): Exit[] =>
-  OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold }))));
+/** Every combination, except no take profit + no stop + indefinite hold: it never sells (buy and hold every lot). */
+export const exitsGrid = (): Exit[] =>
+  OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold }))))
+    .filter((x) => x.target !== null || x.stop !== null || x.hold !== null);
 
 export const sameExit = (a: Exit, b: Exit) => a.target === b.target && a.stop === b.stop && a.hold === b.hold;
 export const applyExit = (o: StrategyOptions, x: Exit): StrategyOptions => ({ ...o, target: x.target, stop: x.stop, hold: x.hold });

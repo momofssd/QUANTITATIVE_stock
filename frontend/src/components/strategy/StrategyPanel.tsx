@@ -161,7 +161,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
                   {q.met ? "✓" : q.recent && o.combine === "all" ? "◐" : "✗"} {COND_SHORT[q.key]} <small>({q.now})</small>
                 </span>
               ))}
-              {res.pending && <> · buy at the next open; target {price(res.pending.target)}{res.pending.stop !== null ? `, stop ${price(res.pending.stop)}` : ""}.</>}
+              {res.pending && <> · buy at the next open; target {res.pending.target === null ? "none" : price(res.pending.target)}{res.pending.stop !== null ? `, stop ${price(res.pending.stop)}` : ""}.</>}
             </div>
 
             {a && a.trades > 0 && (
@@ -277,8 +277,9 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
           or max hold hit by any lot held sells every lot held, at that K line and price (a lot bought at that K line's open is
           included, one bought at its close is not); their other levels are dropped and the next buy starts a new position.
           Within one K line the order is assumed: a gap at the open, then a stop, then a take profit, then the close.</>} A lot: buy at the
-          {o.entry === "next_open" ? " next K line's open" : " signal K line's close"}; sell when the high reaches
-          close + {o.target} × ATR{o.stop !== null ? `, or the low reaches close − ${o.stop} × ATR (stop; both in one K line count as the stop)` : ""};
+          {o.entry === "next_open" ? " next K line's open" : " signal K line's close"}; {o.target !== null
+            ? ` sell when the high reaches close + ${o.target} × ATR${o.stop !== null ? `, or the low reaches close − ${o.stop} × ATR (stop; both in one K line count as the stop)` : ""};`
+            : o.stop !== null ? ` no take profit: sell when the low reaches close − ${o.stop} × ATR (stop);` : " no take profit and no stop;"}
           a gap through a level fills at the open; otherwise {o.hold === null ? "it is held (no time limit)" : `at the close of the ${o.hold}th K line`}. Every K line where the
           entry rules fire is a buy of {sizeText(o)} - the take profit, stop, max hold and buy-at settings never add, remove
           or move a buy, they only decide when each lot is sold and what it returned; several lots may be held at once.
@@ -374,7 +375,7 @@ function HeldLots({ r, dates }: { r: StrategyResult; dates: string[] }) {
                   <td className="l">{t.fired.map((k) => COND_SHORT[k]).join(" + ")}</td>
                   <td className="l">{dates[t.entry]}</td><td>{price(t.entry_price)}</td><td>{qtyText(t.qty)}</td><td>{m.end - t.entry + 1}</td><td>{price(m.close)}</td>
                   <td className={cls(pnl)}>{usd(pnl)}</td><td><b className={cls(pnl)}>{sp(m.close / t.entry_price - 1)}</b></td>
-                  <td title="sold when the high reaches it">{price(t.target)}<small className="op-sub">{away(t.target)} from now</small></td>
+                  <td title="sold when the high reaches it">{t.target === null ? "None" : <>{price(t.target)}<small className="op-sub">{away(t.target)} from now</small></>}</td>
                   <td title="sold when the low reaches it">{t.stop === null ? "None" : <>{price(t.stop)}<small className="op-sub">{away(t.stop)} from now</small></>}</td>
                   <td>{left === null ? "Indefinite" : `${left} K line${left === 1 ? "" : "s"}`}</td>
                 </tr>
@@ -405,9 +406,9 @@ export function StrategyStrip({ res, dates, onOpen }: { res: StrategyResult; dat
         ) : (
           <span className="es-state"><i>■</i> Nothing held · waiting for the entry rules</span>
         )}
-        {pend && <span className="es-meta">take profit {price(pend.target)}{pend.stop !== null ? ` · cut loss ${price(pend.stop)}` : " · no cut loss"}</span>}
+        {pend && <span className="es-meta">take profit {pend.target === null ? "none" : price(pend.target)}{pend.stop !== null ? ` · cut loss ${price(pend.stop)}` : " · no cut loss"}</span>}
         {fresh.length > 0 && (
-          <span className="es-meta">bought at the close {price(fresh[0].entry_price)} · take profit <b className="up">{price(fresh[0].target)}</b>
+          <span className="es-meta">bought at the close {price(fresh[0].entry_price)} · take profit {fresh[0].target === null ? "none" : <b className="up">{price(fresh[0].target)}</b>}
             {" "}· cut loss {fresh[0].stop !== null ? <b className="down">{price(fresh[0].stop)}</b> : "none"}</span>
         )}
         {open.length > 0 && (

@@ -12,7 +12,8 @@ import { cls, sp, usd } from "./ui";
 
 const holdText = (h: number | null) => (h === null ? "Indefinite" : `${h} K`);
 const stopText = (s: number | null) => (s === null ? "None" : `${s} ATR`);
-const exitText = (x: Exit) => `take profit +${x.target} ATR · stop ${stopText(x.stop).toLowerCase()} · max hold ${holdText(x.hold).toLowerCase()}`;
+const tpText = (t: number | null) => (t === null ? "Indefinite" : `+${t} ATR`);
+const exitText = (x: Exit) => `take profit ${tpText(x.target).toLowerCase()} · stop ${stopText(x.stop).toLowerCase()} · max hold ${holdText(x.hold).toLowerCase()}`;
 
 function Cells({ s, check }: { s: ExitScore; check?: boolean }) {
   return (
@@ -32,7 +33,7 @@ function Row({ x, rank, o, note, onApply }: { x: ExitRow; rank: number | null; o
   return (
     <tr className={`${on ? "op-on" : ""}${note ? " op-cur" : ""}`}>
       <td>{rank ?? "—"}</td>
-      <td className="l">+{x.target} ATR{note && <small className="op-sub">{note}</small>}</td>
+      <td className="l">{tpText(x.target)}{note && <small className="op-sub">{note}</small>}</td>
       <td>{stopText(x.stop)}</td><td>{holdText(x.hold)}</td>
       <Cells s={x.search} />
       <Cells s={x.check} check />
@@ -65,7 +66,7 @@ export function OptimalPanel({ r, o, stale, onApply, onClose }: Props) {
     <div className="op-box" id="optimal">
       <div className="op-head">
         <b>Exit optimizer</b>
-        <span className="op-meta">{n} exits: {OPT_TARGETS.length} take profits × {OPT_STOPS.length} stops × {OPT_HOLDS.length} max holds · your entry rules unchanged · {(r.ms / 1000).toFixed(1)} s</span>
+        <span className="op-meta">{n} exits: {OPT_TARGETS.length} take profits × {OPT_STOPS.length} stops × {OPT_HOLDS.length} max holds, less the one that never sells · your entry rules unchanged · {(r.ms / 1000).toFixed(1)} s</span>
         <button className="link op-close" onClick={onClose} aria-label="Close the exit optimizer">Close ✕</button>
       </div>
       <p className="op-note">

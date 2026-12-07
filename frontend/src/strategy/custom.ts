@@ -11,8 +11,8 @@
  *   div  a regular bullish RSI divergence is confirmed at t (price lower low, RSI higher low; swing lows of divSwing
  *        (2-5) K lines on each side, confirmed divSwing K lines after the second swing low, never back-dated - see
  *        indicators.bullishDivergences)
- *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above its value vixDays K lines
- *        earlier (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
+ *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above the average of the previous vixDays K
+ *        lines' VIX (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
  *        which only covers the recent past - older K lines have no VIX and never meet the condition)
  *   sma  SMA 5 and SMA 10 within a fraction of ATR of each other: |SMA 5 - SMA 10| <= gap x ATR; with smaTrend N
  *        also SMA 5 above SMA 10 on each of the last N K lines (t included): a pullback that has not crossed below;
@@ -65,7 +65,7 @@ export interface StrategyOptions {
   /** bullish divergence: K lines on each side of a swing low; it is confirmed that many K lines after the low */
   divSwing: DivSwing;
   /** take profit at close + target x ATR */
-  target: number;
+  target: number | null;     // null = indefinite: only the stop / max hold sells
   /** time exit: the close of the hold-th K line after the signal */
   hold: number | null;     // null = indefinite: only the take profit / stop sells
   entry: "next_open" | "close";
@@ -91,7 +91,7 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, div: true, sma: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 20, rsiStay: null, rsiStayTop: 35,
-  smaGap: 0.25, smaTrend: 20, smaMid: null, vixRise: 10, vixDays: 3, divSwing: 2, target: 3, hold: 40, entry: "close", stop: null,
+  smaGap: 0.25, smaTrend: 20, smaMid: null, vixRise: 20, vixDays: 5, divSwing: 2, target: 3, hold: 40, entry: "close", stop: null,
   maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo",
 };
 
@@ -118,7 +118,9 @@ export interface Prepared {
   /** the Bollinger band's middle line: SMA 20 of the closes */
   mid: number[];
   /** VIX value known at each row's close and its % change over 1 / 3 / 5 K lines (NaN = unavailable) */
-  vix: number[]; vixChg: Record<VixDays, number[]>;
+  vix: number[];
+  /** per N: % the VIX is above the average of the previous N K lines' VIX (NaN = one of them unavailable) */
+  vixChg: Record<VixDays, number[]>;
   /** share of rows with a VIX value (0 = the server sent none) */
   vixAvailable: number;
   /** where the VIX comes from ("Yahoo 5-minute VIX") and the first analysed row date with a value */
@@ -126,6 +128,21 @@ export interface Prepared {
   /** chart rows where a regular bullish divergence was confirmed, per swing length */
   divRows: Record<DivSwing, Set<number>>;
   scanned: number;
+}
+
+/** % each VIX value is above the average of the previous n values (NaN when any of them is missing). */
+function vixVsAvg(vix: (number | null)[] | undefined, n: number): number[] {
+  if (!vix) return [];
+  return vix.map((v, i) => {
+    if (v === null || !Number.isFinite(v) || i < n) return NaN;
+    let sum = 0;
+    for (let j = i - n; j < i; j++) {
+      const x = vix[j];
+      if (x === null || !Number.isFinite(x)) return NaN;
+      sum += x;
+    }
+    return (v / (sum / n) - 1) * 100;
+  });
 }
 
 export function prepare(d: StrategyInput): Prepared {
@@ -152,7 +169,7 @@ export function prepare(d: StrategyInput): Prepared {
     lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R), sma5: pick(s5), sma10: pick(s10), mid: pick(s20),
     sma5Above: Object.fromEntries(SMA_TRENDS.map((k) => [k, Uint8Array.from(rows, (i) => (above[i] >= k ? 1 : 0))])),
     divRows, scanned: rows.length,
-    vix: vixCol(d.vix), vixChg: { 1: vixCol(d.vix_chg1), 3: vixCol(d.vix_chg3), 5: vixCol(d.vix_chg5) },
+    vix: vixCol(d.vix), vixChg: { 1: vixCol(vixVsAvg(d.vix, 1)), 3: vixCol(vixVsAvg(d.vix, 3)), 5: vixCol(vixVsAvg(d.vix, 5)) },
     vixAvailable: rows.length ? rows.filter((i) => Number.isFinite(d.vix?.[i] ?? NaN)).length / rows.length : 0,
     vixSource: d.vix_source ?? "VIX",
     vixFrom: (() => { const i = rows.find((r) => Number.isFinite(d.vix?.[r] ?? NaN)); return i === undefined ? null : d.date[i]; })(),
@@ -214,7 +231,7 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
   if (k === "vix") {
     const v = p.vix[i], ch = p.vixChg[o.vixDays][i];
     if (!Number.isFinite(v)) return "no VIX data";
-    return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} over ${o.vixDays} K line${o.vixDays === 1 ? "" : "s"} (≥ ${o.vixRise}%)`;
+    return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} vs the average of the previous ${o.vixDays === 1 ? "K line" : `${o.vixDays} K lines`} (≥ ${o.vixRise}%)`;
   }
   const div = p.divRows[o.divSwing];
   for (let j = i; j >= 0; j--) if (div.has(j)) return j === i ? "confirmed on this K line" : `last one ${i - j} K lines earlier`;
@@ -252,7 +269,7 @@ export interface StrategyResult {
    *  (skipped). Take profit / stop / max hold / buy at only decide each sell and its return */
   signals: number; skipped: number; buys: number; trades: StrategyTrade[];
   /** the rules fired on the latest completed K line and "buy at" is the next open: that buy happens next */
-  pending: { target: number; stop: number | null } | null;
+  pending: { target: number | null; stop: number | null } | null;
   all: BtStats | null; halves: [BtStats | null, BtStats | null]; years: YearRow[];
   /** money (each buy sized by the options): closed trades' profit summed at their sells vs holding what one buy
    *  would get at the range's first close */
@@ -289,7 +306,7 @@ export interface StrategyResult {
   range: { start: string; end: string; k: number; clipped: boolean; whole: boolean };
   verdict: { ok: boolean; label: string; text: string };
   /** the latest completed K line */
-  latest: { state: "qualified" | "closer" | "far"; date: string; conds: CondNow[]; target: number; stop: number | null };
+  latest: { state: "qualified" | "closer" | "far"; date: string; conds: CondNow[]; target: number | null; stop: number | null };
   counts: Record<CondKey, number>;
 }
 
@@ -409,13 +426,13 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     const fired = fires(i);
     if (!fired.length) continue;
     signals++;
-    const tp = c.close[i] + o.target * c.atr[i], sl = o.stop === null ? null : c.close[i] - o.stop * c.atr[i];
+    const tp = o.target === null ? null : c.close[i] + o.target * c.atr[i], sl = o.stop === null ? null : c.close[i] - o.stop * c.atr[i];
     const e = o.entry === "next_open" ? i + 1 : i;
     if (sellAll && first && (o.entry === "close" ? first.exit <= e : first.exit < e)) settle();
     if (o.maxLots !== null && (sellAll ? group.length : heldAt(e)) >= o.maxLots) { skipped++; continue; }
     if (e > last) { pending = { target: tp, stop: sl }; continue; }
     const px = o.entry === "next_open" ? c.open[e] : c.close[i];
-    const s = simulate(series, i, e, px, tp, sl, o.entry === "close");
+    const s = simulate(series, i, e, px, tp ?? Infinity, sl, o.entry === "close");
     // opened beyond a level: bought and sold at that open (no gain, no loss) - the decision still counts
     const sim = typeof s === "string" ? { exit: e, price: px, reason: (s === "gap_above" ? "target" : "stop") as ExitReason } : s;
     const qty = qtyAt(o, px);
@@ -475,16 +492,17 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
 
   const rows = Array.from({ length: hi - lo + 1 }, (_, q) => lo + q);
   const half = lo + Math.floor(rows.length / 2);
-  const all = stats(series, trades, rows, so, o.target, 11, q);
+  const mult = o.target ?? Infinity;      // no take profit: a level never reached
+  const all = stats(series, trades, rows, so, mult, 11, q);
   const halves: StrategyResult["halves"] = [
-    stats(series, trades.filter((t) => t.signal < half), rows.filter((i) => i < half), so, o.target, 12, q),
-    stats(series, trades.filter((t) => t.signal >= half), rows.filter((i) => i >= half), so, o.target, 13, q),
+    stats(series, trades.filter((t) => t.signal < half), rows.filter((i) => i < half), so, mult, 12, q),
+    stats(series, trades.filter((t) => t.signal >= half), rows.filter((i) => i >= half), so, mult, 13, q),
   ];
   const intraday = c.date[0].length > 10;     // "YYYY-MM-DD HH:MM": split by month, daily and longer by year
   const yearOf = (i: number) => c.date[i].slice(0, intraday ? 7 : 4);
   const years: YearRow[] = [...new Set(rows.map(yearOf))].flatMap((y, j) => {
     const ry = rows.filter((i) => yearOf(i) === y);
-    const s = stats(series, trades.filter((t) => yearOf(t.signal) === y), ry, so, o.target, 100 + j, q);
+    const s = stats(series, trades.filter((t) => yearOf(t.signal) === y), ry, so, mult, 100 + j, q);
     return s ? [{ year: y, s }] : [];
   });
 
@@ -513,7 +531,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const closer = o.combine === "any" ? condNow.some((q) => q.near) : chosen.length > 0 && score >= chosen.length - 1;
   const latest: StrategyResult["latest"] = {
     state: firedNow ? "qualified" : closer ? "closer" : "far", date: c.date[last], conds: condNow,
-    target: c.close[last] + o.target * a, stop: o.stop === null ? null : c.close[last] - o.stop * a,
+    target: o.target === null ? null : c.close[last] + o.target * a, stop: o.stop === null ? null : c.close[last] - o.stop * a,
   };
 
   const closed = trades.filter((t) => t.reason !== "open"), open = trades.filter((t) => t.reason === "open");
