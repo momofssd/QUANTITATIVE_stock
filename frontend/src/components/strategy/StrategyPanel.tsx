@@ -205,7 +205,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
                   <Tile label={a.sales ? "Win rate, per sale" : "Win rate"}
                     value={a.sales || a.judged.won + a.judged.lost ? pct(a.win_rate, 0) : "—"}
                     sub={a.sales ? `${a.sales.wins} of ${a.sales.n} sales made money · ${pct(a.lot_win_rate, 0)} of buys won`
-                      : `${a.judged.won} won · ${a.judged.lost} lost${a.judged.pending ? ` · ${a.judged.pending} held ≤ ${WIN_WITHIN} K lines, not counted yet` : ""}`} />
+                      : `${a.judged.won} won · ${a.judged.lost} lost${a.judged.pending ? ` · ${a.judged.pending} held < ${WIN_WITHIN} K lines, not counted yet` : ""}`} />
                   <Tile label="Average return per trade" value={sp(a.avg)} tone={cls(a.avg)} sub={a.ci ? `95%: ${sp(a.ci[0])} to ${sp(a.ci[1])}` : "interval: too few episodes"} />
                   <Tile label="Edge vs random entry" value={sp(edge)} tone={cls(edge)} sub={a.base ? `random entry ${sp(a.base.avg)}` : undefined} />
                   <Tile label="Average win / loss" value={`${sp(a.avg_win, 1)} / ${sp(a.avg_loss, 1)}`} sub={a.profit_factor === null ? undefined : `profit factor ${a.profit_factor.toFixed(2)}`} />
@@ -342,7 +342,9 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
  *  chart's selected date range. */
 function SideSummary({ r }: { r: StrategyResult }) {
   const a = r.all && r.all.trades ? r.all : null, m = r.money;
-  const judged = a ? (a.sales ? a.sales.n : a.judged.won + a.judged.lost) : 0;
+  // the win rate counts held lots too (judged at their 40th close), so it can exist with nothing sold
+  const w = r.all;
+  const judged = w ? (w.sales ? w.sales.n : w.judged.won + w.judged.lost) : 0;
   return (
     <div className="side-sum" role="status" aria-label="Strategy backtest results, the chart's date range">
       <div className="side-sum-h">
@@ -352,8 +354,9 @@ function SideSummary({ r }: { r: StrategyResult }) {
       <div className="side-sum-grid">
         <Tile label="Trades" value={r.buys.toLocaleString()}
           sub={`${(a?.trades ?? 0).toLocaleString()} sold · ${m.held} held${r.skipped ? ` · ${r.skipped} skipped` : ""}`} />
-        <Tile label={a?.sales ? "Win rate, per sale" : "Win rate"} value={a && judged ? pct(a.win_rate, 0) : "—"}
-          sub={a ? (a.sales ? `${a.sales.wins} of ${a.sales.n} sales` : `${a.judged.won} won · ${a.judged.lost} lost`) : "no trades sold"} />
+        <Tile label={w?.sales ? "Win rate, per sale" : "Win rate"} value={w && judged ? pct(w.win_rate, 0) : "—"}
+          sub={!w ? "no buys" : w.sales ? `${w.sales.wins} of ${w.sales.n} sales`
+            : `${w.judged.won} won · ${w.judged.lost} lost${w.judged.pending ? ` · ${w.judged.pending} too new` : ""}`} />
         <Tile label="Avg return / trade" value={a ? sp(a.avg) : "—"} tone={a ? cls(a.avg) : undefined}
           sub={a?.base ? `random entry ${sp(a.base.avg)}` : undefined} />
         <Tile label="Realized P/L" value={usd(m.realized)} tone={cls(m.realized)} sub={`${sizeText(r.options)} at every buy`} />
@@ -402,7 +405,7 @@ function Compare({ sel, ten, dates, timeframe }: { sel: StrategyResult; ten: Str
         <tbody>
           {row("Buys", (r) => <>{r.buys.toLocaleString()}{r.skipped ? <small className="op-sub">{r.skipped} signals skipped (max held)</small> : null}</>)}
           {row("Sold (closed trades)", (_, s) => (s ? `${s.trades} (${s.clusters} episode${s.clusters === 1 ? "" : "s"})` : "0"))}
-          {row(sel.options.sellOrder === "all" ? "Win rate, per sale (buys won)" : "Win rate", (_, s) => (s ? <>{pct(s.win_rate, 0)}{s.sales ? <small className="op-sub">{s.sales.wins} of {s.sales.n} sales · {pct(s.lot_win_rate, 0)} of buys</small> : <small className="op-sub">{s.judged.won} won · {s.judged.lost} lost</small>}</> : "—"))}
+          {row(sel.options.sellOrder === "all" ? "Win rate, per sale (buys won)" : "Win rate", (rr) => { const s = rr.all; return s && (s.sales ? s.sales.n : s.judged.won + s.judged.lost) ? <>{pct(s.win_rate, 0)}{s.sales ? <small className="op-sub">{s.sales.wins} of {s.sales.n} sales · {pct(s.lot_win_rate, 0)} of buys</small> : <small className="op-sub">{s.judged.won} won · {s.judged.lost} lost</small>}</> : "—"; })}
           {row("Average return per trade", (_, s) => (s ? <b className={cls(s.avg)}>{sp(s.avg)}</b> : "—"))}
           {row(`Profit, ${sizeText(sel.options)} at every buy`, (_, s) => (s ? <b className={cls(s.pnl)}>{usd(s.pnl)}</b> : "—"))}
           {row("Average profit per trade", (_, s) => (s ? usd(s.pnl_avg) : "—"))}

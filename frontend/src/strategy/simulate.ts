@@ -57,19 +57,22 @@ export interface TradeCore {
 /** A lot still held is judged (by its unrealized profit or loss) once it has been held longer than this many K lines. */
 export const WIN_WITHIN = 40;
 
-/** Each buy judged: sold - "win" at a profit, "loss" at a loss (realized, whenever it was sold); still held - "pending"
- *  (not judged yet) for its first WIN_WITHIN K lines, then "win" / "loss" by its unrealized profit or loss at the
- *  latest close. */
-export function judge(t: TradeCore): "win" | "loss" | "pending" {
-  if (t.reason === "open" && t.exit - t.entry <= WIN_WITHIN) return "pending";   // exit = the latest K line
-  return t.net > 0 ? "win" : "loss";      // an open lot's net: at the latest close
+/** Each buy judged: sold - "win" at a profit, "loss" at a loss (realized, whenever it was sold); still held - judged
+ *  once, at the close of its WIN_WITHIN-th K line after the buy: "win" if that close is above its buy price (no
+ *  unrealized loss then), "loss" if not, whatever it does later; before that K line "pending" (not counted).
+ *  close: the chart's closes (an open lot's exit is the latest K line). */
+export function judge(t: TradeCore, close: number[]): "win" | "loss" | "pending" {
+  if (t.reason !== "open") return t.net > 0 ? "win" : "loss";
+  const at = t.entry + WIN_WITHIN;
+  if (at > t.exit) return "pending";
+  return close[at] > t.entry_price ? "win" : "loss";
 }
 
 export interface BtStats {
   /** trades: closed lots. wins / win_rate: buys judged (see judge) - won / (won + lost); with sell everything,
    *  sales that made money (see sales) */
   trades: number; wins: number; win_rate: number; targets: number; stops: number; times: number;
-  /** buys judged (see judge): won, lost, and still held within WIN_WITHIN K lines (not counted) */
+  /** buys judged (see judge): won, lost, and still held for fewer than WIN_WITHIN K lines (not counted) */
   judged: { won: number; lost: number; pending: number };
   /** sell everything: the sales (lots sold together) and how many made money; lot_win_rate: buys judged won */
   sales: { n: number; wins: number } | null; lot_win_rate: number;
@@ -200,7 +203,7 @@ export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOpt
   }
   const bs = bootstrapMean(net, cluster, seed);
   const judged = { won: 0, lost: 0, pending: 0 };
-  for (const t of trades) { const j = judge(t); if (j === "win") judged.won++; else if (j === "loss") judged.lost++; else judged.pending++; }
+  for (const t of trades) { const j = judge(t, c.close); if (j === "win") judged.won++; else if (j === "loss") judged.lost++; else judged.pending++; }
   const sales = o.sellAll ? salesOf(closed) : null;
   const lotRate = judged.won + judged.lost ? judged.won / (judged.won + judged.lost) : 0;
   const inTrade = closed.reduce((s, t) => s + t.bars, 0);

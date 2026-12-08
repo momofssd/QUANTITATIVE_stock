@@ -33,10 +33,9 @@ candles.
 | Entry condition | Holds when |
 |---|---|
 | Breaks the lower Bollinger band | the candle's low (or close) is below the lower band, 2 / 2.5 / 3 standard deviations below SMA 20 |
-| RSI reaches the level | RSI (14) is at or below 15 / 20 / 25 / 30 |
-| Bullish divergence | price makes a lower low while RSI makes a higher low (two swing lows 5–60 candles apart; confirmed 2–5 candles after the second low, default 2) |
-| SMA 5 and 10 very close | SMA 5 is within 0.25 / 0.5 / 1 ATR of SMA 10; optionally SMA 5 has been above SMA 10 for the last 5 / 10 / 20 candles |
-| VIX jumps | VIX is up 10–30% over the last 1 / 3 / 5 candles (intraday candles use Yahoo's intraday VIX of the same interval) |
+| RSI reaches the level | RSI (14) is at or below 15 / 20 / 25 / 30; optionally also when RSI turns back up after staying low: it closes back above 30 / 35 / 40 after at least 5 / 7 / 10 candles in a row at or below it (a slow dip ending, even one that never reached the level); one entry per low stretch (off by default) |
+| MACD bearish gap | buy into bearish momentum when the MACD gap is relatively large. Choose the MACD (5, 13, 4 · 7, 21, 5 · 8, 21, 5 · 12, 26, 9) and the percentile (80 / 85 / 90 / 95). The gap is the histogram, standardised as a z-score against the mean and standard deviation of the 252 candles before the current one (never the current one); an entry needs the signal line above the MACD line (histogram below 0) with the z-score at or beyond that percentile of those candles' bearish z-scores, and the histogram and MACD line still falling. One buy per bearish stretch; it ends when the MACD line crosses back above the signal line. While the condition is shown, the MACD pane draws the z-score (bars), the entry threshold (dotted) and the entries (arrows) |
+| VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 candles (default +20% above the 5-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
 
 Combine them as "all must be met" (optionally within the last N candles) or "any one is enough".
 
@@ -48,12 +47,12 @@ The backtest walks through the history one completed candle at a time. At each c
    - Bollinger lower band (20, 2 / 2.5 / 3) = SMA 20 of the closes − 2, 2.5 or 3 × their standard deviation
      (your choice). The 20 closes include this candle's own close.
    - RSI (14) and ATR (14), both with Wilder's smoothing.
-   - SMA 5 and SMA 10 of the closes.
+   - The MACDs (EMA fast − EMA slow of the closes, and the signal line = EMA of that).
    - The VIX's % change, using the VIX value known at this candle's close.
    - The 30 candles before the tested range are only used to warm these up.
 2. **Check each chosen condition** on this candle. For example, "breaks the lower band" holds when the candle's
-   low (or close, your choice) is below this candle's lower band. A divergence counts only on the candle that
-   confirms it, 2–5 candles after its swing low. It is never dated back to the low itself.
+   low (or close, your choice) is below this candle's lower band. A MACD signal counts on the candle whose close
+   completes it; every MACD value uses closed candles only.
 3. **Combine the conditions:**
    - **Any one is enough:** a signal fires if at least one chosen condition holds on this candle.
    - **All must be met:** a signal fires if every chosen condition held on at least one of the last N candles
@@ -73,16 +72,24 @@ buy with its levels.
 
 **Exits and sizing**
 
-- **Exits:** each lot has its own take profit (+1, +1.5, +2, +2.5 or +3 ATR), an optional stop, and a max hold (or none).
+- **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop, and a max hold (or none).
 - **Size of each buy:** a fixed number of shares, or a fixed dollar amount (fractional shares). You can also cap the
   number of lots held at once.
-- **When a sell level is hit, sell:** that lot only, the oldest lot first (FIFO), or everything held.
+- **When a sell level is hit, sell:** that lot only, the oldest lot first (FIFO), everything held, **cost, keep profit**: like
+  "that lot", but a take profit sells only the shares worth what the lot cost (cost / take profit price, fractional
+  shares) and keeps the rest held to the end with no sell level. The kept shares tie up no money (their cost came
+  back), so they do not count toward peak capital; their profit is counted at the lot's buy price (sold part =
+  realized, kept part = held). A stop or max hold still sells the whole lot. Or **profit, keep cost**: the mirror - a
+  take profit sells only the shares worth the lot's gain (gain / take profit price), so the whole gain is realized, and
+  keeps shares worth what the lot cost, held to the end with no sell level. Those kept shares are counted at the take
+  profit price and keep the lot's cost tied up (peak capital).
 
 **Results**
 
 - Win rate, average return, edge over entering on random candles, and profit. A buy counts as won if it is sold at a
-  profit within 40 candles of the selected interval. It counts as lost if it is sold at a loss, or held longer than
-  40 candles (whether it was sold later or is still held). A buy still held for 40 candles or less isn't counted yet.
+  profit and lost if it is sold at a loss, whenever it was sold. A lot still held is judged once, at the close of
+  its 40th candle of the selected interval: won if that close is above its buy price (no unrealized loss then), lost if
+  not, whatever it does afterward. Before its 40th candle it isn't counted.
 - Capital used and return on that capital, most shares held at once, and a comparison with buy & hold.
 - Results year by year, a full trade log with the position and average cost after every trade, and the lots still
   held.
@@ -95,20 +102,38 @@ buy with its levels.
   open, it fills at the open. If both levels are hit in one candle, the stop counts.
 - **No trading costs:** returns are price changes only.
 
-**Exit optimizer**
+**Optimization**
 
-The **Optimize exits** button keeps your entry rules exactly as you set them and only tries exits. It tries 175 of
-them: take profit (+1 / 1.5 / 2 / 2.5 / 3 ATR) × stop (none, 0.5–3 ATR) × max hold (5 / 10 / 20 / 40 candles or
-indefinite). The entry rules it keeps are the conditions, their levels, the "all" window, buy at, the size of each
-buy, the max lots held and the selling order.
+The **Optimization** button searches the entry conditions and the exits together. It looks for the highest ROI on
+capital used: total profit (sold + still held) ÷ the most money tied up at once. Ties go to the higher total profit.
 
-- **Goal:** the highest ROI on capital used among the exits whose total profit (sold + still held) is at least 90%
-  of the best total profit. That way it never gives up much profit for a higher ROI.
-- **Honesty check:** the chart's selected date range is split in time. Exits are ranked on the first 70% only. Next
-  to each exit, the table shows what it did on the last 30%, which the ranking never saw, and where the pick ranks
-  there among all 175 exits. Each part starts with nothing held. Lots still held at the end of a part are valued at
-  its last close, so the search never sees later prices.
-- **Apply** loads an exit into the backtest.
+- **What it searches:**
+  - which conditions are on (any of the 15 sets) and how they combine (any one, or all within 1 / 3 / 5 / 10 candles);
+  - each condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles;
+  - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–3 ATR)
+    × max hold (5 / 10 / 20 / 40 candles or indefinite), 490 exits - in **Regular** mode.
+  - **Long-term** mode (the Regular / Long-term switch next to the Optimization button): no take profit and max hold
+    indefinite, × stop (none, 0.5–3 ATR) - 7 exits; with no stop a lot is never sold, held to the end. It carries the
+    best 10 entries (not 3) through the stages, since it has so few exits. The switch is saved with the settings; a
+    result from the other mode shows as out of date.
+- **What it keeps as you set it:** the RSI "stays low" option, buy at, the size of each buy, the max lots held and the
+  selling order.
+- **How it searches:** trying every combination would take millions of simulations, so it works in stages:
+  1. condition sets × how they combine, at your current levels and exit;
+  2. for the best 3 of those, each condition's levels in turn, twice over;
+  3. for the best 3 entries, all 496 exits. (If your current exit has no take profit, stages 1 and 2 use +3 ATR.)
+
+  That is about 1,500 simulations, a few seconds in the browser.
+- **Ranking:** by ROI on capital used in the search part. A candidate with fewer than 10 buys in the search part is
+  ranked last.
+- **Honesty check:** the history is split in time. The check period is the last year up to the end of the
+  chart's selected range (usually today). The search period is the 5 years before that, taken from the loaded history
+  whatever range the chart shows. The search never sees the check period; the table shows what each combination did
+  there and where the pick ranks. A history too short for this (e.g. intraday) is split 70% search / 30% check
+  instead. Each part starts with nothing held. Lots still held at the end of a part are valued at its last close.
+- **Loaded automatically:** when the search ends, the best combination's conditions, levels and exits are loaded
+  into the backtest, so its results, the Results card and the buys / sells on the chart update straight away.
+  **Undo** puts your previous settings back; **Apply** on any other row loads that one instead.
 
 **Overfitting: what is guarded against and what isn't**
 
@@ -122,9 +147,9 @@ Guarded against:
 - **Luck.** The 95% interval of the average return is bootstrapped by episode, and it must stay above zero.
 - **A rule that only works because the stock went up.** The rule must beat buying on random candles with the same
   exits, over the whole range and in each half of it.
-- **Picking the best of 175 exits.** The exit optimizer ranks on the first 70% of the date range only, and shows
-  the last 30% it never saw.
-- **Too many knobs.** Indicator lengths (BB 20, RSI 14, ATR 14, SMA 5/10) are fixed, and each level has only a
+- **Picking the best of many combinations.** The optimization searches the 5 years before the last year only, and
+  shows that year, which it never saw.
+- **Too many knobs.** Indicator lengths (BB 20, RSI 14, ATR 14) are fixed, and each level has only a
   few choices.
 
 Not guarded against, so keep these in mind:
@@ -160,15 +185,23 @@ All of this runs in the browser. The server only supplies the candles, so a back
 Runs your strategy on several tickers at once, to find the ones it works best on.
 
 - **Tickers:** type a ticker and press Enter to add it to the list (up to 20); the × on a ticker removes it, as does Backspace in the empty box. **Run benchmark**, or Enter on the empty box, tests the list.
-- **Two date ranges per ticker,** both ending at its latest completed candle: one you pick (3M, 6M, YTD, 1Y, 3Y or
-  5Y) and a long range.
-- **Interval:** 1 day by default, or 4 hours or 1 hour. On daily candles the long range is the last 10 years. On
-  4-hour and 1-hour candles it is the last 2 years, and the range you pick goes up to 1Y. That's because Alpaca sends
+- **Date ranges,** each ending at the ticker's latest completed candle: always year to date, 3, 5 and 10 years on
+  daily candles (year to date, 1 and 2 years on 4-hour / 1-hour), plus the range you pick under "Also show" (3M, 6M,
+  YTD, 1Y, 3Y or 5Y) when it isn't one of those.
+- **Interval:** 1 day by default, or 4 hours or 1 hour. On 4-hour and 1-hour candles the longest range is the last
+  2 years, and the range you pick goes up to 1Y. That's because Alpaca sends
   intraday history in small pieces: 10 years of one ticker would use the free plan's whole 200-requests-a-minute
   limit. Intraday tickers load one at a time, and if Alpaca's limit is reached the page waits 30 seconds and tries
   again.
-- **Strategy:** the same entry-condition cards and exit settings as the strategy backtest. The defaults are the
-  default strategy, and **Use my Live Charts settings** copies what you set on the chart page.
+- **Strategy:** the strategy backtest's own entry conditions and exits, shared between the two pages. A change on
+  either page, or an Optimization loading its pick, applies to both; the benchmark re-runs when its page is shown.
+- **Same budget:** every approach gets $10,000. Your strategy buys $100 at each signal (so at most 100 lots are held;
+  a signal while the budget is all invested is skipped). The lump sum buys $10,000 at the range's first close. Weekly
+  DCA buys $10,000 ÷ the range's weeks at each week's first close. Cash not invested earns nothing. After the ticker
+  tables, one budget table per date range shows, for each ticker, one row per approach: profit (and % of the budget),
+  time in the market (average share of the budget invested), max drawdown (the largest fall of the budget's value),
+  shares held at the range's end and their average cost (vs the last close), and which approach made the most.
+  On the Benchmark page the buy size and budget are fixed; the Live Charts backtest keeps its own "Each buy" setting.
 - **Results:** one table per date range, one row per ticker. Each row shows buys, win rate, average return per trade,
   total profit (sold + held), peak capital, ROI on capital, most shares held, average candles held, edge over random
   entries, buy & hold, and the verdict.
@@ -264,7 +297,7 @@ example in `frontend/wip/`).
 | `backend/app/indicators/`, `quant/` | indicator maths, portfolio simulation and optimizer (pure functions) |
 | `backend/tests/` | backend tests |
 | `frontend/src/chart/` | the chart engine (Lightweight Charts), legend, markers |
-| `frontend/src/strategy/` | the strategy backtest: indicators, signals, simulation, exit optimizer, benchmark (Web Workers) |
+| `frontend/src/strategy/` | the strategy backtest: indicators, signals, simulation, optimization, benchmark (Web Workers) |
 | `frontend/src/components/` | React UI: chart page, strategy panel, benchmark page, portfolio page |
 | `frontend/wip/` | unfinished drafts, not part of the build |
 | `ml_models/` | saved models from an earlier version, not used by the current app |

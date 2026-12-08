@@ -108,7 +108,7 @@ export function StatsTable({ cols, size }: { cols: [string, BtStats][]; size: st
             {row("Win rate, per sale (sale profit > 0)", (s) => pct(s.win_rate, 0), "sell everything: the lots sold together count as one result")}
             {row("Sales / buys won", (s) => (s.sales ? `${s.sales.n} sales · ${pct(s.lot_win_rate, 0)} of buys` : "—"))}
           </> : row("Win rate", (s) => `${pct(s.win_rate, 0)} · ${s.judged.won} won / ${s.judged.lost} lost${s.judged.pending ? ` / ${s.judged.pending} not counted yet` : ""}`,
-            `won: sold at a profit; lost: sold at a loss; a lot still held is not counted for its first ${WIN_WITHIN} K lines, then counts as won or lost by its unrealized profit or loss`)}
+            `won: sold at a profit; lost: sold at a loss; a lot still held is judged at the close of its ${WIN_WITHIN}th K line: won if above its buy price, lost if not (not counted before that)`)}
           {row("Exits: target / stop / time", (s) => `${s.targets} / ${s.stops} / ${s.times}`)}
           {row("Average return per trade", (s) => <b className={cls(s.avg)}>{sp(s.avg)}</b>)}
           {row("95% interval of the average", (s) => (s.ci ? `${sp(s.ci[0])} to ${sp(s.ci[1])}` : "—"), "bootstrap over separate episodes (overlapping trades resampled together)")}

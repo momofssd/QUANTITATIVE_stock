@@ -17,9 +17,10 @@ export const benchOpts = (o: StrategyOptions): StrategyOptions =>
 
 /** One approach on the budget over the range: profit (value at the end - BUDGET, held shares at the last close), that
  *  as a share of BUDGET, the average share of BUDGET invested (at cost), and the largest fall of the budget's value
- *  (cash + holdings) from a high. */
-export interface Approach { profit: number; ret: number; inMarket: number; maxDD: number }
-export interface BudgetCompare { strategy: Approach; lump: Approach; dca: Approach; weeks: number }
+ *  (cash + holdings) from a high; the shares held at the range's end and their average cost (null = none held). */
+export interface Approach { profit: number; ret: number; inMarket: number; maxDD: number; shares: number; avgCost: number | null }
+/** close: the range's last close (what the held shares are valued at) */
+export interface BudgetCompare { strategy: Approach; lump: Approach; dca: Approach; weeks: number; close: number }
 
 /** Largest fall from a running high, as a share of that high. */
 function maxDrawdown(v: number[]): number {
@@ -46,9 +47,18 @@ function compare(p: Prepared, trades: StrategyTrade[], lo: number, hi: number): 
     }
     value.push(v); invested.push(inv);
   }
-  const approach = (val: number[], inv: number[]): Approach => {
+  // the strategy's shares held at the range's end and what they cost: open lots, and shares kept by a partial take profit
+  let sShares = 0, sCost = 0;
+  for (const x of trades) {
+    if (x.entry > hi) continue;
+    if (x.reason !== "open" && x.exit <= hi) {
+      if (x.kept) { sShares += x.kept; sCost += (x.kept_basis ?? x.entry_price) * x.kept; }
+    } else { sShares += x.qty; sCost += x.entry_price * x.qty; }
+  }
+  const approach = (val: number[], inv: number[], shares: number, cost: number): Approach => {
     const profit = val[val.length - 1] - BUDGET;
-    return { profit, ret: profit / BUDGET, inMarket: inv.reduce((s, x) => s + x, 0) / n / BUDGET, maxDD: maxDrawdown(val) };
+    return { profit, ret: profit / BUDGET, inMarket: inv.reduce((s, x) => s + x, 0) / n / BUDGET, maxDD: maxDrawdown(val),
+      shares, avgCost: shares > 1e-9 ? cost / shares : null };
   };
   // lump sum: everything at the range's first close, held
   const c0 = c.close[lo], lumpVal: number[] = [], lumpInv: number[] = [];
@@ -64,7 +74,10 @@ function compare(p: Prepared, trades: StrategyTrade[], lo: number, hi: number): 
     if (firsts[k] === t) { shares += each / c.close[t]; spent += each; k++; }
     dcaVal.push(BUDGET - spent + shares * c.close[t]); dcaInv.push(spent);
   }
-  return { strategy: approach(value, invested), lump: approach(lumpVal, lumpInv), dca: approach(dcaVal, dcaInv), weeks: firsts.length };
+  return {
+    strategy: approach(value, invested, sShares, sCost), lump: approach(lumpVal, lumpInv, BUDGET / c0, BUDGET),
+    dca: approach(dcaVal, dcaInv, shares, spent), weeks: firsts.length, close: c.close[hi],
+  };
 }
 
 export type BenchInterval = "1Day" | "4Hour" | "1Hour";
@@ -74,6 +87,17 @@ export type BenchRange = "3M" | "6M" | "YTD" | "1Y" | "3Y" | "5Y";
 export const BENCH_RANGES: BenchRange[] = ["3M", "6M", "YTD", "1Y", "3Y", "5Y"];
 /** the ranges offered on an interval: none longer than its long range */
 export const rangesFor = (tf: BenchInterval): BenchRange[] => (tf === "1Day" ? BENCH_RANGES : ["3M", "6M", "YTD", "1Y"]);
+
+/** A date range ending at the latest K line: a named one, or the last N years. */
+export type BenchSpan = BenchRange | number;
+/** The ranges every run shows (the ticker comparison and the budget comparison, one table each): daily YTD, 3, 5 and
+ *  10 years; intraday (2 years of history) YTD, 1 and 2 years. The picked range is added first when it isn't one of them. */
+export function benchSpans(tf: BenchInterval, picked: BenchRange): BenchSpan[] {
+  const fixed: BenchSpan[] = tf === "1Day" ? ["YTD", "3Y", "5Y", 10] : ["YTD", "1Y", 2];
+  return fixed.includes(picked) ? fixed : [picked, ...fixed];
+}
+export const spanLabel = (r: BenchSpan) => (r === "YTD" ? "Year to date" : typeof r === "number" ? `Last ${r} years`
+  : `Last ${r.replace("M", " months").replace("1Y", "1 year").replace("Y", " years")}`);
 
 /** Years of the long range: 10 on daily K lines, 2 on intraday ones (see above). */
 export const longYears = (tf: BenchInterval) => (tf === "1Day" ? 10 : 2);
@@ -100,7 +124,7 @@ export interface BenchStats {
   /** the history starts after the range's start (a younger listing, or less intraday history) */
   clipped: boolean;
   buys: number; sold: number; held: number;
-  /** buys won / (won + lost): sold at a profit, or still held past WIN_WITHIN K lines at an unrealized profit (see simulate.judge); null = none judged */
+  /** buys won / (won + lost): sold at a profit, or still held and above its buy price at its WIN_WITHIN-th close (see simulate.judge); null = none judged */
   winRate: number | null; won: number; lost: number; pending: number;
   /** average return of the sold trades; their average K lines held */
   avg: number | null; avgBars: number | null;
