@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, DEFAULT_STRATEGY, MACD_DEADS, MACD_MODES, MACD_WHIPS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, SMA_MIDS, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, SMA_MIDS, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -34,10 +34,10 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   for (const k of ["low", "div"]) {
     if (k in oldConds) { if (!(s.conds && "macd" in s.conds)) oldConds.macd = oldConds[k]; delete oldConds[k]; }
   }
-  if (!MACD_MODES.includes(o.macdMode)) o.macdMode = DEFAULT_STRATEGY.macdMode;
-  if (o.macdDead !== null && !MACD_DEADS.includes(o.macdDead)) o.macdDead = DEFAULT_STRATEGY.macdDead;
-  if (o.macdWhip !== null && !MACD_WHIPS.includes(o.macdWhip)) o.macdWhip = DEFAULT_STRATEGY.macdWhip;
-  for (const k of ["macdHyst", "macdMom", "macdSec"] as const) if (typeof o[k] !== "boolean") o[k] = DEFAULT_STRATEGY[k];
+  // settings saved by an older version: the Enhanced MACD's mode and filters (replaced by the adaptive MACD)
+  for (const k of ["macdMode", "macdDead", "macdHyst", "macdMom", "macdWhip", "macdSec"]) delete old[k];
+  if (!MACD_SET_KEYS.includes(o.macdSet)) o.macdSet = DEFAULT_STRATEGY.macdSet;
+  if (!MACD_PCTS.includes(o.macdPct)) o.macdPct = DEFAULT_STRATEGY.macdPct;
   if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
   if (o.rsiStay !== null && !RSI_STAYS.includes(o.rsiStay)) o.rsiStay = DEFAULT_STRATEGY.rsiStay;
   if (!RSI_TOPS.includes(o.rsiStayTop)) o.rsiStayTop = DEFAULT_STRATEGY.rsiStayTop;

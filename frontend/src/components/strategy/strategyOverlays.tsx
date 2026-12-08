@@ -12,7 +12,7 @@
  */
 import type { ChartMarker } from "../../chart/ChartEngine";
 import { price } from "../../lib/format";
-import { COND_LABEL, condsAt, condValue, MACD_MODE_LABEL, macdRows, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
+import { COND_LABEL, condsAt, condValue, macdRows, macdSetLabel, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
 const COLORS = { buy: "#368727", win: "#368727", loss: "#c8102e", open: "#b7791f" };
 /** " · TP 123.45" (nothing when there is no take profit) */
@@ -21,31 +21,22 @@ const ret = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1
 
 export interface Overlays {
   markers: ChartMarker[];
-  /** the MACD condition's crossovers on the MACD pane: raw (small dots) and, Enhanced MACD, filtered (arrows) */
+  /** the MACD condition's entries (large bearish gaps) on the MACD pane */
   macdMarkers: ChartMarker[];
   macdNote?: string;
 }
 
-const MACD_COLORS = { rawUp: "#8fbf86", rawDown: "#e09a9a", up: "#368727", down: "#c8102e" };
+const MACD_COLORS = { up: "#368727" };
 
-/** The MACD condition's crossovers, for the MACD pane: every raw crossover of the chosen MACD as a small dot (below the
- *  line = bullish, above = bearish) and, with the Enhanced MACD, its filtered signals as arrows ("Bull" / "Bear"). */
+/** The MACD condition's entries, for the MACD pane: an arrow under the line where a large bearish gap is confirmed
+ *  (signal line above the MACD line by at least the percentile) - the buy. */
 function macdMarks(p: Prepared, res: StrategyResult): Pick<Overlays, "macdMarkers" | "macdNote"> {
   if (!res.chosen.includes("macd")) return { macdMarkers: [] };
   const o = res.options, m = macdRows(p, o), t = p.chart.time, out: ChartMarker[] = [];
-  const enhanced = o.macdMode === "enhanced";
   for (let i = 0; i < t.length; i++) {
-    if (m.raw[i] > 0) out.push({ time: t[i], position: "belowBar", shape: "circle", color: MACD_COLORS.rawUp, size: 0.5 });
-    else if (m.raw[i] < 0) out.push({ time: t[i], position: "aboveBar", shape: "circle", color: MACD_COLORS.rawDown, size: 0.5 });
-    if (!enhanced) continue;
-    if (m.signal[i] > 0) out.push({ time: t[i], position: "belowBar", shape: "arrowUp", color: MACD_COLORS.up, text: "Bull" });
-    else if (m.signal[i] < 0) out.push({ time: t[i], position: "aboveBar", shape: "arrowDown", color: MACD_COLORS.down, text: "Bear" });
+    if (m.signal[i] < 0) out.push({ time: t[i], position: "belowBar", shape: "arrowUp", color: MACD_COLORS.up, text: "Gap" });
   }
-  const src = o.macdMode === "standard" ? "12/26/9" : "5/13/4";
-  return {
-    macdMarkers: out,
-    macdNote: enhanced ? `dots: raw ${src} crossovers · arrows: ${MACD_MODE_LABEL.enhanced} signals` : `dots: ${MACD_MODE_LABEL[o.macdMode]} crossovers`,
-  };
+  return { macdMarkers: out, macdNote: `arrows: entries · MACD ${macdSetLabel(o.macdSet)} bearish gap ≥ P${o.macdPct}` };
 }
 
 type Role = "buy" | "sell" | "open";

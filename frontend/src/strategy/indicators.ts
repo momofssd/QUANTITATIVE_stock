@@ -99,82 +99,80 @@ export function macdOf(c: number[], fast: number, slow: number, sig: number): Ma
   return { line, signal, hist: line.map((v, i) => v - signal[i]) };
 }
 
-/** The fast MACD (the Enhanced MACD's primary) and the standard one (its secondary confirmation). */
-export const MACD_FAST: [number, number, number] = [5, 13, 4];
-export const MACD_STD: [number, number, number] = [12, 26, 9];
-/** whipsaw detection: raw crossovers counted over this many K lines (the current one included) */
-export const WHIPSAW_LOOKBACK = 10;
+/** The MACDs the adaptive MACD can use (fast, slow, signal). */
+export const MACD_SETS = { "5-13-4": [5, 13, 4], "8-21-5": [8, 21, 5], "12-26-9": [12, 26, 9] } as const;
+export type MacdSet = keyof typeof MACD_SETS;
 
-/** Raw crossovers of a MACD: +1 where the line crosses above its signal line (the histogram turns positive), -1 where
- *  it crosses below, 0 elsewhere. */
-export function macdCrosses(hist: number[]): Int8Array {
-  const out = new Int8Array(hist.length);
-  for (let t = 1; t < hist.length; t++) {
-    const a = hist[t - 1], b = hist[t];
-    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-    if (a <= 0 && b > 0) out[t] = 1;
-    else if (a >= 0 && b < 0) out[t] = -1;
-  }
-  return out;
+/** Adaptive MACD parameters (all configurable; the backtest card offers the MACD and the percentile). */
+export interface AdaptiveMacdParams {
+  /** ATR length the histogram is normalised by */
+  atrLen: number;
+  /** K lines of history the thresholds come from - the ones before the current K line, never the current one */
+  lookback: number;
+  /** bullish threshold: this percentile of the history's positive normalised histogram values; bearish: the same
+   *  percentile of the history's negative values' magnitudes */
+  percentile: number;
+  /** fewest positive (bullish) / negative (bearish) values the history needs for a threshold */
+  minSamples: number;
+  /** K lines the histogram and the MACD line must have risen over (falling for bearish) */
+  histSlope: number;
+  lineSlope: number;
+}
+export const ADAPTIVE_DEFAULTS: AdaptiveMacdParams = { atrLen: 14, lookback: 252, percentile: 80, minSamples: 20, histSlope: 1, lineSlope: 1 };
+
+/** Percentile of sorted values, linear interpolation between closest ranks (as numpy's default). */
+function percentileOf(sorted: number[], q: number): number {
+  const pos = (sorted.length - 1) * (q / 100), lo = Math.floor(pos), hi = Math.ceil(pos);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }
 
-/** Enhanced MACD filters; each is optional (null / false = off). */
-export interface MacdFilters {
-  /** ATR-normalised dead zone: |fast histogram / ATR 14| at or below this is no direction (e.g. 0.05) */
-  deadZone: number | null;
-  /** inside the dead zone keep the previous filtered state (off: it falls back to neutral) */
-  hysteresis: boolean;
-  /** bullish needs the fast MACD line up over 2 K lines and its histogram up over 3 (bearish: both down) */
-  momentum: boolean;
-  /** no new direction while more than this many raw crossovers happened in the last WHIPSAW_LOOKBACK K lines */
-  whipsaw: number | null;
-  /** bullish needs the MACD (12, 26, 9) histogram rising on this K line (bearish: falling) */
-  secondary: boolean;
-}
-
-export interface EnhancedMacd {
-  /** raw crossovers of the fast MACD (5, 13, 4): +1 bullish, -1 bearish */
-  raw: Int8Array;
-  /** filtered state after each K line: 1 bullish, -1 bearish, 0 neutral (it starts neutral) */
+export interface AdaptiveMacd {
+  /** the histogram / ATR at each K line (the "gap") */
+  gap: number[];
+  /** the thresholds each K line was judged against (NaN = not enough history) */
+  bullThr: number[]; bearThr: number[];
+  /** state after each K line: 1 bullish, -1 bearish, 0 neutral */
   state: Int8Array;
-  /** filtered signals: +1 where the state turns bullish, -1 where it turns bearish */
+  /** +1 the K line a bullish state is confirmed (the one entry of that state), -1 a bearish one */
   signal: Int8Array;
 }
 
 /**
- * Enhanced MACD: the fast MACD (5, 13, 4) with deterministic anti-whipsaw filters. On each closed K line t (only K
- * lines up to t are used - no look-ahead):
- *   direction  the fast histogram's side: with a dead zone, bullish above +deadZone x ATR, bearish below -deadZone x
- *              ATR, none in between; without one, its sign
- *   no direction (inside the dead zone): hysteresis keeps the filtered state, otherwise it becomes neutral (no signal)
- *   a direction other than the filtered state: a new signal only if every enabled confirmation holds - momentum,
- *              no whipsaw, the secondary MACD; otherwise the state stays as it was and is checked again next K line
+ * Adaptive MACD: the MACD histogram measured in ATR (the gap between the MACD line and its signal line, gap = hist /
+ * ATR) and compared with its own recent history. On each closed K line t, with the thresholds from the `lookback` K
+ * lines before t (t itself excluded - no look-ahead):
+ *   bullish threshold  the `percentile` of the history's positive gaps
+ *   bearish threshold  the `percentile` of the history's negative gaps' magnitudes (computed separately)
+ *   bullish confirmed  histogram > 0, gap >= the bullish threshold, the histogram rising over `histSlope` K lines and
+ *                      the MACD line rising over `lineSlope` K lines
+ *   bearish confirmed  histogram < 0, |gap| >= the bearish threshold, both falling
+ * A confirmed state lasts while the histogram stays on its side; it ends (neutral) when the histogram crosses zero.
+ * Only the K line that confirms a state is a signal - one entry per bullish state.
  */
-export function enhancedMacd(close: number[], atr: ArrayLike<number>, f: MacdFilters): EnhancedMacd {
-  return enhancedMacdOf(macdOf(close, ...MACD_FAST), macdOf(close, ...MACD_STD), atr, f);
-}
-
-/** enhancedMacd from MACDs already computed: `fast` the primary (5, 13, 4), `std` the secondary (12, 26, 9). */
-export function enhancedMacdOf(fast: Macd, std: Macd, atr: ArrayLike<number>, f: MacdFilters): EnhancedMacd {
-  const n = fast.hist.length, raw = macdCrosses(fast.hist), state = new Int8Array(n), signal = new Int8Array(n);
-  let cur = 0, crosses = 0;          // crosses: raw crossovers in the last WHIPSAW_LOOKBACK K lines
+export function adaptiveMacd(m: Macd, a: ArrayLike<number>, p: AdaptiveMacdParams = ADAPTIVE_DEFAULTS): AdaptiveMacd {
+  const n = m.hist.length, k = Math.max(p.histSlope, p.lineSlope);
+  const gap = m.hist.map((h, i) => (Number.isFinite(h) && a[i] > 0 ? h / a[i] : NaN));
+  const bullThr = new Array<number>(n).fill(NaN), bearThr = new Array<number>(n).fill(NaN);
+  const state = new Int8Array(n), signal = new Int8Array(n);
+  let cur = 0;
   for (let t = 0; t < n; t++) {
-    crosses += raw[t] !== 0 ? 1 : 0;
-    if (t >= WHIPSAW_LOOKBACK && raw[t - WHIPSAW_LOOKBACK] !== 0) crosses--;
-    const h = fast.hist[t];
-    if (t < 3 || !Number.isFinite(h) || !Number.isFinite(fast.hist[t - 3]) || !Number.isFinite(fast.line[t - 2])
-      || !(atr[t] > 0) || (f.secondary && !(Number.isFinite(std.hist[t]) && Number.isFinite(std.hist[t - 1])))) {
-      state[t] = cur; continue;
-    }
-    const zone = f.deadZone === null ? Math.sign(h) : h / atr[t] > f.deadZone ? 1 : h / atr[t] < -f.deadZone ? -1 : 0;
-    if (zone === 0) { if (!f.hysteresis) cur = 0; state[t] = cur; continue; }
-    if (zone !== cur) {
-      const ok = (!f.momentum || (zone * (fast.line[t] - fast.line[t - 2]) > 0 && zone * (h - fast.hist[t - 3]) > 0))
-        && (f.whipsaw === null || crosses <= f.whipsaw)
-        && (!f.secondary || zone * (std.hist[t] - std.hist[t - 1]) > 0);
-      if (ok) { cur = zone; signal[t] = zone; }
+    const h = m.hist[t];
+    // a state ends when the histogram crosses to (or touches) the other side
+    if ((cur > 0 && !(h > 0)) || (cur < 0 && !(h < 0))) cur = 0;
+    if (t >= p.lookback && t >= k && Number.isFinite(gap[t])) {
+      const pos: number[] = [], neg: number[] = [];
+      for (let i = t - p.lookback; i < t; i++) {
+        const g = gap[i];
+        if (g > 0) pos.push(g); else if (g < 0) neg.push(-g);
+      }
+      if (pos.length >= p.minSamples) bullThr[t] = percentileOf(pos.sort((x, y) => x - y), p.percentile);
+      if (neg.length >= p.minSamples) bearThr[t] = percentileOf(neg.sort((x, y) => x - y), p.percentile);
+      const rising = h > m.hist[t - p.histSlope] && m.line[t] > m.line[t - p.lineSlope];
+      const falling = h < m.hist[t - p.histSlope] && m.line[t] < m.line[t - p.lineSlope];
+      if (cur <= 0 && h > 0 && gap[t] >= bullThr[t] && rising) { cur = 1; signal[t] = 1; }
+      else if (cur >= 0 && h < 0 && -gap[t] >= bearThr[t] && falling) { cur = -1; signal[t] = -1; }
     }
     state[t] = cur;
   }
-  return { raw, state, signal };
+  return { gap, bullThr, bearThr, state, signal };
 }

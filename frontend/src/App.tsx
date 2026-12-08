@@ -29,7 +29,8 @@ import { useChartSettings } from "./hooks/useChartSettings";
 import { useClock } from "./hooks/useClock";
 import { useHealth } from "./hooks/useHealth";
 import { useLiveStream } from "./hooks/useLiveStream";
-import { useCustomStrategy } from "./hooks/useCustomStrategy";
+import { loadOpts, useCustomStrategy } from "./hooks/useCustomStrategy";
+import { MACD_SETS, type MacdSet } from "./strategy/custom";
 import { isIntraday } from "./config/timeframes";
 import { usePolling } from "./hooks/usePolling";
 import { useQuote } from "./hooks/useQuote";
@@ -57,7 +58,12 @@ export default function App() {
 
   const quote = useQuote(symbol, ready, banner.showApiError, banner.clear);
   const annual = useAnnualReturns(symbol, ready, quote.quote?.price ?? null);
-  const barsApi = useBars({ symbol, range, timeframe, from, to, extended, params }, ready, banner.showApiError);
+  // the MACD pane follows the strategy's MACD (its MACD condition checked): the chart's own MACD setting is left as it
+  // is and comes back when the condition is unchecked. Set from the strategy's options below (declared after this).
+  const [stratMacd, setStratMacd] = useState<MacdSet | null>(() => { const o = loadOpts(); return o.conds.macd ? o.macdSet : null; });
+  const chartParams = useMemo(() => (stratMacd ? { ...params, macd: [...MACD_SETS[stratMacd]] as [number, number, number] } : params),
+    [params, stratMacd]);
+  const barsApi = useBars({ symbol, range, timeframe, from, to, extended, params: chartParams }, ready, banner.showApiError);
 
   // Strategy backtest (the user's own entry rules): entries marked on the K lines, the latest K line's state above
   const intradayTf = isIntraday(timeframe);
@@ -69,6 +75,8 @@ export default function App() {
   const span = useMemo(() => (spanFrom !== undefined && spanTo !== undefined && pay?.symbol === symbol && pay.timeframe === timeframe
     ? { from: spanFrom, to: spanTo } : null), [spanFrom, spanTo, pay?.symbol, pay?.timeframe, symbol, timeframe]);
   const strat = useCustomStrategy(banner.showApiError, span);
+  const wantMacd = strat.opts.conds.macd ? strat.opts.macdSet : null;
+  useEffect(() => setStratMacd(wantMacd), [wantMacd]);
   const [stratOn, setStratOn] = useState(true);
   const sp = strat.prep;
   const stratMatches = !!sp && sp.symbol === symbol && sp.timeframe === timeframe && (!intradayTf || sp.extended === extended);
@@ -83,11 +91,11 @@ export default function App() {
   const marks = useMemo(() => ({
     markers: stratOv?.markers ?? NO_MARKERS,
     macdMarkers: stratOv?.macdMarkers ?? NO_MARKERS,
-    macdNote: stratOv?.macdNote,
+    macdNote: stratOv?.macdNote ?? (stratMacd ? "follows the strategy's MACD" : undefined),
     status: stratOv && stratRes && sp
       ? <Boundary label="The strategy check" onReset={stratClear}><StrategyStrip res={stratRes} dates={sp.chart.date} onOpen={openStrategy} /></Boundary>
       : null,
-  }), [stratOv, stratRes, sp, stratClear, openStrategy]);
+  }), [stratOv, stratRes, sp, stratClear, openStrategy, stratMacd]);
 
   const chartRef = useRef<PriceChartHandle>(null);
   const [tickVersion, setTickVersion] = useState(0);

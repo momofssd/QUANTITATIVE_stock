@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_DEADS, MACD_MODES, MACD_WHIPS, RSI_LEVELS, RSI_STAYS, RSI_TOPS, SMA_MIDS, type BbK, type CondKey, type MacdMode, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, RSI_STAYS, RSI_TOPS, SMA_MIDS, type BbK, type CondKey, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -22,9 +22,7 @@ export function spanText(tf: string, n: number): string {
 const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   bb: (o) => `the K line breaks below the lower Bollinger band (20, ${o.bbK}): SMA 20 − ${o.bbK} standard deviations`,
   rsi: "RSI (14) at or below the level; optionally also when it turns back up after staying low (≤ 30 / 35 / 40) for several K lines in a row",
-  macd: (o) => o.macdMode === "standard" ? "MACD (12, 26, 9) line crosses above its signal line"
-    : o.macdMode === "fast" ? "MACD (5, 13, 4) line crosses above its signal line"
-    : "Enhanced MACD turns bullish: MACD (5, 13, 4) with the filters below. Each is optional; a buy needs every enabled one. Bearish signals are drawn on the MACD pane but never buy",
+  macd: (o) => `buy into bearish momentum when the MACD gap is relatively large: MACD (${MACD_SETS[o.macdSet].join(", ")}) signal line above the MACD line by a gap (in ATR 14) at or above the ${o.macdPct}th percentile of the gaps below zero over the 252 K lines before this one, with the histogram and MACD line still falling. One buy per bearish stretch (it ends when the MACD line crosses back above the signal line)`,
   sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below) and the close near the Bollinger band's middle (SMA 20)",
   vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
 };
@@ -95,46 +93,18 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
         options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3", "vs the average VIX of the previous 3 K lines"], [5, "5", "vs the average VIX of the previous 5 K lines"]]} />
     </span>
   );
-  const on = (tip: [string, string]) => [["on", "On", tip[0]], ["off", "Off", tip[1]]] as [string, string, string][];
   return (
     <span className="cs-params cs-params-rows">
       <span className="cs-prow">
         <small>MACD</small>
-        <Seg label="Which MACD buys" value={o.macdMode} onChange={(v) => set({ macdMode: v })}
-          options={MACD_MODES.map((m) => [m, m === "standard" ? "12/26/9" : m === "fast" ? "5/13/4" : "Enhanced",
-            m === "standard" ? "standard MACD (12, 26, 9): buy when its line crosses above the signal line"
-              : m === "fast" ? "fast MACD (5, 13, 4): buy when its line crosses above the signal line"
-              : "Enhanced MACD: MACD (5, 13, 4) with the anti-whipsaw filters below"] as [MacdMode, string, string])} />
+        <Seg label="Which MACD" value={o.macdSet} onChange={(v) => set({ macdSet: v })}
+          options={MACD_SET_KEYS.map((k) => [k, macdSetLabel(k), `MACD (${MACD_SETS[k].join(", ")}): fast EMA, slow EMA, signal line`] as [MacdSet, string, string])} />
       </span>
-      {o.macdMode === "enhanced" && <>
-        <span className="cs-prow">
-          <small>Dead zone</small>
-          <Seg<number | null> label="Dead zone: |histogram / ATR 14| at or below it is no direction" value={o.macdDead} onChange={(v) => set({ macdDead: v })}
-            options={[[null, "Off", "no dead zone: the histogram's sign is the direction"],
-              ...MACD_DEADS.map((d) => [d, `±${d}`, `no direction while the 5/13/4 histogram is within ±${d} × ATR 14`] as [number, string, string])]} />
-        </span>
-        <span className="cs-prow">
-          <small>Hysteresis</small>
-          <Seg label="Hysteresis" value={o.macdHyst ? "on" : "off"} onChange={(v) => set({ macdHyst: v === "on" })}
-            options={on(["inside the dead zone keep the previous bullish / bearish state", "inside the dead zone the state becomes neutral (leaving it again gives a new signal)"])} />
-        </span>
-        <span className="cs-prow">
-          <small>Momentum</small>
-          <Seg label="Momentum confirmation" value={o.macdMom ? "on" : "off"} onChange={(v) => set({ macdMom: v === "on" })}
-            options={on(["bullish needs the MACD line up over 2 K lines and the histogram up over 3 (bearish: down)", "no momentum check"])} />
-        </span>
-        <span className="cs-prow">
-          <small>Whipsaw</small>
-          <Seg<number | null> label="Whipsaw: most raw crossovers in the last 10 K lines" value={o.macdWhip} onChange={(v) => set({ macdWhip: v })}
-            options={[[null, "Off", "no whipsaw check"],
-              ...MACD_WHIPS.map((w) => [w, `≤ ${w}`, `no new direction while more than ${w} raw crossovers happened in the last 10 K lines`] as [number, string, string])]} />
-        </span>
-        <span className="cs-prow">
-          <small>12/26/9</small>
-          <Seg label="Secondary confirmation by MACD (12, 26, 9)" value={o.macdSec ? "on" : "off"} onChange={(v) => set({ macdSec: v === "on" })}
-            options={on(["bullish needs the MACD (12, 26, 9) histogram rising on that K line (bearish: falling)", "no secondary check"])} />
-        </span>
-      </>}
+      <span className="cs-prow">
+        <small>Percentile</small>
+        <Seg label="Gap threshold: percentile of the history's bearish gaps" value={o.macdPct} onChange={(v) => set({ macdPct: v })}
+          options={MACD_PCTS.map((q) => [q, `P${q}`, `the signal line must be above the MACD line by at least the ${q}th percentile of the bearish gaps of the last 252 K lines${q === 80 ? " (most entries)" : q === 95 ? " (only the largest gaps, fewest entries)" : ""}`] as [number, string, string])} />
+      </span>
     </span>
   );
 }
