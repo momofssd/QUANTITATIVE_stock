@@ -75,9 +75,12 @@ export default function App() {
   const span = useMemo(() => (spanFrom !== undefined && spanTo !== undefined && pay?.symbol === symbol && pay.timeframe === timeframe
     ? { from: spanFrom, to: spanTo } : null), [spanFrom, spanTo, pay?.symbol, pay?.timeframe, symbol, timeframe]);
   const strat = useCustomStrategy(banner.showApiError, span);
+  // the chart's MACD pane follows the strategy's MACD while the MACD condition is checked
   const wantMacd = strat.opts.conds.macd ? strat.opts.macdSet : null;
   useEffect(() => setStratMacd(wantMacd), [wantMacd]);
   const [stratOn, setStratOn] = useState(true);
+  /** the column beside the chart, where the strategy backtest's settings card is shown */
+  const [sideEl, setSideEl] = useState<HTMLElement | null>(null);
   const sp = strat.prep;
   const stratMatches = !!sp && sp.symbol === symbol && sp.timeframe === timeframe && (!intradayTf || sp.extended === extended);
   const stratShown = !!strat.result && stratMatches && stratOn && strat.result.chosen.length > 0;
@@ -174,6 +177,10 @@ export default function App() {
         <div hidden={page !== "chart"}>
         <QuoteHeader symbol={symbol} quote={quote.quote} stream={stream} marketOpen={marketOpen} />
         <RecentSymbols symbols={recent} current={symbol} onPick={settings.actions.setSymbol} />
+        <section className="card stats-strip">
+          <KeyStatistics quote={quote.quote} />
+          <DataSource quote={quote.quote} health={health} clock={clock} stream={stream} />
+        </section>
 
         <div className="layout">
           <ChartCard
@@ -183,15 +190,13 @@ export default function App() {
             onDateError={(msg) => (msg ? banner.show({ kind: "warn", message: msg }) : banner.clear())}
             annual={annual} marks={marks}
           />
-          <aside className="side">
-            <KeyStatistics quote={quote.quote} />
-            <DataSource quote={quote.quote} health={health} clock={clock} stream={stream} />
-          </aside>
+          {/* the strategy backtest's settings card (StrategyPanel puts it here); its results go below */}
+          <aside className="side" ref={setSideEl} />
         </div>
 
         <Boundary label="The strategy backtest" onReset={strat.clear}>
           <StrategyPanel s={strat} chart={{ symbol, timeframe, extended: intradayTf && extended }} onRun={onRunStrategy}
-            shown={stratOn} onShown={setStratOn} matches={stratMatches} />
+            shown={stratOn} onShown={setStratOn} matches={stratMatches} side={sideEl} />
         </Boundary>
         <HistoryTable payload={bars?.payload ?? null} version={tickVersion} resetKey={fitKey} />
         </div>

@@ -161,7 +161,7 @@ button:disabled { cursor: not-allowed; }
 .chip.on { background: var(--green-tint); border-color: var(--green); color: var(--green-dark); font-weight: 700; }
 
 /* ---------------- Layout & cards ---------------- */
-.layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; margin-top: 16px; align-items: start; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 500px; gap: 16px; margin-top: 16px; align-items: start; }
 .side { display: flex; flex-direction: column; gap: 16px; }
 .card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
 .card-title {
@@ -262,20 +262,67 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------------- Key-value tables ---------------- */
-.kv { width: 100%; border-collapse: collapse; font-size: 13px; }
-.kv th, .kv td { padding: 8px 16px; border-bottom: 1px solid var(--rule-soft); }
-.kv tr:last-child th, .kv tr:last-child td { border-bottom: 0; }
-.kv th { text-align: left; font-weight: 400; color: var(--ink-3); }
-.kv td { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* Key Statistics + Data Source: one horizontal strip above the chart, a row each */
+.stats-strip { margin-top: 12px; padding: 8px 16px; display: flex; flex-direction: column; gap: 6px; }
+.ss-row { display: flex; align-items: flex-start; gap: 16px; }
+.ss-row + .ss-row { padding-top: 6px; border-top: 1px solid var(--rule-soft); }
+.ss-row > h2 { flex: none; width: 112px; margin: 0; padding-top: 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--ink-2); }
+.ss-cells { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 4px 18px; margin: 0; }
+.ss-cell { min-width: 0; }
+.ss-cell dt { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-cell dd { margin: 0; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.range-bar { position: relative; height: 3px; margin: 4px 0 2px; background: #e2e2e2; border-radius: 2px; }
+.range-bar i { position: absolute; top: -3px; width: 2px; height: 9px; background: var(--ink); left: 0; transition: left .4s; }
 
-.range-bar { display: grid; grid-template-columns: 46px 1fr; grid-template-rows: auto auto; gap: 2px 8px; padding: 8px 16px; font-size: 11px; color: var(--ink-3); }
-.range-bar:last-child { padding-bottom: 14px; }
-.range-bar label { grid-row: 1 / span 2; align-self: center; }
-.range-bar .track { position: relative; height: 4px; background: #e2e2e2; border-radius: 2px; margin-top: 6px; }
-.range-bar .track i { position: absolute; top: -4px; width: 2px; height: 12px; background: var(--ink); left: 0; transition: left .4s; }
-.range-bar .lo, .range-bar .hi { grid-column: 2; font-variant-numeric: tabular-nums; }
-.range-bar .lo { justify-self: start; grid-row: 2; }
-.range-bar .hi { justify-self: end; grid-row: 2; }
+/* the strategy backtest's settings: the column beside the chart (its results go below, full width) */
+.strat-side .card-title { flex-wrap: wrap; }
+.strat-side .card-title h2 small { display: block; margin: 2px 0 0; }
+.ss-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px 0; }
+.ss-actions .btn { flex: 1 1 auto; }
+.strat-side .ml-body { padding: 10px 12px 12px; }
+/* condition cards two in a row: each setting's label above its buttons, the buttons sharing the card's width */
+/* (compact: smaller type and buttons than elsewhere) */
+.strat-side .cs-head { margin-bottom: 4px; }
+.strat-side .cs-head > span { font-size: 10px; }
+.strat-side .cs-mode { padding: 4px 8px; margin-bottom: 6px; font-size: 12px; }
+.strat-side .cs-mode-t { font-size: 11px; }
+.strat-side .cs-mode .seg button { height: 22px; padding: 0 7px; font-size: 11px; }
+.strat-side .cs-conds { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
+.strat-side .cs-cond { padding: 6px 7px 7px 9px; gap: 4px; min-width: 0; }
+.strat-side .cs-cond-h { align-items: flex-start; gap: 5px; font-size: 11.5px; line-height: 1.2; min-height: 28px; }
+.strat-side .cs-cond-h input { width: 13px; height: 13px; margin: 0; }
+.strat-side .cs-cond-h b { flex: 1 1 0; min-width: 0; }
+.strat-side .cs-count { font-size: 10px; line-height: 14px; }
+.strat-side .cs-params { align-self: stretch; flex-direction: column; align-items: stretch; gap: 4px; }
+.strat-side .cs-prow { flex-direction: column; align-items: stretch; gap: 1px; }
+.strat-side .cs-prow > small { width: auto; font-size: 10px; }
+.strat-side .cs-cond .seg { display: flex; align-self: stretch; }
+.strat-side .cs-cond .seg button { flex: 1 1 0; min-width: 0; height: 21px; padding: 0 2px; font-size: 10.5px; }
+.strat-side .cs-mode .seg, .strat-side .bt-ctl .seg { max-width: 100%; }
+/* exits: two columns; the long button rows (take profit, max hold, stop, which lot a sell sells) take both */
+.strat-side .bt-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row dense; align-items: end; gap: 6px 10px; padding: 7px 9px; margin-bottom: 0; }
+.strat-side .bt-ctl { gap: 2px; }
+.strat-side .bt-ctl > span { font-size: 9.5px; }
+.strat-side .bt-bar > .bt-ctl:nth-child(-n+3), .strat-side .bt-bar > .bt-ctl:nth-child(5) { grid-column: 1 / -1; }
+.strat-side .bt-ctl .seg { display: flex; align-self: stretch; }
+.strat-side .bt-ctl .seg button { flex: 1 1 auto; height: 22px; padding: 0 5px; font-size: 11px; white-space: nowrap; }
+/* every exit control fills its column, so the button rows line up */
+.strat-side .bt-ctl > .seg, .strat-side .bt-ctl > .cs-maxlots { align-self: stretch; }
+.strat-side .cs-maxlots { display: flex; }
+.strat-side .cs-maxlots .seg { flex: 1 1 0; }
+.strat-side .cs-maxlots input { flex: 1 1 0; width: auto; min-width: 0; height: 22px; font-size: 11.5px; }
+/* the key results, under the Run button: four across */
+.side-sum { margin: 0 0 10px; padding: 0 0 10px; border-bottom: 1px solid var(--rule-soft); }
+.side-sum-h { display: flex; align-items: baseline; gap: 8px; margin: 0 0 5px; }
+.side-sum-h > span { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--ink-2); }
+.side-sum-h > small { font-size: 11px; color: var(--ink-3); margin-right: auto; }
+.side-sum-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.side-sum .bt-tile { padding: 5px 7px; gap: 1px; min-width: 0; }
+.side-sum .bt-tile-l { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the small lines wrap instead of being cut off (e.g. the held lots' unrealized profit) */
+.side-sum .bt-tile-s { font-size: 10px; line-height: 1.3; overflow-wrap: anywhere; }
+.side-sum .bt-tile-v { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-sum .bt-tile.up .bt-tile-v::before, .side-sum .bt-tile.down .bt-tile-v::before { font-size: 9px; vertical-align: 2px; }
 
 /* ---------------- Historical grid ---------------- */
 .hist-card { margin-top: 16px; }
@@ -297,7 +344,7 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 /* ---------------- Responsive ---------------- */
 @media (max-width: 1100px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
-  .side { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .ss-row { flex-direction: column; gap: 4px; }
   .main-nav { display: none; }
   .custom-range { margin-left: 0; }
 }
@@ -385,6 +432,9 @@ label.bt-field { flex-direction: column; }
 .annual-bar { height: 3px; background: var(--rule-soft); border-radius: 2px; overflow: hidden; }
 .annual-bar i { display: block; height: 100%; background: currentColor; }
 .annual-cell.flat b, .annual-cell.flat .annual-bar i { color: var(--ink-2); }
+button.annual-cell { font: inherit; text-align: left; background: #fff; cursor: pointer; transition: border-color .12s, background .12s; }
+button.annual-cell:hover { border-color: var(--green); background: #fafcf9; }
+button.annual-cell.on { border-color: var(--green); background: var(--green-tint); box-shadow: inset 0 -2px 0 var(--green); }
 @media (max-width: 900px) { .annual-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 /* ---------------- Portfolio Strategy (weekly DCA) ---------------- */
 .pf-controls { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: flex-start; margin: 4px 0 14px; padding: 12px 14px;
@@ -615,7 +665,8 @@ label.bt-field { flex-direction: column; }
 .op-close { margin-left: auto; }
 .op-note { margin: 0 0 8px; font-size: 12.5px; color: var(--ink-2); line-height: 1.5; }
 .op-note b { color: var(--ink); }
-.op-table { min-width: 760px; }
+.op-table { min-width: 980px; }
+.op-table td.op-exit { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
 .op-table th { text-align: right; vertical-align: bottom; white-space: nowrap; }
 .op-table th.l { text-align: left; }
 .op-table th.op-grp { text-align: center; border-bottom: 1px solid var(--rule); }

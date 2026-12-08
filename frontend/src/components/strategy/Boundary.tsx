@@ -25,7 +25,7 @@ export class Boundary extends Component<Props, State> {
         <b>{this.props.label} could not be shown:</b> {this.state.error.message}.{" "}
         {this.props.onReset && (
           <button className="link" onClick={() => { this.setState({ error: null }); this.props.onReset!(); }}>
-            Clear the result and press {this.props.again ?? "Run backtest"} again
+            Clear the result and press {this.props.again ?? "Back Test"} again
           </button>
         )}
       </div>

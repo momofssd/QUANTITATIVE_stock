@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, RSI_STAYS, RSI_TOPS, SMA_MIDS, type BbK, type CondKey, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, RSI_STAYS, RSI_TOPS, type BbK, type CondKey, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -23,7 +23,6 @@ const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   bb: (o) => `the K line breaks below the lower Bollinger band (20, ${o.bbK}): SMA 20 − ${o.bbK} standard deviations`,
   rsi: "RSI (14) at or below the level; optionally also when it turns back up after staying low (≤ 30 / 35 / 40) for several K lines in a row",
   macd: (o) => `buy into bearish momentum when the MACD gap is relatively large: MACD (${MACD_SETS[o.macdSet].join(", ")}) signal line above the MACD line by a large standardised gap: the gap's z-score (vs the mean and standard deviation of the 252 K lines before this one) at or beyond the ${o.macdPct}th percentile of those K lines' bearish z-scores, with the histogram and MACD line still falling. One buy per bearish stretch (it ends when the MACD line crosses back above the signal line)`,
-  sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below) and the close near the Bollinger band's middle (SMA 20)",
   vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
 };
 
@@ -62,27 +61,6 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
             options={RSI_TOPS.map((t) => [t, `≤ ${t}`, `low = RSI at or below ${t}; the buy comes when it closes back above ${t}`] as [number, string, string])} />
         </span>
       )}
-    </span>
-  );
-  if (k === "sma") return (
-    <span className="cs-params cs-params-rows">
-      <span className="cs-prow">
-        <small>Gap (ATR)</small>
-        <Seg label="Gap between SMA 5 and 10, in ATR" value={o.smaGap} onChange={(v) => set({ smaGap: v })}
-          options={[[0.25, "≤ 0.25"], [0.5, "≤ 0.5"], [1, "≤ 1"]]} />
-      </span>
-      <span className="cs-prow">
-        <small>5 &gt; 10 for</small>
-        <Seg label="SMA 5 above SMA 10 for the last K lines" value={o.smaTrend} onChange={(v) => set({ smaTrend: v })}
-          options={[[null, "Off", "SMA 5 above SMA 10 is not checked"],
-            ...[5, 10, 20].map((k) => [k, `${k} K`, `SMA 5 above SMA 10 on each of the last ${k} K lines (this one included)`] as [5 | 10 | 20, string, string])]} />
-      </span>
-      <span className="cs-prow">
-        <small>Near BB mid</small>
-        <Seg label="Close near the Bollinger band's middle line (SMA 20), in ATR" value={o.smaMid} onChange={(v) => set({ smaMid: v })}
-          options={[[null, "Off", "the distance to the Bollinger middle line is not checked"],
-            ...SMA_MIDS.map((m) => [m, `≤ ${m}`, `the K line's close within ${m} ATR of the Bollinger middle line (SMA 20)`] as [number, string, string])]} />
-      </span>
     </span>
   );
   if (k === "vix") return (
@@ -174,7 +152,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
     <>
       <div className="cs-head">
         <span>Entry conditions</span>
-        <button className="link" onClick={() => set({ conds: { bb: true, rsi: true, macd: true, sma: true, vix: true } })}>Turn all on</button>
+        <button className="link" onClick={() => set({ conds: { bb: true, rsi: true, macd: true, vix: true } })}>Turn all on</button>
         <button className="link" onClick={() => setOpts(DEFAULT_STRATEGY)} title="the default entry conditions and exits">Reset</button>
         {headExtra}
       </div>

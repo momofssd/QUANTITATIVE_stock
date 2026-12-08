@@ -5,9 +5,13 @@ import { dirClass, pct, price } from "../../lib/format";
 interface Props {
   rows: YearReturn[] | null;
   loading: boolean;
+  /** the year shown on the chart (its card is highlighted), null = none */
+  active?: number | null;
+  /** a card clicked: show that calendar year on the chart (the year in progress: Jan 1 to now) */
+  onPick?: (year: number, ytd: boolean) => void;
 }
 
-export function AnnualReturns({ rows, loading }: Props) {
+export function AnnualReturns({ rows, loading, active = null, onPick }: Props) {
   if (!rows?.length) {
     return loading ? <div className="annual"><span className="annual-k">Annual return</span>
       <span className="note"><span className="spinner spinner-sm" /> loading…</span></div> : null;
@@ -31,13 +35,14 @@ export function AnnualReturns({ rows, loading }: Props) {
       </div>
       <div className="annual-grid">
         {rows.map((r) => (
-          <div key={r.year} className={`annual-cell ${dirClass(r.pct)}`}
+          <button type="button" key={r.year} className={`annual-cell ${dirClass(r.pct)}${active === r.year ? " on" : ""}`}
+            aria-pressed={active === r.year} onClick={() => onPick?.(r.year, r.partial === "ytd")}
             title={`${r.year}${r.partial === "ytd" ? " (year to date)" : r.partial === "listed" ? " (from first trade)" : ""}: `
-              + `${price(r.base)} → ${price(r.last)}`}>
+              + `${price(r.base)} → ${price(r.last)} · click to show ${r.partial === "ytd" ? "this year to date" : `${r.year}`} on the chart`}>
             <span className="annual-y">{r.year}{r.partial === "ytd" && <small> YTD</small>}{r.partial === "listed" && <small>*</small>}</span>
             <b>{pct(r.pct)}</b>
             <span className="annual-bar"><i style={{ width: `${(Math.abs(r.pct) / max) * 100}%` }} /></span>
-          </div>
+          </button>
         ))}
       </div>
     </div>

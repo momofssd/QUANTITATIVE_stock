@@ -9,6 +9,13 @@ import type { BarsState, ChartOverlay } from "../../hooks/useBars";
 import type { ChartSettings } from "../../hooks/useChartSettings";
 import { barTime, dirClass, pct, price, signed } from "../../lib/format";
 
+/** The calendar year the chart's custom date range is exactly (Jan 1 to Dec 31, or Jan 1 to now), else null. */
+function yearShown(s: ChartSettings): number | null {
+  const m = s.range === "CUSTOM" ? /^(\d{4})-01-01$/.exec(s.from) : null;
+  if (!m) return null;
+  return s.to === `${m[1]}-12-31` || (!s.to && Number(m[1]) === new Date().getFullYear()) ? Number(m[1]) : null;
+}
+
 /** "1Y  +$51.20 (+17.35%)  from 295.03 · close 11/20/2025" */
 function RangeBadge({ rc }: { rc: RangeChange }) {
   return (
@@ -82,7 +89,8 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
         onNeedOlder={onNeedOlder} onRange={setRange}
         markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ}
       />
-      <AnnualReturns rows={annual.rows} loading={annual.loading} />
+      <AnnualReturns rows={annual.rows} loading={annual.loading} active={yearShown(settings)}
+        onPick={(y, ytd) => { onDateError(null); settings.actions.setCustomRange(`${y}-01-01`, ytd ? "" : `${y}-12-31`); }} />
     </section>
   );
 });

@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, SMA_MIDS, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -25,8 +25,6 @@ export function loadOpts(): StrategyOptions {
 /** Saved strategy settings completed with the defaults, and those saved by an older version brought up to date. */
 export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   const o = { ...DEFAULT_STRATEGY, ...s, conds: { ...DEFAULT_STRATEGY.conds, ...(s.conds ?? {}) } };
-  // settings saved by an older version: smaTrend was "any" / "up"
-  if (o.smaTrend !== null && !SMA_TRENDS.includes(o.smaTrend)) o.smaTrend = (o.smaTrend as unknown) === "any" ? null : DEFAULT_STRATEGY.smaTrend;
   // settings saved by an older version: the bullish divergence ("div"), then "selling eased at a low" ("low"), were
   // replaced by the MACD condition - it takes over their on / off
   const old = o as unknown as Record<string, unknown>, oldConds = o.conds as unknown as Record<string, boolean>;
@@ -34,6 +32,10 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   for (const k of ["low", "div"]) {
     if (k in oldConds) { if (!(s.conds && "macd" in s.conds)) oldConds.macd = oldConds[k]; delete oldConds[k]; }
   }
+  // settings saved by an older version: "SMA 5 and 10 very close" ("sma"), "MACD lines merged" ("merge") and the
+  // "MACD squeeze breakout" ("squeeze") were removed
+  for (const k of ["smaGap", "smaTrend", "smaMid", "mergeGap", "mergeFor", "sqzPct", "sqzMin", "sqzSpeed", "sqzVol"]) delete old[k];
+  for (const k of ["sma", "merge", "squeeze"]) delete oldConds[k];
   // settings saved by an older version: the Enhanced MACD's mode and filters (replaced by the adaptive MACD)
   for (const k of ["macdMode", "macdDead", "macdHyst", "macdMom", "macdWhip", "macdSec"]) delete old[k];
   if (!MACD_SET_KEYS.includes(o.macdSet)) o.macdSet = DEFAULT_STRATEGY.macdSet;
@@ -41,7 +43,6 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
   if (o.rsiStay !== null && !RSI_STAYS.includes(o.rsiStay)) o.rsiStay = DEFAULT_STRATEGY.rsiStay;
   if (!RSI_TOPS.includes(o.rsiStayTop)) o.rsiStayTop = DEFAULT_STRATEGY.rsiStayTop;
-  if (o.smaMid !== null && !SMA_MIDS.includes(o.smaMid)) o.smaMid = DEFAULT_STRATEGY.smaMid;
   return o;
 }
 

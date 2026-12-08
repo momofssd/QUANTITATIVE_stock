@@ -1,4 +1,4 @@
-/** Provider, feed, live-stream state, account type, next market open/close. */
+/** Provider, feed, live-stream state, next market open/close: one row of the stats strip above the chart. */
 import { feedDescription } from "../../config/feeds";
 import { etDateTime } from "../../lib/format";
 import { streamView } from "../../lib/stream";
@@ -16,16 +16,15 @@ export function DataSource({ quote, health, clock, stream }: Props) {
     ["Provider", "Alpaca Market Data"],
     ["Feed", feedDescription(quote?.feed ?? health?.feed)],
     ["Live stream", streamView(stream, !!clock?.is_open).detail || "—"],
-    ["Account", health?.configured ? (health.account === "paper" ? "Paper" : "Live") : "—"],
     ["Next open", clock ? etDateTime(clock.next_open, false) : "—"],
     ["Next close", clock ? etDateTime(clock.next_close, false) : "—"],
   ];
   return (
-    <section className="card">
-      <div className="card-title"><h2>Data Source</h2></div>
-      <table className="kv">
-        <tbody>{rows.map(([k, v]) => <tr key={k}><th>{k}</th><td>{v}</td></tr>)}</tbody>
-      </table>
-    </section>
+    <div className="ss-row">
+      <h2>Data Source</h2>
+      <dl className="ss-cells">
+        {rows.map(([k, v]) => <div key={k} className="ss-cell"><dt>{k}</dt><dd title={v}>{v}</dd></div>)}
+      </dl>
+    </div>
   );
 }

@@ -4,12 +4,13 @@
  * after the first Run (no model, nothing fitted). StrategyStrip = the latest K line's state, above the chart.
  */
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { price } from "../../lib/format";
 import {
   COND_KEYS, COND_SHORT, positionAt, sizeText, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
-import { applyExit, OPT_HOLDS, OPT_STOPS, OPT_TARGETS, type OptimalResult } from "../../strategy/optimize";
+import { applyCandidate, type OptimalResult } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
@@ -40,12 +41,14 @@ interface Props {
   shown: boolean;
   onShown: (v: boolean) => void;
   matches: boolean;
+  /** where the settings card goes (the column beside the chart); null = in place, above the results */
+  side?: HTMLElement | null;
 }
 
-export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Props) {
+export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }: Props) {
   const [showAll, setShowAll] = useState(false);
   const o = s.opts, res = s.result, p = s.prep;
-  // exit optimizer over the chart's selected date range (the backtest's range): the result with what it was computed
+  // optimization (entry conditions and exits) over the chart's selected date range (the backtest's range): the result with what it was computed
   // from (history, the entry settings and the range)
   const [opt, setOpt] = useState<{ r: OptimalResult | null; prep: typeof p; sig: string } | null>(null);
   const [searching, setSearching] = useState<number | null>(null);    // share done while the search runs
@@ -73,9 +76,9 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
       if (m.type === "progress") { setSearching(m.done); return; }
       w.terminate(); worker.current = null; setSearching(null);
       if (m.type === "done") setOpt({ r: m.result, prep, sig: at });
-      else setOptError(`Exit optimizer failed: ${m.error}`);
+      else setOptError(`Optimization failed: ${m.error}`);
     };
-    w.onerror = (e) => { w.terminate(); worker.current = null; setSearching(null); setOptError(`Exit optimizer failed: ${e.message}`); };
+    w.onerror = (e) => { w.terminate(); worker.current = null; setSearching(null); setOptError(`Optimization failed: ${e.message}`); };
     w.postMessage({ p, o, span: s.span } satisfies OptimizeJob);
   };
   useEffect(() => () => worker.current?.terminate(), []);
@@ -98,49 +101,63 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
   if (res?.all) cols.push(["All history", res.all]);
   res?.halves.forEach((h, j) => { if (h) cols.push([j ? "Second half" : "First half", h]); });
 
-  return (
-    <section className="card ml-card" id="strategy">
+  const settings = (
+    <section className="card strat-side" id="strategy-settings">
       <div className="card-title">
         <h2>Strategy backtest <small>your entry rules on {chart.symbol} · {chart.timeframe}{chart.extended ? " · extended hours" : ""} · counted in the chart's date range</small></h2>
-        <div className="ct-right">
-          {res && matches && (
-            <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show buys / sells on chart</label>
-          )}
-          <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
-            title={searching !== null || wantOpt ? "Cancel the search"
-              : `Keep your entry rules and try every take profit (${OPT_TARGETS.length}) × stop (${OPT_STOPS.length}) × max hold (${OPT_HOLDS.length}) over the chart's date range: the highest ROI on capital used among the exits with nearly the best total profit`}>
-            {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
-              : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimize exits"}
-          </button>
-          <button className="btn btn-primary" onClick={onRun} disabled={s.loading || nOn === 0}>
-            {s.loading ? <><span className="spinner spinner-sm" /> Loading…</> : p && matches ? "Run again" : "Run backtest"}
-          </button>
-        </div>
+      </div>
+      <div className="ss-actions">
+        {res && matches && (
+          <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show on chart</label>
+        )}
+        <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
+          title={searching !== null || wantOpt ? "Cancel the search"
+            : "Search the entry conditions, their levels and the exits (take profit, stop, max hold) together over the chart's date range for the best average return per trade, ROI on capital used and total profit"}>
+          {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
+            : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimization"}
+        </button>
+        <button className="btn btn-primary" onClick={onRun} disabled={s.loading || nOn === 0}>
+          {s.loading ? <><span className="spinner spinner-sm" /> Loading…</> : "Back Test"}
+        </button>
       </div>
       <div className="ml-body">
-        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null}
-          vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} />
-
+        {res && p && nOn > 0 && matches && <SideSummary r={res} />}
         {optError && <div className="ml-check warn">{optError}</div>}
-        {opt && p && opt.prep === p && (
-          <div ref={optRef}>
-            {opt.r ? (
-              <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyExit(o, x))} onClose={() => setOpt(null)} />
-            ) : (
-              <div className="ml-check warn">The chart's date range is too short for the exit optimizer (at least 50 K lines are needed). <button className="link" onClick={() => setOpt(null)}>Close</button></div>
-            )}
-          </div>
-        )}
         {s.error && <div className="ml-check warn">{s.error}</div>}
         {nOn === 0 && <div className="ml-check warn">Select at least one condition.</div>}
         {!p && !s.loading && nOn > 0 && (
-          <p className="bt-summary">Press <b>Run backtest</b> to test {o.combine === "all" && nOn > 1 ? "all selected conditions together" : nOn > 1 ? "any of the selected conditions" : "this condition"} on {chart.symbol}'s {chart.timeframe} history. After that, every option above updates the result instantly.</p>
+          <p className="bt-summary">Press <b>Back Test</b> to test {o.combine === "all" && nOn > 1 ? "all selected conditions together" : nOn > 1 ? "any of the selected conditions" : "this condition"} on {chart.symbol}'s {chart.timeframe} history. After that, every option below updates the result instantly.</p>
         )}
         {p && !matches && (
-          <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Run backtest to test the chart's symbol and interval.</div>
+          <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Back Test to test the chart's symbol and interval.</div>
         )}
+        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null}
+          vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} />
+      </div>
+    </section>
+  );
+  const optShown = !!(opt && p && opt.prep === p);
+  const resShown = !!(res && p && nOn > 0);
 
-        {res && p && nOn > 0 && (
+  return (
+    <>
+      {side ? createPortal(settings, side) : settings}
+      {(optShown || resShown) && (
+    <section className="card ml-card" id="strategy">
+      <div className="card-title">
+        <h2>Strategy backtest results <small>{p ? `${p.symbol} · ${p.timeframe}` : ""}</small></h2>
+      </div>
+      <div className="ml-body">
+        {opt && p && opt.prep === p && (
+          <div ref={optRef}>
+            {opt.r ? (
+              <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))} onClose={() => setOpt(null)} />
+            ) : (
+              <div className="ml-check warn">The chart's date range is too short for the optimization (at least 50 K lines are needed). <button className="link" onClick={() => setOpt(null)}>Close</button></div>
+            )}
+          </div>
+        )}
+        {resShown && res && p && (
           <>
             <div className="cs-range">
               Counted: signals from <b>{res.range.start}</b> to <b>{res.range.end}</b> ({res.range.k.toLocaleString()} K lines,{" "}
@@ -291,6 +308,40 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
         </p>
       </div>
     </section>
+      )}
+    </>
+  );
+}
+
+/** Beside the chart, under the Run button (above the settings, seen without scrolling): the key results over the
+ *  chart's selected date range. */
+function SideSummary({ r }: { r: StrategyResult }) {
+  const a = r.all && r.all.trades ? r.all : null, m = r.money;
+  const judged = a ? (a.sales ? a.sales.n : a.judged.won + a.judged.lost) : 0;
+  return (
+    <div className="side-sum" role="status" aria-label="Strategy backtest results, the chart's date range">
+      <div className="side-sum-h">
+        <span>Results</span><small>{r.range.start} → {r.range.end}</small>
+        <button className="link" onClick={() => document.getElementById("strategy")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Details ↓</button>
+      </div>
+      <div className="side-sum-grid">
+        <Tile label="Trades" value={r.buys.toLocaleString()}
+          sub={`${(a?.trades ?? 0).toLocaleString()} sold · ${m.held} held${r.skipped ? ` · ${r.skipped} skipped` : ""}`} />
+        <Tile label={a?.sales ? "Win rate, per sale" : `Win rate (${WIN_WITHIN} K)`} value={a && judged ? pct(a.win_rate, 0) : "—"}
+          sub={a ? (a.sales ? `${a.sales.wins} of ${a.sales.n} sales` : `${a.judged.won} won · ${a.judged.lost} lost`) : "no trades sold"} />
+        <Tile label="Avg return / trade" value={a ? sp(a.avg) : "—"} tone={a ? cls(a.avg) : undefined}
+          sub={a?.base ? `random entry ${sp(a.base.avg)}` : undefined} />
+        <Tile label="Realized P/L" value={usd(m.realized)} tone={cls(m.realized)} sub={`${sizeText(r.options)} at every buy`} />
+        <Tile label="Holding now" value={`${m.held} lot${m.held === 1 ? "" : "s"}`} tone={m.held ? cls(m.unrealized) : undefined}
+          sub={m.held ? <>{shareText(m.shares)} · avg {price(m.cost / m.shares)}<br />
+            <b className={cls(m.unrealized)}>{usd(m.unrealized)} ({sp(m.unrealized / m.cost, 2)})</b></> : "nothing held"} />
+        <Tile label="Most shares held" value={m.shares_peak > 0 ? shareText(m.shares_peak) : "—"}
+          sub={m.shares_peak > 0 ? `${m.shares_peak_date} · ${usd(m.shares_peak_cost, false)}` : undefined} />
+        <Tile label="Total profit" value={usd(m.total)} tone={cls(m.total)} sub={`sold + held · B&H ${usd(r.decisions.pnl_hold)}`} />
+        <Tile label="ROI, peak capital" value={m.roi === null ? "—" : sp(m.roi, 1)} tone={cls(m.roi)}
+          sub={`on ${usd(m.capital_peak, false)}`} />
+      </div>
+    </div>
   );
 }
 
