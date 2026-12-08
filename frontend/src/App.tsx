@@ -151,7 +151,7 @@ export default function App() {
     <>
       <header className="site-header">
         <SiteHeader page={page} onPickSymbol={settings.actions.setSymbol} />
-        <SubNav page={page} clock={clock} />
+        <SubNav clock={clock} />
       </header>
 
       <main className="wrap">
