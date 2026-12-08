@@ -186,6 +186,10 @@ button:disabled { cursor: not-allowed; }
 .seg button:hover { background: #f3f3f3; }
 .seg button.on { background: var(--green); color: #fff; font-weight: 700; }
 .seg-sm button { padding: 0 9px; font-size: 12px; }
+/* many buttons: two rows of up to 8 */
+.seg.seg-wrap { flex-wrap: wrap; }
+.seg.seg-wrap button, .strat-side .bt-ctl .seg.seg-wrap button { flex: 1 0 12%; border-top: 1px solid #d5d5d5; margin-top: -1px; }
+.seg.seg-wrap button:nth-child(8n + 1) { border-left: 0; }
 .field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); }
 select, input[type="date"] {
   height: 30px; border: 1px solid #bdbdbd; border-radius: var(--radius); background: #fff; color: var(--ink);
@@ -678,6 +682,9 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 .op-sub { display: block; font-size: 11px; color: var(--ink-3); font-weight: 400; }
 .op-apply { height: 24px; padding: 0 10px; font-size: 12px; }
 .op-applied { font-size: 12px; color: #1f4f16; font-weight: 700; }
+.bm-fixed { display: inline-flex; align-items: center; min-height: 28px; font-size: 12.5px; color: var(--ink-2); }
+.bm-budget th.bm-grp, .bm-budget td.bm-grp { border-left: 2px solid var(--rule); }
+.op-applied-box { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .op-on td { background: #f1f8ef; }
 .cs-maxlots { display: inline-flex; align-items: center; gap: 8px; }
 .cs-maxlots input { width: 92px; height: 26px; padding: 0 8px; border: 1px solid #bdbdbd; border-radius: 4px; font: inherit; font-size: 12.5px; }

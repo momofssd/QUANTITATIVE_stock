@@ -1,37 +1,47 @@
 /**
- * Optimization: searches the entry conditions and the exits together for the combination with the best average return
- * per trade, ROI on capital used and total profit (the three weighted equally).
+ * Optimization: searches the entry conditions and the exits together for the combination with the highest ROI on
+ * capital used (total profit, sold + held, / the most money tied up at once); ties: the higher total profit.
  *
  * Kept as the user set them: the RSI "stays low" option, buy at, the size of each buy, max lots held and the selling
  * order. Searched:
  *   entry  which conditions are on (any of the 15 non-empty sets) and how they combine (any one / all within
  *          1, 3, 5 or 10 K lines); each condition's levels - Bollinger width x price, RSI level, MACD set x percentile,
  *          VIX rise x K lines
- *   exit   take profit OPT_TARGETS x ATR (or none) x stop OPT_STOPS x ATR (or none) x max hold OPT_HOLDS (or indefinite)
+ *   exit   regular (o.optLong off): take profit OPT_TARGETS x ATR (always one) x stop OPT_STOPS x ATR (or none) x max
+ *          hold OPT_HOLDS (or indefinite). Long term (o.optLong on): no take profit and max hold indefinite, x stop
+ *          OPT_STOPS (none = a lot is never sold, held to the end). The user's rule: no take profit only in long term.
  * Every combination of all of them would be millions of simulations, so the search is staged:
  *   1. condition sets x combine, at the current levels and exit
  *   2. for the best STAGE_KEEP of them, each checked condition's levels in turn (the others held), twice over
  *   3. for the best STAGE_KEEP entries from 2, every exit
- * Score: a candidate's average of its percentile ranks, among the candidates compared, by average return per trade,
- * ROI on peak capital and total profit (sold + held); candidates with fewer than MIN_BUYS buys are ranked last.
+ * Score: a candidate's percentile rank by ROI on peak capital among the candidates compared (ties: by total profit);
+ * candidates with fewer than MIN_BUYS buys are ranked last.
  *
- * Picking the best of many combinations on the same K lines flatters it, so the chart's selected range is split in
- * time: the search uses its first 70% only, and the result on the last 30% ("check"), which the search never saw, is
- * shown beside it. Each period is simulated as if it ended at its own last K line (lots still held then are valued at
+ * Picking the best of many combinations on the same K lines flatters it, so the history is split in time: the check
+ * period is the last CHECK_MONTHS months up to the end of the chart's selected range (usually today), the search period
+ * the SEARCH_YEARS years before it (from the loaded history, whatever range the chart shows). The search never sees the
+ * check period; its result there is shown beside it. A history too short for that (e.g. intraday) is split 70 / 30. Each period is simulated as if it ended at its own last K line (lots still held then are valued at
  * that close), so the search cannot peek into the check period.
  */
 import { bookTrades, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, spanRows, BB_KS, type CondKey, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
-export const OPT_TARGETS: (number | null)[] = [1, 1.5, 2, 2.5, 3, null];
+/** take profits tried: always one (the search never leaves a lot without a take profit) */
+export const OPT_TARGETS: number[] = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10];
 export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3];
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
 export const OPT_WINDOWS = [1, 3, 5, 10];
+/** the check period: the last this many months; the search period: this many years before it */
+export const CHECK_MONTHS = 12;
+export const SEARCH_YEARS = 5;
+/** a history too short for those: the search period is this share of it */
 export const SEARCH_SHARE = 0.7;
 /** fewer buys than this in the search period: too few to judge (ranked last) */
 export const MIN_BUYS = 10;
 /** entries carried from one stage to the next */
 export const STAGE_KEEP = 3;
+/** long term: entries carried from stage to stage (stage 3 has only OPT_STOPS.length exits, so more entries are compared) */
+export const LONG_KEEP = 10;
 
 export interface Exit { target: number | null; stop: number | null; hold: number | null }
 
@@ -59,7 +69,12 @@ export interface OptimalResult {
   checkRank: number | null;
   /** simulations run */
   tried: number;
+  /** "dated": the last CHECK_MONTHS months vs the SEARCH_YEARS years before; "share": the loaded history split
+   *  SEARCH_SHARE / rest (too short for the dated split); short: the search period has less than SEARCH_YEARS years */
+  split: "dated" | "share"; short: boolean;
   search: Period; check: Period;
+  /** searched in long-term mode (no take profit) */
+  long: boolean;
   ms: number;
 }
 
@@ -73,10 +88,10 @@ export function cut(c: Bars, b: number): Bars {
   };
 }
 
-/** Every exit, except no take profit + no stop + indefinite hold: it never sells (buy and hold every lot). */
-export const exitsGrid = (): Exit[] =>
-  OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold }))))
-    .filter((x) => x.target !== null || x.stop !== null || x.hold !== null);
+/** Every exit searched: regular, take profit x stop x max hold; long term, no take profit, no max hold, x stop. */
+export const exitsGrid = (long: boolean): Exit[] => (long
+  ? OPT_STOPS.map((stop) => ({ target: null, stop, hold: null }))
+  : OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold })))));
 
 /** The settings the optimization searches (everything else is kept as set). */
 const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "target", "stop", "hold"] as const;
@@ -97,23 +112,34 @@ const LEVELS: Record<CondKey, Partial<StrategyOptions>[]> = {
   vix: [10, 15, 20, 30].flatMap((vixRise) => ([1, 3, 5] as const).map((vixDays) => ({ vixRise, vixDays }))),
 };
 
-/** Score of each candidate among `xs`: the average of its percentile ranks by average return, ROI and total profit
- *  (0 worst .. 1 best); fewer than MIN_BUYS buys = -1. */
+/** Score of each candidate among `xs`: its percentile rank by ROI (0 worst .. 1 best; ties broken by total profit);
+ *  fewer than MIN_BUYS buys = -1. */
 function rankScores(xs: Score[]): number[] {
   const ok = xs.map((s) => s.buys >= MIN_BUYS);
   const pool = xs.filter((_, i) => ok[i]);
   const pr = (vals: number[], v: number) => (vals.length > 1 ? vals.filter((x) => x < v).length / (vals.length - 1) : 1);
-  const keys: ((s: Score) => number)[] = [(s) => s.avg ?? -Infinity, (s) => s.roi ?? -Infinity, (s) => s.profit];
-  const cols = keys.map((k) => pool.map(k));
-  return xs.map((s, i) => (ok[i] ? keys.reduce((a, k, j) => a + pr(cols[j], k(s)), 0) / keys.length : -1));
+  const roi = (s: Score) => s.roi ?? -Infinity;
+  const rois = pool.map(roi), profits = pool.map((s) => s.profit);
+  return xs.map((s, i) => (ok[i] ? pr(rois, roi(s)) + 1e-6 * pr(profits, s.profit) : -1));
+}
+
+/** The search period's first and last rows and the check period's last row (it starts right after the search's). */
+export function periodsOf(p: Prepared, span: Span | null): { lo: number; b: number; hi: number; split: "dated" | "share"; short: boolean } | null {
+  const t = p.chart.time, [, hi] = spanRows(p, span);
+  const back = (sec: number, months: number) => { const d = new Date(sec * 1000); d.setUTCMonth(d.getUTCMonth() - months); return d.getTime() / 1000; };
+  const checkFrom = back(t[hi], CHECK_MONTHS), searchFrom = back(checkFrom, 12 * SEARCH_YEARS);
+  const firstAt = (sec: number) => { let i = 0; while (i < hi && t[i] < sec) i++; return i; };
+  const c0 = firstAt(checkFrom), lo = firstAt(searchFrom);
+  if (c0 - lo >= 50 && hi - c0 + 1 >= 5) return { lo, b: c0 - 1, hi, split: "dated", short: t[0] > searchFrom };
+  if (hi + 1 < 50) return null;
+  return { lo: 0, b: Math.floor((hi + 1) * SEARCH_SHARE) - 1, hi, split: "share", short: true };
 }
 
 export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): OptimalResult | null {
   const t0 = performance.now();
-  const [lo, hi] = spanRows(p, span);
-  const len = hi - lo + 1;
-  if (len < 50) return null;
-  const b = lo + Math.floor(len * SEARCH_SHARE) - 1;     // last row of the search period
+  const per = periodsOf(p, span);
+  if (!per) return null;
+  const { lo, b, hi } = per;
   const c = p.chart, cSearch = cut(c, b), cCheck = cut(c, hi);
   let tried = 0;
 
@@ -131,7 +157,8 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     const m = moneyOf(bars, x, trades, from, to);
     const bought = trades.filter((t) => t.entry <= to);
     const avg = bought.length ? bought.reduce((s, t) => s + t.net, 0) / bought.length : null;
-    return { buys: bought.length, sold: bought.length - m.held, held: m.held, avg, profit: m.total, capital: m.capital_peak, roi: m.roi };
+    const held = bought.filter((t) => t.reason === "open" || t.exit > to).length;
+    return { buys: bought.length, sold: bought.length - held, held, avg, profit: m.total, capital: m.capital_peak, roi: m.roi };
   };
   const search = (x: StrategyOptions) => scoreIn(cSearch, x, lo, b);
   const check = (x: StrategyOptions) => scoreIn(cCheck, x, b + 1, hi);
@@ -143,15 +170,19 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   };
 
   // 1. which conditions, how they combine (current levels and exit)
+  // stages 1-2 use the current exit, made to fit the mode: regular, a take profit (+3 ATR) if it has none; long term,
+  // no take profit and no max hold
+  const long = o.optLong, grid = exitsGrid(long), keepEntries = long ? LONG_KEEP : STAGE_KEEP;
+  const base: StrategyOptions = long ? { ...o, target: null, hold: null } : o.target === null ? { ...o, target: 3 } : o;
   const sets: StrategyOptions[] = [];
   for (let mask = 1; mask < 1 << COND_KEYS.length; mask++) {
     const conds = Object.fromEntries(COND_KEYS.map((k, j) => [k, !!(mask & (1 << j))])) as Record<CondKey, boolean>;
     const n = COND_KEYS.filter((k) => conds[k]).length;
-    sets.push({ ...o, conds, combine: "any", window: 1 });
-    if (n > 1) for (const window of OPT_WINDOWS) sets.push({ ...o, conds, combine: "all", window });
+    sets.push({ ...base, conds, combine: "any", window: 1 });
+    if (n > 1) for (const window of OPT_WINDOWS) sets.push({ ...base, conds, combine: "all", window });
   }
-  const stage1 = best(sets, STAGE_KEEP);
-  const total1 = sets.length, est = total1 + STAGE_KEEP * 2 * 38 + STAGE_KEEP * 210;
+  const stage1 = best(sets, keepEntries);
+  const total1 = sets.length, est = total1 + keepEntries * 2 * 38 + keepEntries * grid.length;
   progress?.(total1 / est);
 
   // 2. each checked condition's levels in turn, the others held, two passes
@@ -168,13 +199,13 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     }
     return x;
   });
-  const entries = best(stage2, STAGE_KEEP);
+  const entries = best(stage2, keepEntries);
 
   // 3. every exit for the best entries; the final candidates are scored together
   const finals: StrategyOptions[] = [];
   const seen = new Set<string>();
   for (const e of entries) {
-    for (const x of exitsGrid()) {
+    for (const x of grid) {
       const cand = { ...e, ...x }, k = keyOf(cand);
       if (!seen.has(k)) { seen.add(k); finals.push(cand); }
     }
@@ -192,7 +223,7 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   const withCur = rankScores([...sScores, curSearch]), curScore = withCur[withCur.length - 1];
   const period = (from: number, to: number): Period => ({ start: c.date[from], end: c.date[to], k: to - from + 1 });
   return {
-    ranked, current: { o, search: curSearch, check: curCheck, score: curScore }, checkRank, tried,
+    ranked, current: { o, search: curSearch, check: curCheck, score: curScore }, checkRank, tried, split: per.split, short: per.short, long,
     search: period(lo, b), check: period(b + 1, hi), ms: performance.now() - t0,
   };
 }

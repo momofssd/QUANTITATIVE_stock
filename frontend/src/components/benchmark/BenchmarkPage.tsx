@@ -1,20 +1,19 @@
 /**
- * Backtest Benchmark page: the user's strategy (the same settings as the Live Charts backtest, default = the default
- * strategy) on several tickers at once, to see which ones it works best on. Each ticker is tested over two date
+ * Backtest Benchmark page: the user's strategy - the Live Charts backtest's own settings, shared (a change on either
+ * page, or the optimization loading its pick, applies to both) - on several tickers at once, to see which ones it works best on. Each ticker is tested over two date
  * ranges ending at its latest completed K line: the range picked here (3M ... 5Y) and a long range (10 years daily,
  * 2 years at 4 hours / 1 hour - see strategy/benchmark.ts), at 1 day, 4 hours or 1 hour.
  *   data     /api/strategy/data per ticker (the long range of K lines, 3 at a time), cached per interval while the page lives
  *   compute  in a Web Worker (benchWorker.ts), one ticker per message; settings and range changes re-run from the
  *            cached data (debounced), results stream in
  * Tickers are typed one at a time (Enter adds one; Enter on an empty box runs the benchmark).
- * Settings (tickers, interval, range, strategy) are kept in localStorage.
+ * Tickers, interval and range are kept in localStorage (the strategy settings with the Live Charts backtest's).
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { loadOpts, normalizeOpts } from "../../hooks/useCustomStrategy";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, isAbort } from "../../services/api";
-import { BENCH_INTERVALS, BENCH_RANGES, loadLimit, longYears, rangesFor, type BenchInterval, type BenchRange, type BenchStats } from "../../strategy/benchmark";
+import { BENCH_INTERVALS, BENCH_RANGES, BUDGET, BUY, loadLimit, longYears, rangesFor, type BenchInterval, type BenchRange, type Approach, type BenchStats } from "../../strategy/benchmark";
 import type { BenchJob, BenchReply } from "../../strategy/benchWorker";
-import { DEFAULT_STRATEGY, prepare, sizeText, type Prepared, type StrategyOptions } from "../../strategy/custom";
+import { prepare, type Prepared, type StrategyOptions } from "../../strategy/custom";
 import { WIN_WITHIN } from "../../strategy/simulate";
 import { StrategySettings } from "../strategy/StrategySettings";
 import { cls, Ctl, pct, Seg, sp, usd } from "../strategy/ui";
@@ -34,10 +33,10 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((done) => {
   signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true });
 });
 
-interface Saved { tickers: string[]; interval: BenchInterval; range: BenchRange; opts: StrategyOptions }
+interface Saved { tickers: string[]; interval: BenchInterval; range: BenchRange }
 
 function loadSaved(): Saved {
-  const fresh: Saved = { tickers: DEFAULT_TICKERS, interval: "1Day", range: "1Y", opts: DEFAULT_STRATEGY };
+  const fresh: Saved = { tickers: DEFAULT_TICKERS, interval: "1Day", range: "1Y" };
   try {
     const s = JSON.parse(localStorage.getItem(STORE) ?? "null") as Partial<Saved> | null;
     if (!s || typeof s !== "object") return fresh;
@@ -46,7 +45,6 @@ function loadSaved(): Saved {
         : typeof s.tickers === "string" ? splitTickers(s.tickers).symbols : fresh.tickers,     // a string: saved by an older version
       interval: BENCH_INTERVALS.some(([k]) => k === s.interval) ? s.interval! : fresh.interval,
       range: BENCH_RANGES.includes(s.range!) ? s.range! : fresh.range,     // a range too long for the interval: see `range` below
-      opts: s.opts ? normalizeOpts(s.opts) : fresh.opts,
     };
   } catch {
     return fresh;
@@ -122,7 +120,7 @@ const COLS: Col[] = [
   { key: "buys", label: "Buys", title: "buys in the range (sold · still held at its end)", value: (s) => s.buys,
     cell: (s) => <>{s.buys.toLocaleString()}<small className="op-sub">{s.sold} sold · {s.held} held</small></> },
   { key: "win", label: "Win rate", better: "high", value: (s) => s.winRate,
-    title: `buys sold at a profit within ${WIN_WITHIN} K lines / (won + lost); lost = sold at a loss or held longer than ${WIN_WITHIN} K lines`,
+    title: `won / (won + lost): won = sold at a profit, lost = sold at a loss; a lot still held counts after ${WIN_WITHIN} K lines, by its unrealized profit or loss`,
     cell: (s) => <>{s.winRate === null ? "—" : pct(s.winRate, 0)}<small className="op-sub">{s.won} won · {s.lost} lost</small></> },
   { key: "avg", label: "Avg return / trade", better: "high", title: "average return of the sold trades", value: (s) => s.avg,
     cell: (s) => <b className={cls(s.avg)}>{sp(s.avg)}</b> },
@@ -143,6 +141,63 @@ const COLS: Col[] = [
 ];
 
 interface Row { symbol: string; load: Load | undefined; s: BenchStats | null; error?: string; current: boolean }
+
+const APPROACHES: [keyof Omit<BenchStats["budget"], "weeks">, string][] = [["strategy", "Your strategy"], ["lump", "Lump sum, day 1"], ["dca", "Weekly DCA"]];
+const money0 = (v: number) => usd(v, false);
+
+/** Each ticker: the strategy, a lump sum and weekly DCA on the same budget - profit (and % of the budget), the
+ *  average share of the budget invested, and the largest fall of the budget's value. */
+function BudgetTable({ title, rows }: { title: string; rows: Row[] }) {
+  const done = rows.filter((r) => r.s);
+  if (!done.length) return null;
+  const wins = Object.fromEntries(APPROACHES.map(([k]) => [k, 0])) as Record<string, number>;
+  const bestOf = (b: BenchStats["budget"]) => APPROACHES.reduce((a, [k]) => (b[k].profit > b[a].profit ? k : a), APPROACHES[0][0]);
+  for (const r of done) wins[bestOf(r.s!.budget)]++;
+  const cells = (a: Approach, best: boolean) => (
+    <>
+      <td className={`bm-grp${best ? " bm-best" : ""}`}><b className={cls(a.profit)}>{usd(a.profit)}</b><small className="op-sub">{sp(a.ret, 1)} of {money0(BUDGET)}</small></td>
+      <td>{pct(a.inMarket, 0)}</td>
+      <td className="down">{a.maxDD > 0 ? `−${pct(a.maxDD, 1)}` : "0%"}</td>
+    </>
+  );
+  return (
+    <div className="bm-results">
+      <div className="ml-section">{title} · the same {money0(BUDGET)} budget · most profit: {APPROACHES.map(([k, l]) => `${l} ${wins[k]}`).join(" · ")}</div>
+      <div className="table-scroll">
+        <table className="grid sg-small bm-table bm-budget">
+          <thead>
+            <tr>
+              <th rowSpan={2} className="l">Ticker</th>
+              {APPROACHES.map(([k, l]) => <th key={k} colSpan={3} className="op-grp bm-grp">{l}</th>)}
+              <th rowSpan={2} className="l">Most profit</th>
+            </tr>
+            <tr>
+              {APPROACHES.map(([k]) => (
+                <Fragment key={k}>
+                  <th className="bm-grp" title={`value at the range's end - ${money0(BUDGET)} (held shares at the last close); below: as a share of the budget`}>Profit</th>
+                  <th title="average share of the budget invested (at cost) over the range">In market</th>
+                  <th title="largest fall of the budget's value (cash + holdings) from a high">Max drawdown</th>
+                </Fragment>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {done.map((r) => {
+              const b = r.s!.budget, best = bestOf(b);
+              return (
+                <tr key={r.symbol} className={!r.current ? "bm-stale" : ""}>
+                  <td className="l"><b>{r.symbol}</b><small className="op-sub">{b.weeks} weeks</small></td>
+                  {APPROACHES.map(([k]) => <Fragment key={k}>{cells(b[k], k === best)}</Fragment>)}
+                  <td className="l">{APPROACHES.find(([k]) => k === best)![1]}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
 
 function Results({ title, rows, which, years, onOpen }: { title: string; rows: Row[]; which: "custom" | "long"; years: number; onOpen: (s: string) => void }) {
   const [sort, setSort] = useState<{ key: string; desc: boolean }>({ key: "roi", desc: true });
@@ -210,10 +265,18 @@ function Results({ title, rows, which, years, onOpen }: { title: string; rows: R
   );
 }
 
-export function BenchmarkPage({ active, onOpen }: { active: boolean; onOpen: (symbol: string) => void }) {
+interface PageProps {
+  active: boolean;
+  onOpen: (symbol: string) => void;
+  /** the strategy settings - the Live Charts backtest's, shared with it */
+  opts: StrategyOptions;
+  setOpts: (o: StrategyOptions) => void;
+}
+
+export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const set = (q: Partial<Saved>) => setSaved((s) => ({ ...s, ...q }));
-  useEffect(() => {
+  useEffect(() => {      // (strategy settings saved by an older version under this key are dropped)
     try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch { /* storage full / disabled */ }
   }, [saved]);
 
@@ -275,13 +338,13 @@ export function BenchmarkPage({ active, onOpen }: { active: boolean; onOpen: (sy
   // the picked range, or the longest offered if it is longer than the run's interval allows (3Y / 5Y on 1H / 4H)
   const runTf = run?.interval ?? saved.interval, years = longYears(runTf);
   const range = rangesFor(runTf).includes(saved.range) ? saved.range : "1Y";
-  const sig = JSON.stringify([saved.opts, range, years]);
+  const sig = JSON.stringify([opts, range, years]);
   const [results, setResults] = useState<Record<string, Result>>({});
   // jobs sent and not answered yet, by id: the ticker and the history it was given
   const worker = useRef<{ w: Worker; sig: string; jobs: Map<number, { symbol: string; p: Prepared }> } | null>(null);
   const jobId = useRef(0);
   useEffect(() => {
-    if (!run) return;
+    if (!run || !active) return;      // settings changed on Live Charts: re-run when this page is shown
     const t = setTimeout(() => {
       let wk = worker.current;
       if (wk && wk.sig !== sig) { wk.w.terminate(); wk = worker.current = null; }
@@ -309,11 +372,11 @@ export function BenchmarkPage({ active, onOpen }: { active: boolean; onOpen: (sy
         }
         const id = ++jobId.current;
         wk.jobs.set(id, { symbol: s, p: l.p });
-        wk.w.postMessage({ id, symbol: s, p: l.p, o: saved.opts, range, years } satisfies BenchJob);
+        wk.w.postMessage({ id, symbol: s, p: l.p, o: opts, range, years } satisfies BenchJob);
       }
     }, 250);
     return () => clearTimeout(t);
-  }, [run, loads, sig]);     // eslint-disable-line react-hooks/exhaustive-deps
+  }, [run, loads, sig, active]);     // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => worker.current?.w.terminate(), []);
 
   // a ticker removed from the list leaves the tables at once; one added joins them at the next run
@@ -324,7 +387,7 @@ export function BenchmarkPage({ active, onOpen }: { active: boolean; onOpen: (sy
     const fresh = !!r && load?.state === "ok" && r.p === load.p;
     return { symbol, load, s: fresh ? r[which] ?? null : null, error: fresh ? r.error : undefined, current: fresh && r.sig === sig };
   });
-  const o = saved.opts;
+  const o = opts;
   const intraday = runTf !== "1Day";
   const loading = run ? run.symbols.some((s) => loads[s]?.state === "loading") : false;
 
@@ -350,17 +413,21 @@ export function BenchmarkPage({ active, onOpen }: { active: boolean; onOpen: (sy
         </div>
         {added.length > 0 && <div className="ml-check warn">Not tested yet: {added.join(", ")} - press Run benchmark.</div>}
 
-        <StrategySettings o={o} setOpts={(x) => set({ opts: x })} timeframe={saved.interval}
-          headExtra={<button className="link" onClick={() => set({ opts: loadOpts() })} title="copy the strategy settings of the Live Charts backtest">Use my Live Charts settings</button>} />
+        <StrategySettings o={o} setOpts={setOpts} timeframe={saved.interval}
+          sizing={<span className="bm-fixed">{money0(BUY)} a buy · {money0(BUDGET)} budget (at most {BUDGET / BUY} lots held) - fixed here, so every ticker and approach gets the same money</span>}
+          headExtra={<span className="cs-mode-t" title="the same settings as the Live Charts backtest: a change here or there applies to both">shared with Live Charts</span>} />
 
         {run && shown.length > 0 && (
           <>
             <Results title={range === "YTD" ? "Year to date" : `Last ${range}`} rows={rows("custom")} which="custom" years={years} onOpen={onOpen} />
+            <BudgetTable title={range === "YTD" ? "Year to date" : `Last ${range}`} rows={rows("custom")} />
             <Results title={`Last ${years} years`} rows={rows("long")} which="long" years={years} onOpen={onOpen} />
+            <BudgetTable title={`Last ${years} years`} rows={rows("long")} />
             <p className="ml-note">
-              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. Each buy {sizeText(o)}
-              {o.sizeBy === "shares" ? " - so profit and capital grow with the share price: compare tickers by ROI on capital, win rate and average return, or set Each buy to Dollars." : "."}
-              {" "}A buy is won if sold at a profit within {WIN_WITHIN} K lines; lost if sold at a loss or held longer. Click a column to sort,
+              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. Budget {money0(BUDGET)} for every approach: your strategy buys {money0(BUY)} at each signal
+              (so at most {BUDGET / BUY} lots held{o.maxLots !== null && o.maxLots < BUDGET / BUY ? `; your max lots held, ${o.maxLots}, is kept` : ""}; a signal while the budget is all invested is skipped),
+              the lump sum buys {money0(BUDGET)} at the range's first close, weekly DCA buys {money0(BUDGET)} / the range's weeks at each week's first close; cash not invested earns nothing.
+              {" "}A buy is won if sold at a profit, lost if sold at a loss; a lot still held counts after {WIN_WITHIN} K lines, by its unrealized profit or loss. Click a column to sort,
               a ticker to open it in Live Charts; the best value of a column is highlighted.
               {intraday && ` On ${run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines the long range is ${years} years: Alpaca sends intraday history in small pieces, and 10 years of one ticker would use the free plan's whole request limit for a minute.`}
               {intraday && o.conds.vix && " Yahoo keeps about 2 years of hourly VIX: older K lines can't meet the VIX jumps condition."}

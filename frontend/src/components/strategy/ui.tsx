@@ -13,11 +13,13 @@ export const usd = (v: number | null | undefined, signed = true) => (v === null 
 
 export interface EquityCurve { time: number[]; strategy: number[]; hold: number[] }
 
-export function Seg<T extends string | number | null>({ value, options, onChange, label }: {
+export function Seg<T extends string | number | boolean | null>({ value, options, onChange, label, className }: {
   value: T; options: [T, string, string?][]; onChange: (v: T) => void; label: string;
+  /** "seg-wrap": the buttons wrap onto two rows */
+  className?: string;
 }) {
   return (
-    <div className="seg seg-sm" role="group" aria-label={label}>
+    <div className={`seg seg-sm${className ? ` ${className}` : ""}`} role="group" aria-label={label}>
       {options.map(([v, l, title]) => (
         <button key={String(v)} className={v === value ? "on" : ""} title={title} onClick={() => onChange(v)}>{l}</button>
       ))}
@@ -104,9 +106,9 @@ export function StatsTable({ cols, size }: { cols: [string, BtStats][]; size: st
           {row("Trades", (s) => s.trades)}
           {cols.some(([, s]) => s.sales) ? <>
             {row("Win rate, per sale (sale profit > 0)", (s) => pct(s.win_rate, 0), "sell everything: the lots sold together count as one result")}
-            {row(`Sales / buys won (profit within ${WIN_WITHIN} K lines)`, (s) => (s.sales ? `${s.sales.n} sales · ${pct(s.lot_win_rate, 0)} of buys` : "—"))}
-          </> : row(`Win rate (sold at a profit within ${WIN_WITHIN} K lines)`, (s) => `${pct(s.win_rate, 0)} · ${s.judged.won} won / ${s.judged.lost} lost${s.judged.pending ? ` / ${s.judged.pending} not counted yet` : ""}`,
-            `a buy sold at a loss, or held longer than ${WIN_WITHIN} K lines (sold later or still held), is lost; one still held for ${WIN_WITHIN} K lines or less is not counted yet`)}
+            {row("Sales / buys won", (s) => (s.sales ? `${s.sales.n} sales · ${pct(s.lot_win_rate, 0)} of buys` : "—"))}
+          </> : row("Win rate", (s) => `${pct(s.win_rate, 0)} · ${s.judged.won} won / ${s.judged.lost} lost${s.judged.pending ? ` / ${s.judged.pending} not counted yet` : ""}`,
+            `won: sold at a profit; lost: sold at a loss; a lot still held is not counted for its first ${WIN_WITHIN} K lines, then counts as won or lost by its unrealized profit or loss`)}
           {row("Exits: target / stop / time", (s) => `${s.targets} / ${s.stops} / ${s.times}`)}
           {row("Average return per trade", (s) => <b className={cls(s.avg)}>{sp(s.avg)}</b>)}
           {row("95% interval of the average", (s) => (s.ci ? `${sp(s.ci[0])} to ${sp(s.ci[1])}` : "—"), "bootstrap over separate episodes (overlapping trades resampled together)")}

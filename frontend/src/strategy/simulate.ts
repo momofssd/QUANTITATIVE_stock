@@ -54,16 +54,15 @@ export interface TradeCore {
   bars: number;                                     // K lines from entry to exit (inclusive of the exit K line)
 }
 
-/** A buy is won if it is sold at a profit within this many K lines of its buy K line. */
+/** A lot still held is judged (by its unrealized profit or loss) once it has been held longer than this many K lines. */
 export const WIN_WITHIN = 40;
 
-/** Each buy judged: "win" sold at a profit within WIN_WITHIN K lines; "loss" sold at a loss, or held longer than
- *  that (sold later or still held); "pending" still held, bought WIN_WITHIN K lines ago or less (not judged yet). */
+/** Each buy judged: sold - "win" at a profit, "loss" at a loss (realized, whenever it was sold); still held - "pending"
+ *  (not judged yet) for its first WIN_WITHIN K lines, then "win" / "loss" by its unrealized profit or loss at the
+ *  latest close. */
 export function judge(t: TradeCore): "win" | "loss" | "pending" {
-  const held = t.exit - t.entry;     // an open lot: K lines held so far (exit = the latest K line)
-  if (held > WIN_WITHIN) return "loss";
-  if (t.reason === "open") return "pending";
-  return t.net > 0 ? "win" : "loss";
+  if (t.reason === "open" && t.exit - t.entry <= WIN_WITHIN) return "pending";   // exit = the latest K line
+  return t.net > 0 ? "win" : "loss";      // an open lot's net: at the latest close
 }
 
 export interface BtStats {

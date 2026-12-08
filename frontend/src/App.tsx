@@ -164,7 +164,7 @@ export default function App() {
         {/* Mounted from the start and kept (settings, results) - it runs its saved tickers the first time it is shown. */}
         <div hidden={page !== "benchmark"}>
           <Boundary label="The backtest benchmark">
-            <BenchmarkPage active={page === "benchmark"}
+            <BenchmarkPage active={page === "benchmark"} opts={strat.opts} setOpts={strat.setOpts}
               onOpen={(sym) => { settings.actions.setSymbol(sym); window.location.hash = "#/"; }} />
           </Boundary>
         </div>

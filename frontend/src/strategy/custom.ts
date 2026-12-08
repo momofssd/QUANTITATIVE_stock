@@ -23,7 +23,7 @@ import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr as atrF, lowerBand, MACD_SETS, mac
 
 export { MACD_SETS, type MacdSet };
 
-import { salesOf, sellRank, sellsFirst, stats, simulate, WIN_WITHIN, type Bars, type BtStats, type ExitReason, type Series, type TradeCore } from "./simulate";
+import { salesOf, sellRank, sellsFirst, stats, simulate, type Bars, type BtStats, type ExitReason, type Series, type TradeCore } from "./simulate";
 
 export type CondKey = "bb" | "rsi" | "macd" | "vix";
 export const COND_KEYS: CondKey[] = ["bb", "rsi", "macd", "vix"];
@@ -73,8 +73,13 @@ export interface StrategyOptions {
   dollars: number;
   /** which lots a sell sells: "own" = the lot whose take profit / stop / max hold fired; "fifo" = first in, first out:
    *  the oldest lot held (the lot whose level fired stays held, waiting for another sell level); "all" = every lot
-   *  held, at that sell's price (their other levels are dropped; later buys start a new position) */
-  sellOrder: "own" | "fifo" | "all";
+   *  held, at that sell's price (their other levels are dropped; later buys start a new position); "cost" = like "own",
+   *  but a take profit sells only the shares worth the lot's cost and keeps the rest (the profit), held with no sell level;
+   *  "profit" = like "own", but a take profit sells only the shares worth the lot's gain and keeps shares worth its cost */
+  sellOrder: "own" | "fifo" | "all" | "cost" | "profit";
+  /** the Optimization's mode: false = regular (every exit has a take profit); true = long term (no take profit, max
+   *  hold indefinite: a lot is sold only by its stop, or held) */
+  optLong: boolean;
 }
 
 /** Shares one buy gets at `price`. */
@@ -88,7 +93,7 @@ export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 20, rsiStay: null, rsiStayTop: 35,
   vixRise: 20, vixDays: 5,
   macdSet: "7-21-5", macdPct: 95, target: 3, hold: null, entry: "close", stop: null,
-  maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo",
+  maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo", optLong: false,
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
@@ -250,6 +255,16 @@ export interface StrategyTrade extends TradeCore {
   /** first in, first out / sell all: the signal K line of the lot whose sell level sold this lot (FIFO, held: is
    *  waiting to); with FIFO target / stop are that lot's levels */
   sell_signal?: number;
+  /** sell the cost / the profit: the shares kept when the take profit sold part of the lot (qty - kept were sold; pnl
+   *  is the realized profit). Kept shares are held to the end with no sell level. */
+  kept?: number;
+  /** what a kept share counts as costing: the buy price (sell the cost: average cost) or the take profit price (sell
+   *  the profit: the kept shares carry the lot's whole cost) */
+  kept_basis?: number;
+  /** money the kept shares still tie up: 0 (sell the cost: it came back) or the lot's cost (sell the profit) */
+  kept_capital?: number;
+  /** a held lot of kept shares (money.lots only; entry_price is then kept_basis): the K line of the partial sell */
+  kept_at?: number;
 }
 
 export interface YearRow { year: string; s: BtStats }
@@ -329,6 +344,7 @@ export function positionAt(trades: StrategyTrade[], entry: StrategyOptions["entr
     const bought = after === "buy" || entry === "next_open" ? t.entry <= k : t.entry < k;
     const gone = t.reason !== "open" && (after === "buy" && entry === "next_open" ? t.exit < k : t.exit <= k);
     if (bought && !gone) { shares += t.qty; cost += t.entry_price * t.qty; }
+    else if (bought && t.kept) { shares += t.kept; cost += (t.kept_basis ?? t.entry_price) * t.kept; }
   }
   return { shares, cost };
 }
@@ -434,10 +450,16 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     // opened beyond a level: bought and sold at that open (no gain, no loss) - the decision still counts
     const sim = typeof s === "string" ? { exit: e, price: px, reason: (s === "gap_above" ? "target" : "stop") as ExitReason } : s;
     const qty = qtyAt(o, px);
+    // sell the cost: a take profit sells only the shares that bring back what the lot cost, the rest (the profit) are
+    // kept; sell the profit: it sells only the shares worth the gain, the rest (worth the cost) are kept
+    const part = (o.sellOrder === "cost" || o.sellOrder === "profit") && sim.reason === "target" && sim.price > px;
+    const sold = !part ? qty : o.sellOrder === "cost" ? (px * qty) / sim.price : (qty * (sim.price - px)) / sim.price;
+    const keep = o.sellOrder === "cost" ? { kept_basis: px, kept_capital: 0 } : { kept_basis: sim.price, kept_capital: px * qty };
     trades.push({
       signal: i, entry: e, exit: sim.exit, entry_price: px, exit_price: sim.price, target: tp, stop: sl, qty,
-      reason: sim.reason, net: sim.price / px - 1, pnl: (sim.price - px) * qty, r_atr: (sim.price - px) / c.atr[i],
+      reason: sim.reason, net: sim.price / px - 1, pnl: (sim.price - px) * (part && o.sellOrder === "profit" ? qty : sold), r_atr: (sim.price - px) / c.atr[i],
       bars: sim.exit - e + 1, fired, ...(typeof s === "string" ? { gap: s === "gap_above" ? "above" as const : "below" as const } : {}),
+      ...(part ? { kept: qty - sold, ...keep } : {}),
     });
     if (sellAll) {
       const ev = eventOf(trades[trades.length - 1], c);
@@ -455,7 +477,10 @@ export function moneyOf(c: Bars, o: StrategyOptions, trades: StrategyTrade[], lo
   const n = c.time.length, last = n - 1;
   // lots held at each K line tie up their cost (a lot is held from its buy K line through its sell K line)
   const capDelta = new Float64Array(n + 1);
-  for (const t of trades) { const k = t.entry_price * t.qty; capDelta[t.entry] += k; capDelta[(t.reason === "open" ? last : t.exit) + 1] -= k; }
+  for (const t of trades) {
+    const k = t.entry_price * t.qty; capDelta[t.entry] += k; capDelta[(t.reason === "open" ? last : t.exit) + 1] -= k;
+    if (t.kept_capital) { capDelta[t.exit + 1] += t.kept_capital; capDelta[last + 1] -= t.kept_capital; }     // sell the profit: the cost stays in
+  }
   let cap = 0, capPeak = 0, capSum = 0;
   for (let i = 0; i <= hi; i++) { cap += capDelta[i]; if (i >= lo) { capPeak = Math.max(capPeak, cap); capSum += cap; } }
   // the most shares held at once: a position is largest right after a buy
@@ -465,7 +490,10 @@ export function moneyOf(c: Bars, o: StrategyOptions, trades: StrategyTrade[], lo
     const x = positionAt(trades, o.entry, t.entry, "buy");
     if (x.shares > sharesPeak.shares + 1e-9) { sharesPeak = x; sharesPeakAt = t.entry; }
   }
-  const heldEnd = trades.filter((t) => t.entry <= hi && (t.reason === "open" || t.exit > hi));
+  // held: lots not sold by the range's end, and the shares kept by lots whose take profit sold part of them
+  const heldEnd = trades.flatMap((t): StrategyTrade[] => (t.entry > hi ? []
+    : t.reason === "open" || t.exit > hi ? [t]
+      : t.kept ? [{ ...t, qty: t.kept, entry_price: t.kept_basis ?? t.entry_price, kept_at: t.exit, target: null, stop: null }] : []));
   const realized = trades.filter((t) => t.reason !== "open" && t.exit <= hi).reduce((s, t) => s + t.pnl, 0);
   const unrealized = heldEnd.reduce((s, t) => s + (c.close[hi] - t.entry_price) * t.qty, 0);
   return {
@@ -553,7 +581,7 @@ function verdictOf(all: BtStats | null, halves: [BtStats | null, BtStats | null]
         : "the chosen condition never held. Try a looser level or a longer range";
     return { ok: false, label: "No trades", text: `In this date range ${hint}.` };
   }
-  const won = all.sales ? `${all.sales.wins} of ${all.sales.n} sales made money` : `${Math.round(all.win_rate * 100)}% won (sold at a profit within ${WIN_WITHIN} K lines)`;
+  const won = all.sales ? `${all.sales.wins} of ${all.sales.n} sales made money` : `${Math.round(all.win_rate * 100)}% won`;
   const res = `${all.trades} trade${all.trades === 1 ? "" : "s"} in ${all.clusters} separate episode${all.clusters === 1 ? "" : "s"} averaged ${pct(all.avg)} (${won})`
     + (all.base ? ` vs ${pct(all.base.avg)} for an entry at any K line` : "");
   if (all.trades < 10 || all.clusters < MIN_EPISODES) {

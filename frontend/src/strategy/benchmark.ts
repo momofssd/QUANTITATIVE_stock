@@ -5,7 +5,67 @@
  * of one ticker would use the free plan's whole 200 requests a minute). The numbers are the strategy backtest's own
  * (runStrategy), boiled down to what is compared across tickers.
  */
-import { runStrategy, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { runStrategy, spanRows, type Prepared, type Span, type StrategyOptions, type StrategyTrade } from "./custom";
+
+/** Same-budget comparison: every approach gets BUDGET dollars; the strategy buys BUY dollars at each buy, so it never has
+ *  more than BUDGET / BUY lots (BUDGET) tied up at once. Cash not invested earns nothing. */
+export const BUDGET = 10000;
+export const BUY = 100;
+/** The strategy settings as the benchmark runs them: BUY dollars a buy, at most BUDGET / BUY lots held. */
+export const benchOpts = (o: StrategyOptions): StrategyOptions =>
+  ({ ...o, sizeBy: "dollars", dollars: BUY, maxLots: Math.min(o.maxLots ?? Infinity, Math.floor(BUDGET / BUY)) });
+
+/** One approach on the budget over the range: profit (value at the end - BUDGET, held shares at the last close), that
+ *  as a share of BUDGET, the average share of BUDGET invested (at cost), and the largest fall of the budget's value
+ *  (cash + holdings) from a high. */
+export interface Approach { profit: number; ret: number; inMarket: number; maxDD: number }
+export interface BudgetCompare { strategy: Approach; lump: Approach; dca: Approach; weeks: number }
+
+/** Largest fall from a running high, as a share of that high. */
+function maxDrawdown(v: number[]): number {
+  let hi = -Infinity, dd = 0;
+  for (const x of v) { hi = Math.max(hi, x); if (hi > 0) dd = Math.max(dd, (hi - x) / hi); }
+  return dd;
+}
+
+function compare(p: Prepared, trades: StrategyTrade[], lo: number, hi: number): BudgetCompare {
+  const c = p.chart, n = hi - lo + 1;
+  // the strategy: budget + profit of the lots sold so far + open profit of the lots held, at each close
+  const value: number[] = [], invested: number[] = [];
+  for (let t = lo; t <= hi; t++) {
+    let v = BUDGET, inv = 0;
+    for (const x of trades) {
+      if (x.entry > t) continue;
+      const sold = x.reason !== "open" && x.exit <= t && x.exit <= hi;
+      if (sold) {
+        v += x.pnl;
+        // shares kept by a partial take profit: valued vs their cost basis; sell the profit keeps the lot's cost in
+        if (x.kept) { v += (c.close[t] - (x.kept_basis ?? x.entry_price)) * x.kept; inv += x.kept_capital ?? 0; }
+      }
+      else { v += (c.close[t] - x.entry_price) * x.qty; inv += x.entry_price * x.qty; }
+    }
+    value.push(v); invested.push(inv);
+  }
+  const approach = (val: number[], inv: number[]): Approach => {
+    const profit = val[val.length - 1] - BUDGET;
+    return { profit, ret: profit / BUDGET, inMarket: inv.reduce((s, x) => s + x, 0) / n / BUDGET, maxDD: maxDrawdown(val) };
+  };
+  // lump sum: everything at the range's first close, held
+  const c0 = c.close[lo], lumpVal: number[] = [], lumpInv: number[] = [];
+  for (let t = lo; t <= hi; t++) { lumpVal.push(BUDGET * c.close[t] / c0); lumpInv.push(BUDGET); }
+  // weekly DCA: the budget split evenly over the range's weeks, bought at each week's first close, held
+  const weekOf = (t: number) => Math.floor((c.time[t] / 86400 + 3) / 7);     // Monday-based week number
+  const firsts: number[] = [];
+  for (let t = lo; t <= hi; t++) if (t === lo || weekOf(t) !== weekOf(t - 1)) firsts.push(t);
+  const each = BUDGET / firsts.length;
+  const dcaVal: number[] = [], dcaInv: number[] = [];
+  let shares = 0, spent = 0, k = 0;
+  for (let t = lo; t <= hi; t++) {
+    if (firsts[k] === t) { shares += each / c.close[t]; spent += each; k++; }
+    dcaVal.push(BUDGET - spent + shares * c.close[t]); dcaInv.push(spent);
+  }
+  return { strategy: approach(value, invested), lump: approach(lumpVal, lumpInv), dca: approach(dcaVal, dcaInv), weeks: firsts.length };
+}
 
 export type BenchInterval = "1Day" | "4Hour" | "1Hour";
 export const BENCH_INTERVALS: [BenchInterval, string][] = [["1Day", "1 Day"], ["4Hour", "4 Hours"], ["1Hour", "1 Hour"]];
@@ -40,7 +100,7 @@ export interface BenchStats {
   /** the history starts after the range's start (a younger listing, or less intraday history) */
   clipped: boolean;
   buys: number; sold: number; held: number;
-  /** buys won / (won + lost): sold at a profit within WIN_WITHIN K lines (see simulate.judge); null = none judged */
+  /** buys won / (won + lost): sold at a profit, or still held past WIN_WITHIN K lines at an unrealized profit (see simulate.judge); null = none judged */
   winRate: number | null; won: number; lost: number; pending: number;
   /** average return of the sold trades; their average K lines held */
   avg: number | null; avgBars: number | null;
@@ -55,10 +115,15 @@ export interface BenchStats {
   /** buy & hold over the same K lines */
   hold: number;
   verdict: { ok: boolean; label: string };
+  /** the strategy, a lump sum and weekly DCA on the same BUDGET */
+  budget: BudgetCompare;
 }
 
-export function benchStats(p: Prepared, o: StrategyOptions, span: Span): BenchStats {
+/** o: the strategy settings as set; the benchmark runs them sized by benchOpts (BUY dollars a buy, BUDGET at most). */
+export function benchStats(p: Prepared, oSet: StrategyOptions, span: Span): BenchStats {
+  const o = benchOpts(oSet);
   const r = runStrategy(p, o, span), a = r.all, m = r.money;
+  const [lo, hi] = spanRows(p, span);
   const judged = a?.judged ?? { won: 0, lost: 0, pending: 0 };
   const sold = a?.trades ?? 0;
   return {
@@ -71,5 +136,6 @@ export function benchStats(p: Prepared, o: StrategyOptions, span: Span): BenchSt
     edge: a && sold && a.base ? a.avg - a.base.avg : null,
     hold: r.decisions.hold,
     verdict: { ok: r.verdict.ok, label: r.verdict.label },
+    budget: compare(p, r.trades, lo, hi),
   };
 }

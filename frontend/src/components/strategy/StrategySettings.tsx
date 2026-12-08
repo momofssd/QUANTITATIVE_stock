@@ -142,9 +142,11 @@ interface Props {
   vix?: VixNote | null;
   /** more links beside "Turn all on" / "Reset" */
   headExtra?: ReactNode;
+  /** shown in place of "Each buy" and "Max lots held" (the Benchmark fixes the money) */
+  sizing?: ReactNode;
 }
 
-export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra }: Props) {
+export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra, sizing }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
@@ -196,8 +198,9 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
 
       <div className="bt-bar">
         <Ctl label="Take profit, each lot">
-          <Seg<number | null> label="Target" value={o.target} onChange={(v) => set({ target: v })}
-            options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [2.5, "+2.5"], [3, "+3"],
+          <Seg<number | null> label="Target" className="seg-wrap" value={o.target} onChange={(v) => set({ target: v })}
+            options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [2.5, "+2.5"], [3, "+3"], [3.5, "+3.5"], [4, "+4"], [4.5, "+4.5"], [5, "+5"],
+              [6, "+6"], [7, "+7"], [8, "+8"], [9, "+9"], [10, "+10"],
               [null, "Indefinite", "no take profit: a lot is sold only by its stop or max hold; otherwise it is still held"]]} />
         </Ctl>
         <Ctl label={`Max hold, each lot · ${o.hold === null ? "until take profit / stop" : spanText(timeframe, o.hold)}`}>
@@ -212,18 +215,24 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
           <Seg label="Stop loss" value={o.stop} onChange={(v) => set({ stop: v })}
             options={[[null, "None"], [0.5, "0.5 ATR"], [1, "1"], [1.5, "1.5"], [2, "2"], [2.5, "2.5"], [3, "3"]]} />
         </Ctl>
-        <Ctl label="Each buy">
-          <BuySize o={o} set={set} />
-        </Ctl>
+        {sizing ? <Ctl label="Each buy · budget">{sizing}</Ctl> : (
+          <Ctl label="Each buy">
+            <BuySize o={o} set={set} />
+          </Ctl>
+        )}
         <Ctl label="When a sell level is hit, sell">
           <Seg label="Which lot a sell sells" value={o.sellOrder} onChange={(v) => set({ sellOrder: v })} options={[
             ["own", "That lot", "each lot is sold by its own take profit, stop and max hold"],
-            ["fifo", "Oldest first (FIFO)", "first in, first out: when any lot's take profit, stop or max hold is hit, the oldest lot held is sold at that price; the lot whose level fired stays held"],
-            ["all", "Everything held", "when any lot's take profit, stop or max hold is hit, every lot held is sold at that price; the next buy starts a new position"]]} />
+            ["fifo", "Oldest (FIFO)", "first in, first out: when any lot's take profit, stop or max hold is hit, the oldest lot held is sold at that price; the lot whose level fired stays held"],
+            ["all", "Everything", "when any lot's take profit, stop or max hold is hit, every lot held is sold at that price; the next buy starts a new position"],
+            ["cost", "Cost, keep profit", "like That lot, but its take profit sells only the shares worth what the lot cost (the money comes back) and keeps the rest - the profit - held to the end with no sell level; a stop or max hold still sells the whole lot"],
+            ["profit", "Profit, keep cost", "like That lot, but its take profit sells only the shares worth the lot's gain (the profit is taken in cash) and keeps shares worth what the lot cost, held to the end with no sell level; a stop or max hold still sells the whole lot"]]} />
         </Ctl>
-        <Ctl label="Max lots held">
-          <MaxLots value={o.maxLots} onChange={(v) => set({ maxLots: v })} />
-        </Ctl>
+        {!sizing && (
+          <Ctl label="Max lots held">
+            <MaxLots value={o.maxLots} onChange={(v) => set({ maxLots: v })} />
+          </Ctl>
+        )}
         <Ctl label="Buy at">
           <Seg label="Entry price" value={o.entry} onChange={(v) => set({ entry: v })} options={[
             ["next_open", "Next open", "the open of the K line after the signal"], ["close", "Signal close"]]} />

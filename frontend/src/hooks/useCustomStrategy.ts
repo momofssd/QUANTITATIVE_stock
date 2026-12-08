@@ -43,6 +43,8 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
   if (o.rsiStay !== null && !RSI_STAYS.includes(o.rsiStay)) o.rsiStay = DEFAULT_STRATEGY.rsiStay;
   if (!RSI_TOPS.includes(o.rsiStayTop)) o.rsiStayTop = DEFAULT_STRATEGY.rsiStayTop;
+  if (!["own", "fifo", "all", "cost", "profit"].includes(o.sellOrder)) o.sellOrder = DEFAULT_STRATEGY.sellOrder;
+  if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
   return o;
 }
 
