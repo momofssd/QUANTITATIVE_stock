@@ -8,10 +8,10 @@
  *   rsi  RSI (14) at or below the chosen level (default 20); or, with rsiStay N, RSI turns back up after staying low:
  *        it closes above rsiStayTop (30 / 35 / 40) at t after at least N K lines in a row at or below it - a slow,
  *        drawn-out dip (that may never get as deep as the level) ending. Once per low stretch
- *   macd buy into bearish momentum when the MACD gap is relatively large: the adaptive MACD (macdSet 5/13/4, 8/21/5 or
- *        12/26/9) confirms a bearish state at t - the signal line above the MACD line (histogram < 0), the gap's
- *        magnitude (|histogram| / ATR 14) at or above the macdPct percentile (80-95) of the negative gaps' magnitudes of
- *        the 252 K lines before t, histogram and MACD line still falling. One buy per bearish state (it ends when the
+ *   macd buy into bearish momentum when the MACD gap is relatively large: the adaptive MACD (macdSet 5/13/4, 7/21/5, 8/21/5 or
+ *        12/26/9) confirms a bearish state at t - the signal line above the MACD line (histogram < 0), the gap
+ *        standardised (z-score vs the mean and standard deviation of the 252 K lines before t) at or below minus the
+ *        macdPct percentile (80-95) of those K lines' bearish z-scores' magnitudes, histogram and MACD line still falling. One buy per bearish state (it ends when the
  *        histogram turns positive) - see indicators.adaptiveMacd
  *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above the average of the previous vixDays K
  *        lines' VIX (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
@@ -100,7 +100,7 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, sma: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 20, rsiStay: null, rsiStayTop: 35,
   smaGap: 0.25, smaTrend: 20, smaMid: null, vixRise: 20, vixDays: 5,
-  macdSet: "5-13-4", macdPct: 80, target: 3, hold: 40, entry: "close", stop: null,
+  macdSet: "7-21-5", macdPct: 95, target: 3, hold: 40, entry: "close", stop: null,
   maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo",
 };
 
@@ -134,9 +134,9 @@ export interface Prepared {
   vixAvailable: number;
   /** where the VIX comes from ("Yahoo 5-minute VIX") and the first analysed row date with a value */
   vixSource: string; vixFrom: string | null;
-  /** each MACD and ATR (14) over the whole loaded data (index = data index; chart row r is data index start + r): the
-   *  adaptive MACD's history and state run from the first K line */
-  macd: { sets: Record<MacdSet, Macd>; atr: number[] };
+  /** each MACD over the whole loaded data (index = data index; chart row r is data index start + r): the adaptive
+   *  MACD's history and state run from the first K line */
+  macd: { sets: Record<MacdSet, Macd> };
   scanned: number;
 }
 
@@ -176,7 +176,7 @@ export function prepare(d: StrategyInput): Prepared {
     },
     lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R), sma5: pick(s5), sma10: pick(s10), mid: pick(s20),
     sma5Above: Object.fromEntries(SMA_TRENDS.map((k) => [k, Uint8Array.from(rows, (i) => (above[i] >= k ? 1 : 0))])),
-    macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd>, atr: A }, scanned: rows.length,
+    macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd> }, scanned: rows.length,
     vix: vixCol(d.vix), vixChg: { 1: vixCol(vixVsAvg(d.vix, 1)), 3: vixCol(vixVsAvg(d.vix, 3)), 5: vixCol(vixVsAvg(d.vix, 5)) },
     vixAvailable: rows.length ? rows.filter((i) => Number.isFinite(d.vix?.[i] ?? NaN)).length / rows.length : 0,
     vixSource: d.vix_source ?? "VIX",
@@ -242,15 +242,15 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
     return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} vs the average of the previous ${o.vixDays === 1 ? "K line" : `${o.vixDays} K lines`} (≥ ${o.vixRise}%)`;
   }
   const m = macdRows(p, o), d = p.start + i, ad = m.adaptive;
-  const g = ad.gap[d], thr = ad.bearThr[d];
+  const z = ad.z[d], thr = ad.bearThr[d], h = p.macd.sets[o.macdSet].hist[d];
   let last = "no entry yet";
   for (let j = i; j >= 0; j--) if (m.signal[j] === -1) { last = j === i ? "entry on this K line" : `last entry ${i - j} K lines earlier`; break; }
-  const side = !Number.isFinite(g) ? "—" : g < 0 ? `signal above MACD by ${(-g).toFixed(3)} ATR` : `MACD above signal by ${g.toFixed(3)} ATR`;
-  return `${macdSetLabel(o.macdSet)} ${m.state[i] < 0 ? "bearish" : m.state[i] > 0 ? "bullish" : "neutral"} · ${side}`
-    + ` (entry needs signal above by ≥ ${Number.isFinite(thr) ? thr.toFixed(3) : "— (not enough history)"}, P${o.macdPct}) · ${last}`;
+  const side = !Number.isFinite(h) ? "—" : h < 0 ? "signal above MACD" : "MACD above signal";
+  return `${macdSetLabel(o.macdSet)} ${m.state[i] < 0 ? "bearish" : m.state[i] > 0 ? "bullish" : "neutral"} · ${side}, gap z ${Number.isFinite(z) ? z.toFixed(2) : "—"}`
+    + ` (entry needs signal above and z ≤ ${Number.isFinite(thr) ? (-thr).toFixed(2) : "— (not enough history)"}, P${o.macdPct}) · ${last}`;
 }
 
-/** The adaptive MACD per chart row (state, signals) and over the whole data (gap, thresholds). */
+/** The adaptive MACD per chart row (state, signals) and over the whole data (z-scored gap, thresholds). */
 export interface MacdRows { state: Int8Array; signal: Int8Array; adaptive: ReturnType<typeof adaptiveMacd> }
 const macdCache = new WeakMap<Prepared, Map<string, MacdRows>>();
 
@@ -262,7 +262,7 @@ export function macdRows(p: Prepared, o: Pick<StrategyOptions, "macdSet" | "macd
   const hit = cache.get(key);
   if (hit) return hit;
   const n = p.chart.time.length, rows = (x: Int8Array) => x.slice(p.start, p.start + n);
-  const ad = adaptiveMacd(p.macd.sets[o.macdSet], p.macd.atr, { ...ADAPTIVE_DEFAULTS, percentile: o.macdPct });
+  const ad = adaptiveMacd(p.macd.sets[o.macdSet], { ...ADAPTIVE_DEFAULTS, percentile: o.macdPct });
   const r = { state: rows(ad.state), signal: rows(ad.signal), adaptive: ad };
   cache.set(key, r);
   return r;

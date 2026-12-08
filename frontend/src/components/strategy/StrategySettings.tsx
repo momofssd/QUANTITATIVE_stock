@@ -22,7 +22,7 @@ export function spanText(tf: string, n: number): string {
 const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   bb: (o) => `the K line breaks below the lower Bollinger band (20, ${o.bbK}): SMA 20 − ${o.bbK} standard deviations`,
   rsi: "RSI (14) at or below the level; optionally also when it turns back up after staying low (≤ 30 / 35 / 40) for several K lines in a row",
-  macd: (o) => `buy into bearish momentum when the MACD gap is relatively large: MACD (${MACD_SETS[o.macdSet].join(", ")}) signal line above the MACD line by a gap (in ATR 14) at or above the ${o.macdPct}th percentile of the gaps below zero over the 252 K lines before this one, with the histogram and MACD line still falling. One buy per bearish stretch (it ends when the MACD line crosses back above the signal line)`,
+  macd: (o) => `buy into bearish momentum when the MACD gap is relatively large: MACD (${MACD_SETS[o.macdSet].join(", ")}) signal line above the MACD line by a large standardised gap: the gap's z-score (vs the mean and standard deviation of the 252 K lines before this one) at or beyond the ${o.macdPct}th percentile of those K lines' bearish z-scores, with the histogram and MACD line still falling. One buy per bearish stretch (it ends when the MACD line crosses back above the signal line)`,
   sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below) and the close near the Bollinger band's middle (SMA 20)",
   vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
 };
@@ -94,7 +94,7 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
     </span>
   );
   return (
-    <span className="cs-params cs-params-rows">
+    <span className="cs-params cs-params-rows cs-stack">
       <span className="cs-prow">
         <small>MACD</small>
         <Seg label="Which MACD" value={o.macdSet} onChange={(v) => set({ macdSet: v })}
@@ -103,7 +103,7 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
       <span className="cs-prow">
         <small>Percentile</small>
         <Seg label="Gap threshold: percentile of the history's bearish gaps" value={o.macdPct} onChange={(v) => set({ macdPct: v })}
-          options={MACD_PCTS.map((q) => [q, `P${q}`, `the signal line must be above the MACD line by at least the ${q}th percentile of the bearish gaps of the last 252 K lines${q === 80 ? " (most entries)" : q === 95 ? " (only the largest gaps, fewest entries)" : ""}`] as [number, string, string])} />
+          options={MACD_PCTS.map((q) => [q, `P${q}`, `the gap's z-score must reach the ${q}th percentile of the bearish z-scores of the last 252 K lines${q === 80 ? " (most entries)" : q === 95 ? " (only the largest gaps, fewest entries)" : ""}`] as [number, string, string])} />
       </span>
     </span>
   );

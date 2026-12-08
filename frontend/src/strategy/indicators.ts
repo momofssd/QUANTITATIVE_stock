@@ -100,25 +100,24 @@ export function macdOf(c: number[], fast: number, slow: number, sig: number): Ma
 }
 
 /** The MACDs the adaptive MACD can use (fast, slow, signal). */
-export const MACD_SETS = { "5-13-4": [5, 13, 4], "8-21-5": [8, 21, 5], "12-26-9": [12, 26, 9] } as const;
+export const MACD_SETS = { "5-13-4": [5, 13, 4], "7-21-5": [7, 21, 5], "8-21-5": [8, 21, 5], "12-26-9": [12, 26, 9] } as const;
 export type MacdSet = keyof typeof MACD_SETS;
 
 /** Adaptive MACD parameters (all configurable; the backtest card offers the MACD and the percentile). */
 export interface AdaptiveMacdParams {
-  /** ATR length the histogram is normalised by */
-  atrLen: number;
-  /** K lines of history the thresholds come from - the ones before the current K line, never the current one */
+  /** K lines of history - always the ones before the current K line, never the current one - that standardise the gap
+   *  (its mean and standard deviation) and that the thresholds come from */
   lookback: number;
-  /** bullish threshold: this percentile of the history's positive normalised histogram values; bearish: the same
-   *  percentile of the history's negative values' magnitudes */
+  /** bearish threshold: this percentile of the history's bearish standardised gaps (as magnitudes); bullish: of the
+   *  bullish ones - computed separately */
   percentile: number;
-  /** fewest positive (bullish) / negative (bearish) values the history needs for a threshold */
+  /** fewest bearish (bullish) K lines with a standardised gap the history needs for a threshold */
   minSamples: number;
-  /** K lines the histogram and the MACD line must have risen over (falling for bearish) */
+  /** K lines the histogram and the MACD line must have moved over (falling for bearish, rising for bullish) */
   histSlope: number;
   lineSlope: number;
 }
-export const ADAPTIVE_DEFAULTS: AdaptiveMacdParams = { atrLen: 14, lookback: 252, percentile: 80, minSamples: 20, histSlope: 1, lineSlope: 1 };
+export const ADAPTIVE_DEFAULTS: AdaptiveMacdParams = { lookback: 252, percentile: 80, minSamples: 20, histSlope: 1, lineSlope: 1 };
 
 /** Percentile of sorted values, linear interpolation between closest ranks (as numpy's default). */
 function percentileOf(sorted: number[], q: number): number {
@@ -127,52 +126,64 @@ function percentileOf(sorted: number[], q: number): number {
 }
 
 export interface AdaptiveMacd {
-  /** the histogram / ATR at each K line (the "gap") */
-  gap: number[];
-  /** the thresholds each K line was judged against (NaN = not enough history) */
+  /** the standardised gap at each K line: (histogram - its mean) / its standard deviation over the `lookback` K lines
+   *  before (NaN until that much history) */
+  z: number[];
+  /** the thresholds each K line was judged against, as magnitudes (bearish: the gap must be at or below -bearThr;
+   *  NaN = not enough history) */
   bullThr: number[]; bearThr: number[];
   /** state after each K line: 1 bullish, -1 bearish, 0 neutral */
   state: Int8Array;
-  /** +1 the K line a bullish state is confirmed (the one entry of that state), -1 a bearish one */
+  /** +1 the K line a bullish state is confirmed, -1 a bearish one (the entry: a large bearish gap) */
   signal: Int8Array;
 }
 
 /**
- * Adaptive MACD: the MACD histogram measured in ATR (the gap between the MACD line and its signal line, gap = hist /
- * ATR) and compared with its own recent history. On each closed K line t, with the thresholds from the `lookback` K
- * lines before t (t itself excluded - no look-ahead):
- *   bullish threshold  the `percentile` of the history's positive gaps
- *   bearish threshold  the `percentile` of the history's negative gaps' magnitudes (computed separately)
- *   bullish confirmed  histogram > 0, gap >= the bullish threshold, the histogram rising over `histSlope` K lines and
- *                      the MACD line rising over `lineSlope` K lines
- *   bearish confirmed  histogram < 0, |gap| >= the bearish threshold, both falling
- * A confirmed state lasts while the histogram stays on its side; it ends (neutral) when the histogram crosses zero.
- * Only the K line that confirms a state is a signal - one entry per bullish state.
+ * Adaptive MACD on standardised gaps. The gap is the MACD histogram (MACD line - signal line; negative = the signal
+ * line above the MACD line). On each closed K line t, using only the `lookback` K lines before t (t itself excluded -
+ * no look-ahead):
+ *   z          (histogram_t - mean) / standard deviation (population) of those K lines' histogram
+ *   thresholds the `percentile` of the history's bearish z-scores' magnitudes (K lines with histogram < 0) and,
+ *              separately, of its bullish z-scores (histogram > 0)
+ *   bearish confirmed  histogram < 0, -z >= the bearish threshold, the histogram falling over `histSlope` K lines and
+ *                      the MACD line over `lineSlope` - the entry
+ *   bullish confirmed  histogram > 0, z >= the bullish threshold, both rising
+ * A confirmed state lasts while the histogram stays on its side and ends (neutral) when it crosses zero; only the K
+ * line that confirms a state is a signal - one entry per bearish state.
  */
-export function adaptiveMacd(m: Macd, a: ArrayLike<number>, p: AdaptiveMacdParams = ADAPTIVE_DEFAULTS): AdaptiveMacd {
-  const n = m.hist.length, k = Math.max(p.histSlope, p.lineSlope);
-  const gap = m.hist.map((h, i) => (Number.isFinite(h) && a[i] > 0 ? h / a[i] : NaN));
-  const bullThr = new Array<number>(n).fill(NaN), bearThr = new Array<number>(n).fill(NaN);
+export function adaptiveMacd(m: Macd, p: AdaptiveMacdParams = ADAPTIVE_DEFAULTS): AdaptiveMacd {
+  const n = m.hist.length, L = p.lookback, k = Math.max(p.histSlope, p.lineSlope), h = m.hist;
+  const z = new Array<number>(n).fill(NaN), bullThr = new Array<number>(n).fill(NaN), bearThr = new Array<number>(n).fill(NaN);
   const state = new Int8Array(n), signal = new Int8Array(n);
+  for (let t = L; t < n; t++) {
+    if (!Number.isFinite(h[t])) continue;
+    let sum = 0, ok = true;
+    for (let i = t - L; i < t && ok; i++) { if (Number.isFinite(h[i])) sum += h[i]; else ok = false; }
+    if (!ok) continue;
+    const mean = sum / L;
+    let ss = 0;
+    for (let i = t - L; i < t; i++) ss += (h[i] - mean) ** 2;
+    const sd = Math.sqrt(ss / L);
+    if (sd > 0) z[t] = (h[t] - mean) / sd;
+  }
   let cur = 0;
   for (let t = 0; t < n; t++) {
-    const h = m.hist[t];
-    // a state ends when the histogram crosses to (or touches) the other side
-    if ((cur > 0 && !(h > 0)) || (cur < 0 && !(h < 0))) cur = 0;
-    if (t >= p.lookback && t >= k && Number.isFinite(gap[t])) {
-      const pos: number[] = [], neg: number[] = [];
-      for (let i = t - p.lookback; i < t; i++) {
-        const g = gap[i];
-        if (g > 0) pos.push(g); else if (g < 0) neg.push(-g);
+    const x = h[t];
+    if ((cur > 0 && !(x > 0)) || (cur < 0 && !(x < 0))) cur = 0;     // a state ends when the histogram crosses zero
+    if (t >= L && t >= k && Number.isFinite(z[t])) {
+      const bull: number[] = [], bear: number[] = [];
+      for (let i = t - L; i < t; i++) {
+        if (!Number.isFinite(z[i])) continue;
+        if (h[i] > 0) bull.push(z[i]); else if (h[i] < 0) bear.push(-z[i]);
       }
-      if (pos.length >= p.minSamples) bullThr[t] = percentileOf(pos.sort((x, y) => x - y), p.percentile);
-      if (neg.length >= p.minSamples) bearThr[t] = percentileOf(neg.sort((x, y) => x - y), p.percentile);
-      const rising = h > m.hist[t - p.histSlope] && m.line[t] > m.line[t - p.lineSlope];
-      const falling = h < m.hist[t - p.histSlope] && m.line[t] < m.line[t - p.lineSlope];
-      if (cur <= 0 && h > 0 && gap[t] >= bullThr[t] && rising) { cur = 1; signal[t] = 1; }
-      else if (cur >= 0 && h < 0 && -gap[t] >= bearThr[t] && falling) { cur = -1; signal[t] = -1; }
+      if (bull.length >= p.minSamples) bullThr[t] = percentileOf(bull.sort((a, b) => a - b), p.percentile);
+      if (bear.length >= p.minSamples) bearThr[t] = percentileOf(bear.sort((a, b) => a - b), p.percentile);
+      const rising = x > h[t - p.histSlope] && m.line[t] > m.line[t - p.lineSlope];
+      const falling = x < h[t - p.histSlope] && m.line[t] < m.line[t - p.lineSlope];
+      if (cur >= 0 && x < 0 && -z[t] >= bearThr[t] && falling) { cur = -1; signal[t] = -1; }
+      else if (cur <= 0 && x > 0 && z[t] >= bullThr[t] && rising) { cur = 1; signal[t] = 1; }
     }
     state[t] = cur;
   }
-  return { gap, bullThr, bearThr, state, signal };
+  return { z, bullThr, bearThr, state, signal };
 }

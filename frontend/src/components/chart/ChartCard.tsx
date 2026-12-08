@@ -1,6 +1,6 @@
 /** The "Chart" card: title + the selected range's gain / loss + status note, toolbar, chart. */
 import { forwardRef, useState, type ReactNode } from "react";
-import type { ChartMarker } from "../../chart/ChartEngine";
+import type { ChartMarker, MacdZ } from "../../chart/ChartEngine";
 import type { RangeChange } from "../../chart/legend";
 import { feedName } from "../../config/feeds";
 import { TF_LABEL } from "../../config/timeframes";
@@ -39,6 +39,8 @@ interface Props {
     /** marks on the MACD pane, and what they are (added to the pane's label) */
     macdMarkers?: ChartMarker[];
     macdNote?: string;
+    /** the strategy's standardised MACD gap: the MACD pane shows it instead of the MACD lines */
+    macdZ?: MacdZ | null;
     /** a slim row between the toolbar and the chart (the latest K line's state) */
     status: ReactNode;
   };
@@ -75,9 +77,10 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
       <PriceChart
         ref={ref} bars={bars} chartType={settings.chartType} enabled={settings.enabledSet} overlay={overlay}
         rsiLabel={`RSI (${p?.rsi ?? settings.params.rsi})`}
-        macdLabel={`MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
+        macdLabel={marks?.macdZ ? marks.macdNote ?? "MACD gap z-score"
+          : `MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
         onNeedOlder={onNeedOlder} onRange={setRange}
-        markers={marks?.markers} macdMarkers={marks?.macdMarkers}
+        markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ}
       />
       <AnnualReturns rows={annual.rows} loading={annual.loading} />
     </section>

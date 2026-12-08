@@ -10,7 +10,7 @@
  *   Buy next open       the rules fired on the latest completed K line ("buy at" = next open)
  * The held lots' details are in the backtest's "Holding now" table.
  */
-import type { ChartMarker } from "../../chart/ChartEngine";
+import type { ChartMarker, MacdZ } from "../../chart/ChartEngine";
 import { price } from "../../lib/format";
 import { COND_LABEL, condsAt, condValue, macdRows, macdSetLabel, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
@@ -24,19 +24,26 @@ export interface Overlays {
   /** the MACD condition's entries (large bearish gaps) on the MACD pane */
   macdMarkers: ChartMarker[];
   macdNote?: string;
+  /** the standardised gap and its entry threshold, drawn on the MACD pane in place of the MACD lines */
+  macdZ?: MacdZ;
 }
 
 const MACD_COLORS = { up: "#368727" };
 
 /** The MACD condition's entries, for the MACD pane: an arrow under the line where a large bearish gap is confirmed
  *  (signal line above the MACD line by at least the percentile) - the buy. */
-function macdMarks(p: Prepared, res: StrategyResult): Pick<Overlays, "macdMarkers" | "macdNote"> {
+function macdMarks(p: Prepared, res: StrategyResult): Pick<Overlays, "macdMarkers" | "macdNote" | "macdZ"> {
   if (!res.chosen.includes("macd")) return { macdMarkers: [] };
   const o = res.options, m = macdRows(p, o), t = p.chart.time, out: ChartMarker[] = [];
   for (let i = 0; i < t.length; i++) {
     if (m.signal[i] < 0) out.push({ time: t[i], position: "belowBar", shape: "arrowUp", color: MACD_COLORS.up, text: "Gap" });
   }
-  return { macdMarkers: out, macdNote: `arrows: entries · MACD ${macdSetLabel(o.macdSet)} bearish gap ≥ P${o.macdPct}` };
+  const ad = m.adaptive, d = (i: number) => p.start + i;
+  return {
+    macdMarkers: out,
+    macdZ: { time: t, z: t.map((_, i) => ad.z[d(i)]), thr: t.map((_, i) => -ad.bearThr[d(i)]) },
+    macdNote: `MACD (${macdSetLabel(o.macdSet).split("/").join(", ")}) lines (scaled to fit) · bars: gap z-score (right axis) · dotted: entry threshold (P${o.macdPct} of the last 252 K lines' bearish z-scores) · dark bars: beyond it · arrows: entries`,
+  };
 }
 
 type Role = "buy" | "sell" | "open";

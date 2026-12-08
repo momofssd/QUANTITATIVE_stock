@@ -232,6 +232,7 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 .pane { position: relative; }
 .pane-main { height: clamp(470px, 58vh, 760px); }
 .pane-sub { height: 130px; border-top: 1px solid var(--rule-soft); }
+.pane-macd { height: 160px; }
 .pane-sub.hidden { display: none; }
 .pane-label {
   position: absolute; top: 4px; left: 10px; z-index: 5; font-size: 11px; color: var(--ink-3); pointer-events: none;
@@ -599,6 +600,12 @@ label.bt-field { flex-direction: column; }
 .cs-prow { display: flex; align-items: center; gap: 8px; }
 .cs-prow > small { width: 58px; flex: none; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
 .cs-cond .seg button { white-space: nowrap; }
+/* a card whose choices are too wide beside their label: the label above, the buttons spread over the card's width */
+.cs-stack { align-self: stretch; gap: 8px; }
+.cs-stack .cs-prow { flex-direction: column; align-items: stretch; gap: 3px; }
+.cs-stack .cs-prow > small { width: auto; }
+.cs-stack .seg { display: flex; align-self: stretch; }
+.cs-stack .seg button { flex: 1 1 0; padding: 0 4px; min-width: 0; }
 
 /* optimal simulation */
 .op-box { margin: 0 0 14px; padding: 10px 12px 12px; border: 1px solid var(--rule); border-radius: var(--radius); background: #fcfcfd; }

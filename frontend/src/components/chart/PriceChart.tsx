@@ -3,7 +3,7 @@
  * applyTick() to the parent through a ref so live trades bypass React re-renders.
  */
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { ChartEngine, type ChartMarker, type ChartType } from "../../chart/ChartEngine";
+import { ChartEngine, type ChartMarker, type ChartType, type MacdZ } from "../../chart/ChartEngine";
 import type { LegendModel, RangeChange } from "../../chart/legend";
 import type { IndicatorKey } from "../../config/indicators";
 import type { BarsState, ChartOverlay } from "../../hooks/useBars";
@@ -28,12 +28,14 @@ interface Props {
   markers?: ChartMarker[];
   /** strategy marks on the MACD pane */
   macdMarkers?: ChartMarker[];
+  /** the strategy's standardised MACD gap, drawn on the MACD pane instead of the MACD lines */
+  macdZ?: MacdZ | null;
 }
 
 const NO_MARKERS: ChartMarker[] = [];
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
-  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS }, ref,
+  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS, macdZ = null }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
   const rsiEl = useRef<HTMLDivElement>(null);
@@ -66,6 +68,7 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
 
   useEffect(() => engine.current?.setMarkers(markers), [markers]);
   useEffect(() => engine.current?.setMacdMarkers(macdMarkers), [macdMarkers]);
+  useEffect(() => engine.current?.setMacdZ(macdZ), [macdZ]);
 
   const fit = () => engine.current?.fitView();
   const zoom = (f: number) => engine.current?.zoom(f);
@@ -91,7 +94,7 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
       <div className={`pane pane-sub${enabled.has("rsi") ? "" : " hidden"}`} ref={rsiEl}>
         <span className="pane-label">{rsiLabel}</span>
       </div>
-      <div className={`pane pane-sub${enabled.has("macd") ? "" : " hidden"}`} ref={macdEl}>
+      <div className={`pane pane-sub pane-macd${enabled.has("macd") ? "" : " hidden"}`} ref={macdEl}>
         <span className="pane-label">{macdLabel}</span>
       </div>
       {overlay && (

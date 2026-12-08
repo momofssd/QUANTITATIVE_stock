@@ -30,6 +30,9 @@ import { COLORS, FONT_FAMILY, OVERLAYS, type OverlayDef } from "./theme";
 export type ChartType = "candles" | "bars" | "line";
 
 /** A marker on the price series (strategy backtest entries / exits); drawn only when its K line is loaded. */
+/** The strategy's standardised MACD gap per K line (chart time): z-score and the entry threshold (NaN = none). */
+export interface MacdZ { time: number[]; z: number[]; thr: number[] }
+
 export interface ChartMarker {
   time: number;
   position: "aboveBar" | "belowBar" | "inBar";
@@ -102,8 +105,18 @@ export class ChartEngine {
   private timeIndex = new Map<number, number>();
   private hoverTime: number | undefined;
   private markers: ChartMarker[] = [];
-  /** marks on the MACD pane's line (the strategy's MACD condition: raw and filtered crossovers) */
+  /** marks on the MACD pane (the strategy's MACD condition: its entries) */
   private macdMarkers: ChartMarker[] = [];
+  /** the strategy's standardised MACD gap: while set, the MACD pane shows it (and its entry threshold) instead of the
+   *  MACD lines */
+  private macdZ: MacdZ | null = null;
+  private readonly zHist: AnySeries;
+  private readonly zThr: AnySeries;
+  /** the MACD and signal lines drawn over the z-score, multiplied by zLineK so they share its axis (shape, crossings
+   *  and zero line unchanged; the legend keeps the real values) */
+  private readonly zMacdLine: AnySeries;
+  private readonly zMacdSignal: AnySeries;
+  private zLineK = 1;
   /** the tooltip of the marker under the mouse (strategy buys: their entry conditions) */
   private readonly tipEl: HTMLDivElement;
   /** Price-axis zoom of the price pane (1 = normal auto-scale; < 1 zoomed in, > 1 out), always centred. */
@@ -185,6 +198,14 @@ export class ChartEngine {
     this.macdHist = this.macdChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false });
     this.macdLine = this.macdChart.addLineSeries({ color: COLORS.macd, lineWidth: 2, priceLineVisible: false });
     this.macdSignal = this.macdChart.addLineSeries({ color: COLORS.signal, lineWidth: 2, priceLineVisible: false });
+    this.zHist = this.macdChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: true, visible: false,
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 } });
+    this.zThr = this.macdChart.addLineSeries({ color: COLORS.signal, lineWidth: 1, lineStyle: 2, priceLineVisible: false,
+      lastValueVisible: true, crosshairMarkerVisible: false, visible: false, priceFormat: { type: "price", precision: 2, minMove: 0.01 } });
+    // the MACD lines over the z-score bars, scaled onto the same axis (see applyMacdZ)
+    const zLine = { lineWidth: 2 as const, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false };
+    this.zMacdLine = this.macdChart.addLineSeries({ ...zLine, color: COLORS.macd });
+    this.zMacdSignal = this.macdChart.addLineSeries({ ...zLine, color: COLORS.signal });
 
     this.syncCharts();
 
@@ -251,9 +272,50 @@ export class ChartEngine {
     this.applyMarkers();
   }
 
-  /** Markers on the MACD pane (raw / filtered MACD crossovers). */
+  /** Markers on the MACD pane (the strategy's MACD entries). */
   setMacdMarkers(markers: ChartMarker[]): void {
     this.macdMarkers = markers;
+    this.applyMarkers();
+  }
+
+  /** The strategy's standardised MACD gap on the MACD pane in place of the MACD lines (null = the MACD lines). */
+  setMacdZ(z: MacdZ | null): void {
+    this.macdZ = z;
+    this.applyMacdZ();
+  }
+
+  private applyMacdZ(): void {
+    const z = this.macdZ, on = !!z && !!this.data?.time.length;
+    [this.macdHist, this.macdLine, this.macdSignal].forEach((s) => s.applyOptions({ visible: !on }));
+    [this.zHist, this.zThr, this.zMacdLine, this.zMacdSignal].forEach((s) => s.applyOptions({ visible: on }));
+    if (!on) { [this.zHist, this.zThr, this.zMacdLine, this.zMacdSignal].forEach((s) => s.setData([])); this.applyMarkers(); return; }
+    // only the chart's own K lines: the panes stay aligned K line for K line
+    const hist: Point[] = [], thr: Point[] = [];
+    z!.time.forEach((t, i) => {
+      if (!this.timeIndex.has(t)) return;
+      const v = z!.z[i], th = z!.thr[i];
+      if (Number.isFinite(v)) {
+        const color = v < 0 ? (Number.isFinite(th) && v <= th ? COLORS.histDownStrong : COLORS.histDownWeak) : COLORS.histUpWeak;
+        hist.push({ time: t as Time, value: v, color });
+      }
+      if (Number.isFinite(th)) thr.push({ time: t as Time, value: th });
+    });
+    this.zHist.setData(hist);
+    this.zThr.setData(thr);
+    // the MACD lines: one factor for the whole history, so the typical (98th percentile) size of the lines matches that
+    // of the z-score bars - a straight multiple keeps their shape, their crossings and their zero at z = 0
+    const d = this.data!, abs = (a: number[]) => a.filter(Number.isFinite).map(Math.abs).sort((x, y) => x - y);
+    const p98 = (a: number[]) => (a.length ? a[Math.floor(0.98 * (a.length - 1))] : NaN);
+    const zs = p98(abs(hist.map((x) => x.value as number)));
+    const ls = p98(abs([...d.macd, ...(d.macd_signal ?? [])].map((v) => (v === null || v === undefined ? NaN : v))));
+    this.zLineK = zs > 0 && ls > 0 ? zs / ls : 1;
+    const scaled = (col: (number | null)[] | undefined) => d.time.map((t, i) => {
+      const v = col?.[i];
+      return v === null || v === undefined || !Number.isFinite(v) ? { time: t as Time } : { time: t as Time, value: v * this.zLineK };
+    });
+    this.zMacdLine.setData(scaled(d.macd));
+    this.zMacdSignal.setData(scaled(d.macd_signal));
+    this.macdChart.priceScale("right").applyOptions({ autoScale: true });
     this.applyMarkers();
   }
 
@@ -266,7 +328,9 @@ export class ChartEngine {
       } catch (e) { console.error("chart markers:", e); }   // an overlay must never break the chart
     };
     put(this.priceSeries, this.markers);
-    put(this.macdLine, this.macdMarkers);
+    put(this.macdZ ? this.zHist : this.macdLine, this.macdMarkers);
+    if (this.macdZ) put(this.macdLine, []);
+    else put(this.zHist, []);
   }
 
   /** Candles centred in their own area, with extra top room so the legend overlay doesn't sit on the highs
@@ -337,7 +401,8 @@ export class ChartEngine {
     const pairs: [IChartApi, () => AnySeries, string][] = [
       [this.main, () => this.priceSeries, "close"],
       [this.rsiChart, () => this.rsiSeries, "rsi"],
-      [this.macdChart, () => this.macdLine, "macd"],
+      // with the z-score view the MACD value belongs to the lines' own scale, not the z-score axis
+      [this.macdChart, () => (this.macdZ ? this.zMacdLine : this.macdLine), "macd"],
     ];
     let xSyncing = false;
     pairs.forEach(([src]) => {
@@ -350,7 +415,8 @@ export class ChartEngine {
           pairs.forEach(([dst, seriesFn, col]) => {
             if (dst === src) return;
             const i = t === undefined ? undefined : this.timeIndex.get(t);
-            const v = i === undefined || !this.data ? null : this.data[col][i];
+            let v = i === undefined || !this.data ? null : this.data[col][i];
+            if (v !== null && v !== undefined && dst === this.macdChart && this.macdZ) v *= this.zLineK;   // the scaled lines
             if (t === undefined || v === null || v === undefined) dst.clearCrosshairPosition();
             else dst.setCrosshairPosition(v, t as Time, seriesFn());
           });
@@ -458,6 +524,7 @@ export class ChartEngine {
       }
       this.applyMarkers();
     }
+    if (this.macdZ && !canIncrement) this.applyMacdZ();
     this.emitLegend();
     this.emitRange();
   }
