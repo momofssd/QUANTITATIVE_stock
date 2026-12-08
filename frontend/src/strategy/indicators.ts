@@ -76,30 +76,105 @@ export function rsi(c: number[], len = 14): number[] {
   return out;
 }
 
-/** K lines on each side of a swing low (2-5): it is confirmed that many K lines after the low */
-export type DivSwing = 2 | 3 | 4 | 5;
-export const DIV_SWINGS: DivSwing[] = [2, 3, 4, 5];
-const DIV_MIN_SPAN = 5, DIV_MAX_SPAN = 60;
-
-/**
- * Regular bullish RSI divergences between successive confirmed swing lows 5-60 K lines apart: the later low is
- * lower in price but higher in RSI. A swing low is lower than the `swing` K lines before it and no higher than the
- * `swing` K lines after it. Returns the K lines that confirm them (`swing` K lines after the later low - the first
- * K line it is known at, never back-dated).
- */
-export function bullishDivergences(low: number[], r: ArrayLike<number>, a: ArrayLike<number>, swing: DivSwing = 2): number[] {
-  const out: number[] = [];
-  let prev = -1;
-  for (let c = 2 * swing; c < low.length; c++) {
-    const j = c - swing;                     // candidate swing low, confirmed at c
-    let ok = true;
-    for (let k = 1; k <= swing && ok; k++) ok = low[j] < low[j - k] && low[j] <= low[j + k];
-    if (!ok) continue;
-    const p = prev;
-    prev = j;
-    if (p < 0 || j - p < DIV_MIN_SPAN || j - p > DIV_MAX_SPAN) continue;
-    if (!Number.isFinite(r[j]) || !Number.isFinite(r[p]) || !(a[j] > 0)) continue;
-    if (low[j] < low[p] && r[j] > r[p]) out.push(c);
+/** Exponential moving average as pandas ewm(span = len, adjust = False, min_periods = len): seeded with the first
+ *  finite value (leading NaNs skipped); NaN until len finite values (the chart's MACD pane computes it the same way). */
+export function ema(x: ArrayLike<number>, len: number): number[] {
+  const n = x.length, out = new Array<number>(n).fill(NaN), k = 2 / (len + 1);
+  let m = NaN, seen = 0;
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(x[i])) continue;
+    m = seen === 0 ? x[i] : m + k * (x[i] - m);
+    if (++seen >= len) out[i] = m;
   }
   return out;
+}
+
+export interface Macd { line: number[]; signal: number[]; hist: number[] }
+
+/** MACD (fast, slow, signal): line = EMA fast - EMA slow of the closes, signal = EMA of the line, hist = line - signal. */
+export function macdOf(c: number[], fast: number, slow: number, sig: number): Macd {
+  const f = ema(c, fast), s = ema(c, slow);
+  const line = f.map((v, i) => v - s[i]);
+  const signal = ema(line, sig);
+  return { line, signal, hist: line.map((v, i) => v - signal[i]) };
+}
+
+/** The fast MACD (the Enhanced MACD's primary) and the standard one (its secondary confirmation). */
+export const MACD_FAST: [number, number, number] = [5, 13, 4];
+export const MACD_STD: [number, number, number] = [12, 26, 9];
+/** whipsaw detection: raw crossovers counted over this many K lines (the current one included) */
+export const WHIPSAW_LOOKBACK = 10;
+
+/** Raw crossovers of a MACD: +1 where the line crosses above its signal line (the histogram turns positive), -1 where
+ *  it crosses below, 0 elsewhere. */
+export function macdCrosses(hist: number[]): Int8Array {
+  const out = new Int8Array(hist.length);
+  for (let t = 1; t < hist.length; t++) {
+    const a = hist[t - 1], b = hist[t];
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    if (a <= 0 && b > 0) out[t] = 1;
+    else if (a >= 0 && b < 0) out[t] = -1;
+  }
+  return out;
+}
+
+/** Enhanced MACD filters; each is optional (null / false = off). */
+export interface MacdFilters {
+  /** ATR-normalised dead zone: |fast histogram / ATR 14| at or below this is no direction (e.g. 0.05) */
+  deadZone: number | null;
+  /** inside the dead zone keep the previous filtered state (off: it falls back to neutral) */
+  hysteresis: boolean;
+  /** bullish needs the fast MACD line up over 2 K lines and its histogram up over 3 (bearish: both down) */
+  momentum: boolean;
+  /** no new direction while more than this many raw crossovers happened in the last WHIPSAW_LOOKBACK K lines */
+  whipsaw: number | null;
+  /** bullish needs the MACD (12, 26, 9) histogram rising on this K line (bearish: falling) */
+  secondary: boolean;
+}
+
+export interface EnhancedMacd {
+  /** raw crossovers of the fast MACD (5, 13, 4): +1 bullish, -1 bearish */
+  raw: Int8Array;
+  /** filtered state after each K line: 1 bullish, -1 bearish, 0 neutral (it starts neutral) */
+  state: Int8Array;
+  /** filtered signals: +1 where the state turns bullish, -1 where it turns bearish */
+  signal: Int8Array;
+}
+
+/**
+ * Enhanced MACD: the fast MACD (5, 13, 4) with deterministic anti-whipsaw filters. On each closed K line t (only K
+ * lines up to t are used - no look-ahead):
+ *   direction  the fast histogram's side: with a dead zone, bullish above +deadZone x ATR, bearish below -deadZone x
+ *              ATR, none in between; without one, its sign
+ *   no direction (inside the dead zone): hysteresis keeps the filtered state, otherwise it becomes neutral (no signal)
+ *   a direction other than the filtered state: a new signal only if every enabled confirmation holds - momentum,
+ *              no whipsaw, the secondary MACD; otherwise the state stays as it was and is checked again next K line
+ */
+export function enhancedMacd(close: number[], atr: ArrayLike<number>, f: MacdFilters): EnhancedMacd {
+  return enhancedMacdOf(macdOf(close, ...MACD_FAST), macdOf(close, ...MACD_STD), atr, f);
+}
+
+/** enhancedMacd from MACDs already computed: `fast` the primary (5, 13, 4), `std` the secondary (12, 26, 9). */
+export function enhancedMacdOf(fast: Macd, std: Macd, atr: ArrayLike<number>, f: MacdFilters): EnhancedMacd {
+  const n = fast.hist.length, raw = macdCrosses(fast.hist), state = new Int8Array(n), signal = new Int8Array(n);
+  let cur = 0, crosses = 0;          // crosses: raw crossovers in the last WHIPSAW_LOOKBACK K lines
+  for (let t = 0; t < n; t++) {
+    crosses += raw[t] !== 0 ? 1 : 0;
+    if (t >= WHIPSAW_LOOKBACK && raw[t - WHIPSAW_LOOKBACK] !== 0) crosses--;
+    const h = fast.hist[t];
+    if (t < 3 || !Number.isFinite(h) || !Number.isFinite(fast.hist[t - 3]) || !Number.isFinite(fast.line[t - 2])
+      || !(atr[t] > 0) || (f.secondary && !(Number.isFinite(std.hist[t]) && Number.isFinite(std.hist[t - 1])))) {
+      state[t] = cur; continue;
+    }
+    const zone = f.deadZone === null ? Math.sign(h) : h / atr[t] > f.deadZone ? 1 : h / atr[t] < -f.deadZone ? -1 : 0;
+    if (zone === 0) { if (!f.hysteresis) cur = 0; state[t] = cur; continue; }
+    if (zone !== cur) {
+      const ok = (!f.momentum || (zone * (fast.line[t] - fast.line[t - 2]) > 0 && zone * (h - fast.hist[t - 3]) > 0))
+        && (f.whipsaw === null || crosses <= f.whipsaw)
+        && (!f.secondary || zone * (std.hist[t] - std.hist[t - 1]) > 0);
+      if (ok) { cur = zone; signal[t] = zone; }
+    }
+    state[t] = cur;
+  }
+  return { raw, state, signal };
 }

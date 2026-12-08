@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, DEFAULT_STRATEGY, DIV_SWINGS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, SMA_MIDS, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, MACD_DEADS, MACD_MODES, MACD_WHIPS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, SMA_MIDS, SMA_TRENDS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -16,18 +16,33 @@ export function loadOpts(): StrategyOptions {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<StrategyOptions> | null;
     if (!s || typeof s !== "object") return DEFAULT_STRATEGY;
-    const o = { ...DEFAULT_STRATEGY, ...s, conds: { ...DEFAULT_STRATEGY.conds, ...(s.conds ?? {}) } };
-    // settings saved by an older version: smaTrend was "any" / "up"
-    if (o.smaTrend !== null && !SMA_TRENDS.includes(o.smaTrend)) o.smaTrend = (o.smaTrend as unknown) === "any" ? null : DEFAULT_STRATEGY.smaTrend;
-    if (!DIV_SWINGS.includes(o.divSwing)) o.divSwing = DEFAULT_STRATEGY.divSwing;
-    if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
-    if (o.rsiStay !== null && !RSI_STAYS.includes(o.rsiStay)) o.rsiStay = DEFAULT_STRATEGY.rsiStay;
-    if (!RSI_TOPS.includes(o.rsiStayTop)) o.rsiStayTop = DEFAULT_STRATEGY.rsiStayTop;
-    if (o.smaMid !== null && !SMA_MIDS.includes(o.smaMid)) o.smaMid = DEFAULT_STRATEGY.smaMid;
-    return o;
+    return normalizeOpts(s);
   } catch {
     return DEFAULT_STRATEGY;
   }
+}
+
+/** Saved strategy settings completed with the defaults, and those saved by an older version brought up to date. */
+export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
+  const o = { ...DEFAULT_STRATEGY, ...s, conds: { ...DEFAULT_STRATEGY.conds, ...(s.conds ?? {}) } };
+  // settings saved by an older version: smaTrend was "any" / "up"
+  if (o.smaTrend !== null && !SMA_TRENDS.includes(o.smaTrend)) o.smaTrend = (o.smaTrend as unknown) === "any" ? null : DEFAULT_STRATEGY.smaTrend;
+  // settings saved by an older version: the bullish divergence ("div"), then "selling eased at a low" ("low"), were
+  // replaced by the MACD condition - it takes over their on / off
+  const old = o as unknown as Record<string, unknown>, oldConds = o.conds as unknown as Record<string, boolean>;
+  for (const k of ["divSwing", "divConfirm", "divClassic"]) delete old[k];
+  for (const k of ["low", "div"]) {
+    if (k in oldConds) { if (!(s.conds && "macd" in s.conds)) oldConds.macd = oldConds[k]; delete oldConds[k]; }
+  }
+  if (!MACD_MODES.includes(o.macdMode)) o.macdMode = DEFAULT_STRATEGY.macdMode;
+  if (o.macdDead !== null && !MACD_DEADS.includes(o.macdDead)) o.macdDead = DEFAULT_STRATEGY.macdDead;
+  if (o.macdWhip !== null && !MACD_WHIPS.includes(o.macdWhip)) o.macdWhip = DEFAULT_STRATEGY.macdWhip;
+  for (const k of ["macdHyst", "macdMom", "macdSec"] as const) if (typeof o[k] !== "boolean") o[k] = DEFAULT_STRATEGY[k];
+  if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
+  if (o.rsiStay !== null && !RSI_STAYS.includes(o.rsiStay)) o.rsiStay = DEFAULT_STRATEGY.rsiStay;
+  if (!RSI_TOPS.includes(o.rsiStayTop)) o.rsiStayTop = DEFAULT_STRATEGY.rsiStayTop;
+  if (o.smaMid !== null && !SMA_MIDS.includes(o.smaMid)) o.smaMid = DEFAULT_STRATEGY.smaMid;
+  return o;
 }
 
 export interface StrategyQuery { symbol: string; timeframe: string; extended: boolean }

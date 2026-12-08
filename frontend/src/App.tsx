@@ -82,6 +82,8 @@ export default function App() {
   const stratRes = strat.result, stratClear = strat.clear;
   const marks = useMemo(() => ({
     markers: stratOv?.markers ?? NO_MARKERS,
+    macdMarkers: stratOv?.macdMarkers ?? NO_MARKERS,
+    macdNote: stratOv?.macdNote,
     status: stratOv && stratRes && sp
       ? <Boundary label="The strategy check" onReset={stratClear}><StrategyStrip res={stratRes} dates={sp.chart.date} onOpen={openStrategy} /></Boundary>
       : null,

@@ -10,7 +10,7 @@
  * Settings (tickers, interval, range, strategy) are kept in localStorage.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { loadOpts } from "../../hooks/useCustomStrategy";
+import { loadOpts, normalizeOpts } from "../../hooks/useCustomStrategy";
 import { api, ApiError, isAbort } from "../../services/api";
 import { BENCH_INTERVALS, BENCH_RANGES, loadLimit, longYears, rangesFor, type BenchInterval, type BenchRange, type BenchStats } from "../../strategy/benchmark";
 import type { BenchJob, BenchReply } from "../../strategy/benchWorker";
@@ -46,7 +46,7 @@ function loadSaved(): Saved {
         : typeof s.tickers === "string" ? splitTickers(s.tickers).symbols : fresh.tickers,     // a string: saved by an older version
       interval: BENCH_INTERVALS.some(([k]) => k === s.interval) ? s.interval! : fresh.interval,
       range: BENCH_RANGES.includes(s.range!) ? s.range! : fresh.range,     // a range too long for the interval: see `range` below
-      opts: s.opts ? { ...DEFAULT_STRATEGY, ...s.opts, conds: { ...DEFAULT_STRATEGY.conds, ...(s.opts.conds ?? {}) } } : fresh.opts,
+      opts: s.opts ? normalizeOpts(s.opts) : fresh.opts,
     };
   } catch {
     return fresh;

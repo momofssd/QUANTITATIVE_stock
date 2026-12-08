@@ -36,6 +36,9 @@ interface Props {
   /** what the strategy backtest draws on the K lines */
   marks?: {
     markers: ChartMarker[];
+    /** marks on the MACD pane, and what they are (added to the pane's label) */
+    macdMarkers?: ChartMarker[];
+    macdNote?: string;
     /** a slim row between the toolbar and the chart (the latest K line's state) */
     status: ReactNode;
   };
@@ -72,9 +75,9 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
       <PriceChart
         ref={ref} bars={bars} chartType={settings.chartType} enabled={settings.enabledSet} overlay={overlay}
         rsiLabel={`RSI (${p?.rsi ?? settings.params.rsi})`}
-        macdLabel={`MACD (${(p?.macd ?? settings.params.macd).join(", ")})`}
+        macdLabel={`MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
         onNeedOlder={onNeedOlder} onRange={setRange}
-        markers={marks?.markers}
+        markers={marks?.markers} macdMarkers={marks?.macdMarkers}
       />
       <AnnualReturns rows={annual.rows} loading={annual.loading} />
     </section>

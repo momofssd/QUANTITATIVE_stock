@@ -26,15 +26,16 @@ interface Props {
   onRange?: (r: RangeChange | null) => void;
   /** strategy backtest marks on the K lines */
   markers?: ChartMarker[];
+  /** strategy marks on the MACD pane */
+  macdMarkers?: ChartMarker[];
 }
 
 const NO_MARKERS: ChartMarker[] = [];
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
-  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS }, ref,
+  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
-  const vixEl = useRef<HTMLDivElement>(null);
   const rsiEl = useRef<HTMLDivElement>(null);
   const macdEl = useRef<HTMLDivElement>(null);
   const engine = useRef<ChartEngine | null>(null);
@@ -47,7 +48,7 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   // Create first so the effects below can use it (effects run in declaration order).
   useEffect(() => {
     engine.current = new ChartEngine(
-      { main: mainEl.current!, vix: vixEl.current!, rsi: rsiEl.current!, macd: macdEl.current! },
+      { main: mainEl.current!, rsi: rsiEl.current!, macd: macdEl.current! },
       { onLegend: setLegend, onNeedOlder: () => needOlder.current(), onRange: (r) => rangeCb.current?.(r) },
     );
     return () => {
@@ -64,6 +65,7 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   }, [bars]);
 
   useEffect(() => engine.current?.setMarkers(markers), [markers]);
+  useEffect(() => engine.current?.setMacdMarkers(macdMarkers), [macdMarkers]);
 
   const fit = () => engine.current?.fitView();
   const zoom = (f: number) => engine.current?.zoom(f);
@@ -85,9 +87,6 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
           ⤢ Fit
         </button>
       </div>
-      </div>
-      <div className={`pane pane-sub${enabled.has("vix") ? "" : " hidden"}`} ref={vixEl}>
-        <span className="pane-label">VIX (daily close)</span>
       </div>
       <div className={`pane pane-sub${enabled.has("rsi") ? "" : " hidden"}`} ref={rsiEl}>
         <span className="pane-label">{rsiLabel}</span>

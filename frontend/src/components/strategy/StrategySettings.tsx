@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, DIV_SWINGS, RSI_LEVELS, RSI_STAYS, RSI_TOPS, SMA_MIDS, type BbK, type CondKey, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_DEADS, MACD_MODES, MACD_WHIPS, RSI_LEVELS, RSI_STAYS, RSI_TOPS, SMA_MIDS, type BbK, type CondKey, type MacdMode, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -22,7 +22,9 @@ export function spanText(tf: string, n: number): string {
 const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   bb: (o) => `the K line breaks below the lower Bollinger band (20, ${o.bbK}): SMA 20 − ${o.bbK} standard deviations`,
   rsi: "RSI (14) at or below the level; optionally also when it turns back up after staying low (≤ 30 / 35 / 40) for several K lines in a row",
-  div: (o) => `two successive swing lows 5–60 K lines apart: price lower low, RSI higher low. A swing low is below the ${o.divSwing} K lines before it and not above the ${o.divSwing} after it (confirmed ${o.divSwing} K lines after the low)`,
+  macd: (o) => o.macdMode === "standard" ? "MACD (12, 26, 9) line crosses above its signal line"
+    : o.macdMode === "fast" ? "MACD (5, 13, 4) line crosses above its signal line"
+    : "Enhanced MACD turns bullish: MACD (5, 13, 4) with the filters below. Each is optional; a buy needs every enabled one. Bearish signals are drawn on the MACD pane but never buy",
   sma: "SMA 5 within a fraction of ATR of SMA 10; optionally SMA 5 above SMA 10 for the last 5–20 K lines (a pullback that hasn't crossed below) and the close near the Bollinger band's middle (SMA 20)",
   vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
 };
@@ -93,15 +95,46 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
         options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3", "vs the average VIX of the previous 3 K lines"], [5, "5", "vs the average VIX of the previous 5 K lines"]]} />
     </span>
   );
+  const on = (tip: [string, string]) => [["on", "On", tip[0]], ["off", "Off", tip[1]]] as [string, string, string][];
   return (
     <span className="cs-params cs-params-rows">
       <span className="cs-prow">
-        <small>Swing</small>
-        <Seg label="K lines on each side of a swing low" value={o.divSwing} onChange={(v) => set({ divSwing: v })}
-          options={DIV_SWINGS.map((n) => [n, `${n} K`,
-            `a swing low is below the ${n} K lines before it and not above the ${n} after it; the divergence is confirmed ${n} K lines after the low${n === 2 ? " (fastest, most signals)" : n === 5 ? " (slowest, fewest signals)" : ""}`] as [typeof n, string, string])} />
+        <small>MACD</small>
+        <Seg label="Which MACD buys" value={o.macdMode} onChange={(v) => set({ macdMode: v })}
+          options={MACD_MODES.map((m) => [m, m === "standard" ? "12/26/9" : m === "fast" ? "5/13/4" : "Enhanced",
+            m === "standard" ? "standard MACD (12, 26, 9): buy when its line crosses above the signal line"
+              : m === "fast" ? "fast MACD (5, 13, 4): buy when its line crosses above the signal line"
+              : "Enhanced MACD: MACD (5, 13, 4) with the anti-whipsaw filters below"] as [MacdMode, string, string])} />
       </span>
-      <span className="cs-fixed">regular, RSI 14</span>
+      {o.macdMode === "enhanced" && <>
+        <span className="cs-prow">
+          <small>Dead zone</small>
+          <Seg<number | null> label="Dead zone: |histogram / ATR 14| at or below it is no direction" value={o.macdDead} onChange={(v) => set({ macdDead: v })}
+            options={[[null, "Off", "no dead zone: the histogram's sign is the direction"],
+              ...MACD_DEADS.map((d) => [d, `±${d}`, `no direction while the 5/13/4 histogram is within ±${d} × ATR 14`] as [number, string, string])]} />
+        </span>
+        <span className="cs-prow">
+          <small>Hysteresis</small>
+          <Seg label="Hysteresis" value={o.macdHyst ? "on" : "off"} onChange={(v) => set({ macdHyst: v === "on" })}
+            options={on(["inside the dead zone keep the previous bullish / bearish state", "inside the dead zone the state becomes neutral (leaving it again gives a new signal)"])} />
+        </span>
+        <span className="cs-prow">
+          <small>Momentum</small>
+          <Seg label="Momentum confirmation" value={o.macdMom ? "on" : "off"} onChange={(v) => set({ macdMom: v === "on" })}
+            options={on(["bullish needs the MACD line up over 2 K lines and the histogram up over 3 (bearish: down)", "no momentum check"])} />
+        </span>
+        <span className="cs-prow">
+          <small>Whipsaw</small>
+          <Seg<number | null> label="Whipsaw: most raw crossovers in the last 10 K lines" value={o.macdWhip} onChange={(v) => set({ macdWhip: v })}
+            options={[[null, "Off", "no whipsaw check"],
+              ...MACD_WHIPS.map((w) => [w, `≤ ${w}`, `no new direction while more than ${w} raw crossovers happened in the last 10 K lines`] as [number, string, string])]} />
+        </span>
+        <span className="cs-prow">
+          <small>12/26/9</small>
+          <Seg label="Secondary confirmation by MACD (12, 26, 9)" value={o.macdSec ? "on" : "off"} onChange={(v) => set({ macdSec: v === "on" })}
+            options={on(["bullish needs the MACD (12, 26, 9) histogram rising on that K line (bearish: falling)", "no secondary check"])} />
+        </span>
+      </>}
     </span>
   );
 }
@@ -171,7 +204,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
     <>
       <div className="cs-head">
         <span>Entry conditions</span>
-        <button className="link" onClick={() => set({ conds: { bb: true, rsi: true, div: true, sma: true, vix: true } })}>Turn all on</button>
+        <button className="link" onClick={() => set({ conds: { bb: true, rsi: true, macd: true, sma: true, vix: true } })}>Turn all on</button>
         <button className="link" onClick={() => setOpts(DEFAULT_STRATEGY)} title="the default entry conditions and exits">Reset</button>
         {headExtra}
       </div>
@@ -198,12 +231,11 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
       <div className="cs-conds">
         {COND_KEYS.map((k) => (
           <div key={k} className={`cs-cond${o.conds[k] ? " on" : ""}`}>
-            <label className="cs-cond-h">
+            <label className="cs-cond-h" title={(() => { const d = DESC[k]; return typeof d === "function" ? d(o) : d; })()}>
               <input type="checkbox" checked={o.conds[k]} onChange={() => toggle(k)} />
               <b>{COND_LABEL[k]}</b>
               {counts && <small className="cs-count" title="K lines of this history where the condition held">{counts[k].toLocaleString()} K line{counts[k] === 1 ? "" : "s"}</small>}
             </label>
-            <span className="cs-desc">{(() => { const d = DESC[k]; return typeof d === "function" ? d(o) : d; })()}</span>
             {k === "vix" && vix && (vix.from === null ? (
               <span className="cs-range-w">No VIX data for this history ({vix.source} unavailable): run it again later.</span>
             ) : vix.available < 0.99 && (

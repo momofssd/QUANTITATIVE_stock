@@ -12,14 +12,41 @@
  */
 import type { ChartMarker } from "../../chart/ChartEngine";
 import { price } from "../../lib/format";
-import { COND_LABEL, condsAt, condValue, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
+import { COND_LABEL, condsAt, condValue, MACD_MODE_LABEL, macdRows, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
 const COLORS = { buy: "#368727", win: "#368727", loss: "#c8102e", open: "#b7791f" };
 /** " · TP 123.45" (nothing when there is no take profit) */
 const tpPart = (t: number | null) => (t === null ? "" : ` · TP ${price(t)}`);
 const ret = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)}%`;
 
-export interface Overlays { markers: ChartMarker[] }
+export interface Overlays {
+  markers: ChartMarker[];
+  /** the MACD condition's crossovers on the MACD pane: raw (small dots) and, Enhanced MACD, filtered (arrows) */
+  macdMarkers: ChartMarker[];
+  macdNote?: string;
+}
+
+const MACD_COLORS = { rawUp: "#8fbf86", rawDown: "#e09a9a", up: "#368727", down: "#c8102e" };
+
+/** The MACD condition's crossovers, for the MACD pane: every raw crossover of the chosen MACD as a small dot (below the
+ *  line = bullish, above = bearish) and, with the Enhanced MACD, its filtered signals as arrows ("Bull" / "Bear"). */
+function macdMarks(p: Prepared, res: StrategyResult): Pick<Overlays, "macdMarkers" | "macdNote"> {
+  if (!res.chosen.includes("macd")) return { macdMarkers: [] };
+  const o = res.options, m = macdRows(p, o), t = p.chart.time, out: ChartMarker[] = [];
+  const enhanced = o.macdMode === "enhanced";
+  for (let i = 0; i < t.length; i++) {
+    if (m.raw[i] > 0) out.push({ time: t[i], position: "belowBar", shape: "circle", color: MACD_COLORS.rawUp, size: 0.5 });
+    else if (m.raw[i] < 0) out.push({ time: t[i], position: "aboveBar", shape: "circle", color: MACD_COLORS.rawDown, size: 0.5 });
+    if (!enhanced) continue;
+    if (m.signal[i] > 0) out.push({ time: t[i], position: "belowBar", shape: "arrowUp", color: MACD_COLORS.up, text: "Bull" });
+    else if (m.signal[i] < 0) out.push({ time: t[i], position: "aboveBar", shape: "arrowDown", color: MACD_COLORS.down, text: "Bear" });
+  }
+  const src = o.macdMode === "standard" ? "12/26/9" : "5/13/4";
+  return {
+    macdMarkers: out,
+    macdNote: enhanced ? `dots: raw ${src} crossovers · arrows: ${MACD_MODE_LABEL.enhanced} signals` : `dots: ${MACD_MODE_LABEL[o.macdMode]} crossovers`,
+  };
+}
 
 type Role = "buy" | "sell" | "open";
 
@@ -79,5 +106,5 @@ export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlay
   if (res.pending) markers.push({ time: c.time[last], position: "belowBar", shape: "arrowUp", color: COLORS.buy, size: 2, id: "buy-next",
     tip: [...buyTip(p, res, last, [], []), "Buys at the next open"],
     text: `Buy next open${tpPart(res.pending.target)}${res.pending.stop !== null ? ` · SL ${price(res.pending.stop)}` : ""}` });
-  return { markers };
+  return { markers, ...macdMarks(p, res) };
 }

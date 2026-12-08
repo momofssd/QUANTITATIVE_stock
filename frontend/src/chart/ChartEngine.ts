@@ -1,6 +1,6 @@
 /**
  * Imperative wrapper around TradingView Lightweight Charts v4: a price pane (candles/OHLC/line + overlays +
- * volume) and VIX / RSI / MACD panes whose scrolling and crosshair are kept in sync.
+ * volume, and the VIX on its own hidden scale) and RSI / MACD panes whose scrolling and crosshair are kept in sync.
  *
  * React owns layout and state; this class owns the canvases. It never touches React state directly:
  * it reports back through callbacks (legend model, "need older bars").
@@ -83,7 +83,6 @@ function baseOptions(): DeepPartial<ChartOptions> {
 
 export class ChartEngine {
   private readonly main: IChartApi;
-  private readonly vixChart: IChartApi;
   private readonly rsiChart: IChartApi;
   private readonly macdChart: IChartApi;
   private readonly charts: IChartApi[];
@@ -103,6 +102,8 @@ export class ChartEngine {
   private timeIndex = new Map<number, number>();
   private hoverTime: number | undefined;
   private markers: ChartMarker[] = [];
+  /** marks on the MACD pane's line (the strategy's MACD condition: raw and filtered crossovers) */
+  private macdMarkers: ChartMarker[] = [];
   /** the tooltip of the marker under the mouse (strategy buys: their entry conditions) */
   private readonly tipEl: HTMLDivElement;
   /** Price-axis zoom of the price pane (1 = normal auto-scale; < 1 zoomed in, > 1 out), always centred. */
@@ -130,20 +131,19 @@ export class ChartEngine {
   private readonly volSeries: AnySeries;
   private readonly bbFill: AnySeries; // shaded area between the Bollinger bands
   private readonly overlaySeries: (OverlayDef & { series: AnySeries })[];
-  /** CBOE VIX daily close (light pink) in its own pane above RSI. */
+  /** CBOE VIX daily close (light pink) on the price chart, on its own hidden scale ("vix"). */
   private readonly vixSeries: AnySeries;
   private readonly rsiSeries: AnySeries;
   private readonly macdHist: AnySeries;
   private readonly macdLine: AnySeries;
   private readonly macdSignal: AnySeries;
 
-  constructor(els: { main: HTMLElement; vix: HTMLElement; rsi: HTMLElement; macd: HTMLElement },
+  constructor(els: { main: HTMLElement; rsi: HTMLElement; macd: HTMLElement },
     private readonly cb: ChartEngineCallbacks) {
     this.main = createChart(els.main, baseOptions());
-    this.vixChart = createChart(els.vix, baseOptions());
     this.rsiChart = createChart(els.rsi, baseOptions());
     this.macdChart = createChart(els.macd, baseOptions());
-    this.charts = [this.main, this.vixChart, this.rsiChart, this.macdChart];
+    this.charts = [this.main, this.rsiChart, this.macdChart];
 
     // Created before the price series so the shading is drawn underneath the candles.
     this.bbFill = this.main.addCustomSeries(new BandFillSeries(), {
@@ -165,15 +165,16 @@ export class ChartEngine {
       }),
     }));
 
-    this.vixSeries = this.vixChart.addLineSeries({
-      color: COLORS.vix, lineWidth: 2, priceLineVisible: false,
-      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    // the VIX over the candles: its own scale (no axis - its value is in the legend), so it never moves the price scale
+    this.vixSeries = this.main.addLineSeries({
+      priceScaleId: "vix", color: COLORS.vix, lineWidth: 2, priceLineVisible: false, lastValueVisible: false,
+      crosshairMarkerVisible: false, visible: false, priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
-    // 20 = elevated fear, 30 = high fear (reference lines, like RSI's 70 / 30)
+    // 20 = elevated fear, 30 = high fear (reference lines, labelled on the line since the scale has no axis)
     for (const level of [20, 30]) {
-      this.vixSeries.createPriceLine({ price: level, color: "#bbb", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "" });
+      this.vixSeries.createPriceLine({ price: level, color: COLORS.vix, lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: `VIX ${level}` });
     }
-    this.vixChart.priceScale("right").applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } });
+    this.applyPriceMargins();
 
     this.rsiSeries = this.rsiChart.addLineSeries({ color: COLORS.rsi, lineWidth: 2, priceLineVisible: false });
     for (const level of [70, 30]) {
@@ -250,19 +251,32 @@ export class ChartEngine {
     this.applyMarkers();
   }
 
+  /** Markers on the MACD pane (raw / filtered MACD crossovers). */
+  setMacdMarkers(markers: ChartMarker[]): void {
+    this.macdMarkers = markers;
+    this.applyMarkers();
+  }
+
   private applyMarkers(): void {
-    if (!this.priceSeries) return;
-    const shown = this.markers.filter((m) => this.timeIndex.has(m.time)).sort((a, b) => a.time - b.time);
-    try {
-      this.priceSeries.setMarkers(shown.map(({ tip: _tip, ...m }) => ({ ...m, time: m.time as Time })) as SeriesMarker<Time>[]);
-    } catch (e) { console.error("chart markers:", e); }   // an overlay must never break the chart
+    const put = (s: AnySeries | undefined, list: ChartMarker[]) => {
+      if (!s) return;
+      const shown = list.filter((m) => this.timeIndex.has(m.time)).sort((a, b) => a.time - b.time);
+      try {
+        s.setMarkers(shown.map(({ tip: _tip, ...m }) => ({ ...m, time: m.time as Time })) as SeriesMarker<Time>[]);
+      } catch (e) { console.error("chart markers:", e); }   // an overlay must never break the chart
+    };
+    put(this.priceSeries, this.markers);
+    put(this.macdLine, this.macdMarkers);
   }
 
   /** Candles centred in their own area, with extra top room so the legend overlay doesn't sit on the highs
    *  (and the volume band below when shown). */
   private applyPriceMargins(): void {
     const vol = this.enabled.has("volume");
-    this.priceSeries.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: vol ? 0.28 : 0.12 } });
+    const margins = { top: 0.16, bottom: vol ? 0.28 : 0.12 };
+    this.priceSeries.priceScale().applyOptions({ scaleMargins: margins });
+    // the VIX spans the same band as the candles (clear of the volume bars)
+    this.vixSeries?.priceScale().applyOptions({ scaleMargins: margins });   // not created yet on the first call
   }
 
   /** Lowest low / highest high of the bars in view. */
@@ -322,7 +336,6 @@ export class ChartEngine {
 
     const pairs: [IChartApi, () => AnySeries, string][] = [
       [this.main, () => this.priceSeries, "close"],
-      [this.vixChart, () => this.vixSeries, "vix"],
       [this.rsiChart, () => this.rsiSeries, "rsi"],
       [this.macdChart, () => this.macdLine, "macd"],
     ];
@@ -532,16 +545,16 @@ export class ChartEngine {
     }
   }
 
-  /** Show/hide overlays and volume; the VIX / RSI / MACD panes are shown/hidden by React. */
+  /** Show/hide overlays, the VIX and volume; the RSI / MACD panes are shown/hidden by React. */
   setIndicators(enabled: Set<IndicatorKey>): void {
     this.enabled = new Set(enabled);
     this.overlaySeries.forEach((o) => o.series.applyOptions({ visible: this.enabled.has(o.key) }));
     this.volSeries.applyOptions({ visible: this.enabled.has("volume") });
+    this.vixSeries.applyOptions({ visible: this.enabled.has("vix") });
     this.bbFill.applyOptions({ visible: this.enabled.has("bb") });
     this.applyPriceMargins();
-    // Only the bottom-most visible pane shows the time axis (panes: price, VIX, RSI, MACD).
-    const bottom = this.enabled.has("macd") ? this.macdChart : this.enabled.has("rsi") ? this.rsiChart
-      : this.enabled.has("vix") ? this.vixChart : this.main;
+    // Only the bottom-most visible pane shows the time axis (panes: price, RSI, MACD).
+    const bottom = this.enabled.has("macd") ? this.macdChart : this.enabled.has("rsi") ? this.rsiChart : this.main;
     this.charts.forEach((c) => c.applyOptions({ timeScale: { visible: c === bottom } }));
     this.emitLegend();
   }

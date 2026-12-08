@@ -3,10 +3,10 @@
  * run on the selected symbol / interval's history and every entry is marked on its K line. Options re-run instantly
  * after the first Run (no model, nothing fitted). StrategyStrip = the latest K line's state, above the chart.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_SHORT, positionAt, sizeText, type StrategyResult,
+  COND_KEYS, COND_SHORT, MACD_MODE_LABEL, MACD_MODES, positionAt, runStrategy, sizeText, type MacdMode, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
 import { applyExit, OPT_HOLDS, OPT_STOPS, OPT_TARGETS, type OptimalResult } from "../../strategy/optimize";
@@ -90,6 +90,11 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
     if (p && matches && !s.error) startOptimal();
   }, [wantOpt, s.loading, p, matches, s.error]);
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
+  // the MACD condition: the same backtest with each MACD (everything else as set), side by side
+  const span = s.span;
+  const macdCmp = useMemo(() => (p && res && res.chosen.includes("macd")
+    ? MACD_MODES.map((m) => [m, m === o.macdMode ? res : runStrategy(p, { ...o, macdMode: m }, span)] as [MacdMode, StrategyResult])
+    : null), [p, res, o, span]);
   const a = res?.all ?? null;
   const edge = a?.base ? a.avg - a.base.avg : null;
   const trades = res ? [...res.trades].reverse() : [];
@@ -152,6 +157,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
               <span><b>{res.verdict.label}</b> · {res.verdict.text}</span>
             </div>
             {s.result10 && <Compare sel={res} ten={s.result10} />}
+            {macdCmp && <MacdCompare rows={macdCmp} current={o.macdMode} onPick={(m) => s.setOpts({ ...o, macdMode: m })} />}
             <HeldLots r={res} dates={p.chart.date} />
 
             <div className={`bt-now ${STATE[res.latest.state].cls}`}>
@@ -267,8 +273,8 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
         )}
 
         <p className="ml-note">
-          Each condition is known at the close of its K line (no look-ahead); a divergence counts on the K line that
-          confirms it. With "All checked conditions must be met" on, an entry needs every checked condition on the same K
+          Each condition is known at the close of its K line (no look-ahead); a MACD signal counts on the K line whose
+          close completes it. With "All checked conditions must be met" on, an entry needs every checked condition on the same K
           line (or within the chosen last K lines, at least one on the signal K line); off, any one checked condition is
           enough. Each buy is its own lot of {o.sizeBy === "dollars" ? `${sizeText(o)} (fractional shares: ${sizeText(o)} / buy price)` : sizeText(o)}, with its own take profit, stop and max hold, sold as soon as its
           own condition is met - several lots can be held at once.{o.sellOrder === "fifo" && <> First in, first out is on: the sells
@@ -296,6 +302,33 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches }: Prop
 
 /** The selected date range beside the last 10 years: the same rules, the key numbers and the money made (each buy
  *  sized by the options). */
+/** The backtest with each MACD in the MACD condition (standard, fast, Enhanced), everything else as set. */
+function MacdCompare({ rows, current, onPick }: { rows: [MacdMode, StrategyResult][]; current: MacdMode; onPick: (m: MacdMode) => void }) {
+  const row = (label: string, f: (r: StrategyResult, s: BtStats | null) => React.ReactNode) => (
+    <tr><td className="l">{label}</td>{rows.map(([m, r]) => <td key={m}>{f(r, r.all && r.all.trades ? r.all : null)}</td>)}</tr>
+  );
+  return (
+    <div className="table-scroll cs-compare">
+      <table className="grid sg-small">
+        <thead>
+          <tr><th className="l">MACD compared<small>same settings otherwise</small></th>{rows.map(([m]) => (
+            <th key={m}>{MACD_MODE_LABEL[m]}<small>{m === current ? "in use" : <button className="link" onClick={() => onPick(m)}>use this</button>}</small></th>
+          ))}</tr>
+        </thead>
+        <tbody>
+          {row("Buys", (r) => r.buys.toLocaleString())}
+          {row(`Win rate (profit within ${WIN_WITHIN} K lines)`, (_, s) => (s ? <>{pct(s.win_rate, 0)}<small className="op-sub">{s.judged.won} won · {s.judged.lost} lost</small></> : "—"))}
+          {row("Average return per trade", (_, s) => (s ? <b className={cls(s.avg)}>{sp(s.avg)}</b> : "—"))}
+          {row("Edge vs random entry", (_, s) => (s?.base ? <span className={cls(s.avg - s.base.avg)}>{sp(s.avg - s.base.avg)}</span> : "—"))}
+          {row("Total profit (sold + held)", (r) => <b className={cls(r.money.total)}>{usd(r.money.total)}</b>)}
+          {row("ROI on capital used (peak)", (r) => <b className={cls(r.money.roi)}>{r.money.roi === null ? "—" : sp(r.money.roi, 1)}</b>)}
+          {row("Verdict", (r) => <span className={`sg-badge-v ${r.verdict.ok ? "ok" : ""}`}>{r.verdict.label}</span>)}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function Compare({ sel, ten }: { sel: StrategyResult; ten: StrategyResult }) {
   const cols: [string, StrategyResult][] = [
     ["Selected date range", sel],
