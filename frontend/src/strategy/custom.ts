@@ -5,9 +5,7 @@
  *
  * Conditions, each known at the close of K line t (no look-ahead):
  *   bb   breaks the lower Bollinger band (20, bbK = 2 / 2.5 / 3 standard deviations): the low (or the close) is below it
- *   rsi  RSI (14) at or below the chosen level (default 20); or, with rsiStay N, RSI turns back up after staying low:
- *        it closes above rsiStayTop (30 / 35 / 40) at t after at least N K lines in a row at or below it - a slow,
- *        drawn-out dip (that may never get as deep as the level) ending. Once per low stretch
+ *   rsi  RSI (14) on the close at or below the chosen level (15 - 40, default 30)
  *   macd buy into bearish momentum when the MACD gap is relatively large: the adaptive MACD (macdSet 5/13/4, 7/21/5, 8/21/5 or
  *        12/26/9) confirms a bearish state at t - the signal line above the MACD line (histogram < 0), the gap
  *        standardised (z-score vs the mean and standard deviation of the 252 K lines before t) at or below minus the
@@ -31,15 +29,13 @@ export const COND_KEYS: CondKey[] = ["bb", "rsi", "macd", "vix"];
 export const MACD_SET_KEYS = Object.keys(MACD_SETS) as MacdSet[];
 export const MACD_PCTS = [80, 85, 90, 95];
 export const macdSetLabel = (k: MacdSet) => MACD_SETS[k].join("/");
-export type VixDays = 1 | 3 | 5;
+export type VixDays = 1 | 3 | 5 | 7;
+/** the VIX jump's look-backs offered: vs the average of the previous 1 / 3 / 5 / 7 K lines */
+export const VIX_DAYS: VixDays[] = [1, 3, 5, 7];
 export type BbK = 2 | 2.5 | 3;
 export const BB_KS: BbK[] = [2, 2.5, 3];
 /** the RSI levels offered */
-export const RSI_LEVELS = [15, 20, 25, 30];
-/** "stays low": RSI at or below one of these ... */
-export const RSI_TOPS = [30, 35, 40];
-/** ... for this many K lines in a row */
-export const RSI_STAYS = [5, 7, 10];
+export const RSI_LEVELS = [15, 20, 25, 30, 35, 40];
 
 export interface StrategyOptions {
   conds: Record<CondKey, boolean>;
@@ -50,9 +46,6 @@ export interface StrategyOptions {
   /** lower Bollinger band: SMA 20 - bbK x standard deviation */
   bbK: BbK;
   rsiLevel: number;
-  /** also an entry when RSI climbs back above rsiStayTop after at least rsiStay K lines in a row at or below it; null = off */
-  rsiStay: number | null;
-  rsiStayTop: number;
   /** VIX jump: at least vixRise % over vixDays K lines */
   vixRise: number;
   vixDays: VixDays;
@@ -75,8 +68,10 @@ export interface StrategyOptions {
    *  the oldest lot held (the lot whose level fired stays held, waiting for another sell level); "all" = every lot
    *  held, at that sell's price (their other levels are dropped; later buys start a new position); "cost" = like "own",
    *  but a take profit sells only the shares worth the lot's cost and keeps the rest (the profit), held with no sell level;
-   *  "profit" = like "own", but a take profit sells only the shares worth the lot's gain and keeps shares worth its cost */
-  sellOrder: "own" | "fifo" | "all" | "cost" | "profit";
+   *  "profit" = like "own", but a take profit sells only the shares worth the lot's gain and keeps shares worth its cost;
+   *  "fifo_cost" = like "fifo", but when the oldest lot sells at a gain only the shares worth its cost are sold and the
+   *  rest (the profit) are kept, held with no sell level; at a loss (or no gain) the whole lot is sold */
+  sellOrder: "own" | "fifo" | "all" | "cost" | "profit" | "fifo_cost";
   /** the Optimization's mode: false = regular (every exit has a take profit); true = long term (no take profit, max
    *  hold indefinite: a lot is sold only by its stop, or held) */
   optLong: boolean;
@@ -90,10 +85,10 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
   (o.sizeBy === "dollars" ? `$${o.dollars.toLocaleString("en-US")}` : `${o.shares.toLocaleString("en-US")} share${o.shares === 1 ? "" : "s"}`);
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
-  conds: { bb: true, rsi: true, macd: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 20, rsiStay: null, rsiStayTop: 35,
+  conds: { bb: true, rsi: true, macd: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 30,
   vixRise: 20, vixDays: 5,
-  macdSet: "7-21-5", macdPct: 95, target: 3, hold: null, entry: "close", stop: null,
-  maxLots: null, sizeBy: "shares", shares: 1, dollars: 1000, sellOrder: "fifo", optLong: false,
+  macdSet: "7-21-5", macdPct: 95, target: 3.5, hold: null, entry: "close", stop: 6,
+  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo", optLong: false,
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
@@ -160,33 +155,11 @@ export function prepare(d: StrategyInput): Prepared {
     },
     lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R),
     macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd> }, scanned: rows.length,
-    vix: vixCol(d.vix), vixChg: { 1: vixCol(vixVsAvg(d.vix, 1)), 3: vixCol(vixVsAvg(d.vix, 3)), 5: vixCol(vixVsAvg(d.vix, 5)) },
+    vix: vixCol(d.vix), vixChg: Object.fromEntries(VIX_DAYS.map((n) => [n, vixCol(vixVsAvg(d.vix, n))])) as Record<VixDays, number[]>,
     vixAvailable: rows.length ? rows.filter((i) => Number.isFinite(d.vix?.[i] ?? NaN)).length / rows.length : 0,
     vixSource: d.vix_source ?? "VIX",
     vixFrom: (() => { const i = rows.find((r) => Number.isFinite(d.vix?.[r] ?? NaN)); return i === undefined ? null : d.date[i]; })(),
   };
-}
-
-/** RSI is back above `top` at row i after at least n K lines in a row at or below it (the low stretch ending). */
-function rsiStayed(p: Prepared, top: number, n: number, i: number): boolean {
-  if (i < 1 || !(p.rsi[i] > top)) return false;
-  return rsiRun(p, top, i - 1, n) >= n;
-}
-/** K lines in a row, up to row i, with RSI <= top (counting stops at `cap`). */
-function rsiRun(p: Prepared, top: number, i: number, cap = Infinity): number {
-  let k = 0;
-  while (k < cap && i - k >= 0 && p.rsi[i - k] <= top) k++;
-  return k;
-}
-
-/** The "stays low" part of the RSI condition at row i, in words. */
-function stayText(p: Prepared, top: number, n: number, i: number): string {
-  if (p.rsi[i] <= top) {
-    const k = rsiRun(p, top, i);
-    return `; ${k} K line${k === 1 ? "" : "s"} in a row ≤ ${top} (buy when it climbs back above ${top} after ≥ ${n})`;
-  }
-  const k = i ? rsiRun(p, top, i - 1) : 0;
-  return k ? `; back above ${top} after ${k} K line${k === 1 ? "" : "s"} ≤ ${top}${k >= n ? "" : ` (needs ≥ ${n})`}` : "";
 }
 
 /** Which conditions hold at chart row i (with the options' levels). */
@@ -194,7 +167,7 @@ export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<Cond
   const c = p.chart, px = o.bbPrice === "low" ? c.low[i] : c.close[i];
   return {
     bb: px < p.lower[o.bbK][i],
-    rsi: p.rsi[i] <= o.rsiLevel || (o.rsiStay !== null && rsiStayed(p, o.rsiStayTop, o.rsiStay, i)),
+    rsi: p.rsi[i] <= o.rsiLevel,
     macd: macdRows(p, o).signal[i] === -1,
     vix: p.vixChg[o.vixDays][i] >= o.vixRise,
   };
@@ -207,8 +180,7 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
     const d = ((o.bbPrice === "low" ? c.low[i] : c.close[i]) - p.lower[o.bbK][i]) / a;
     return `${o.bbPrice} ${Math.abs(d).toFixed(2)} ATR ${d >= 0 ? "above" : "below"} the band (20, ${o.bbK})`;
   }
-  if (k === "rsi") return `${p.rsi[i].toFixed(1)} (level ${o.rsiLevel})${o.rsiStay === null ? ""
-    : stayText(p, o.rsiStayTop, o.rsiStay, i)}`;
+  if (k === "rsi") return `${p.rsi[i].toFixed(1)} (level ${o.rsiLevel})`;
   if (k === "vix") {
     const v = p.vix[i], ch = p.vixChg[o.vixDays][i];
     if (!Number.isFinite(v)) return "no VIX data";
@@ -321,6 +293,8 @@ export interface StrategyResult {
   /** the latest completed K line */
   latest: { state: "qualified" | "closer" | "far"; date: string; conds: CondNow[]; target: number | null; stop: number | null };
   counts: Record<CondKey, number>;
+  /** the lowest RSI (14) in the range and its K line (null: none usable) - shows how close RSI came to the level */
+  rsiLow: { value: number; date: string } | null;
 }
 
 const MIN_EPISODES = 10;
@@ -468,7 +442,16 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     }
   }
   if (sellAll) settle();
-  if (o.sellOrder === "fifo") trades.splice(0, trades.length, ...fifoMatch(trades, c));
+  if (o.sellOrder === "fifo" || o.sellOrder === "fifo_cost") trades.splice(0, trades.length, ...fifoMatch(trades, c));
+  // FIFO, keep the profit: a sale of the oldest lot at a gain sells only the shares worth its cost (its take profit,
+  // stop or max hold alike); at a loss the whole lot goes
+  if (o.sellOrder === "fifo_cost") {
+    for (const t of trades) {
+      if (t.reason === "open" || !(t.exit_price > t.entry_price)) continue;
+      const sold = (t.entry_price * t.qty) / t.exit_price;
+      Object.assign(t, { kept: t.qty - sold, kept_basis: t.entry_price, kept_capital: 0, pnl: (t.exit_price - t.entry_price) * sold });
+    }
+  }
   return { trades, signals, skipped, pending };
 }
 
@@ -513,6 +496,8 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const { chosen, at, within, fires } = signalsOf(p, o);
   const counts = Object.fromEntries(COND_KEYS.map((k) => [k, at.filter((a, i) => i >= lo && i <= hi && c.usable[i] && a[k]).length])) as Record<CondKey, number>;
   const { trades, signals, skipped, pending } = bookTrades(c, o, fires, lo, hi);
+  let rsiLow: StrategyResult["rsiLow"] = null;
+  for (let i = lo; i <= hi; i++) if (c.usable[i] && (!rsiLow || p.rsi[i] < rsiLow.value)) rsiLow = { value: p.rsi[i], date: c.date[i] };
   const so ={ ...o, mode: "every" as const, sellAll: o.sellOrder === "all" };
   const q = (price: number) => qtyAt(o, price);
 
@@ -547,7 +532,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   // latest completed K line: which conditions hold, which are close
   const a = c.atr[last], px = o.bbPrice === "low" ? c.low[last] : c.close[last];
   const condNow: CondNow[] = chosen.map((k) => {
-    const near = k === "bb" ? px - p.lower[o.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5 || (o.rsiStay !== null && rsiRun(p, o.rsiStayTop, last, o.rsiStay) >= o.rsiStay)
+    const near = k === "bb" ? px - p.lower[o.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5
       : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise : false;
     return { key: k, met: at[last][k], recent: within(k, last), near, now: condValue(p, o, k, last) };
   });
@@ -569,7 +554,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const money = moneyOf(c, o, trades, lo, hi);
 
   const range = { start: c.date[lo], end: c.date[hi], k: hi - lo + 1, clipped: !!span && span.from < c.time[0], whole: !span };
-  return { options: o, chosen, signals, skipped, buys: signals - skipped, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped), latest, counts };
+  return { options: o, chosen, signals, skipped, buys: signals - skipped, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped), latest, counts, rsiLow };
 }
 
 function verdictOf(all: BtStats | null, halves: [BtStats | null, BtStats | null], o: StrategyOptions, nChosen: number,

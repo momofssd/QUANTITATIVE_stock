@@ -122,7 +122,7 @@ const COLS: Col[] = [
   { key: "buys", label: "Buys", title: "buys in the range (sold · still held at its end)", value: (s) => s.buys,
     cell: (s) => <>{s.buys.toLocaleString()}<small className="op-sub">{s.sold} sold · {s.held} held</small></> },
   { key: "win", label: "Win rate", better: "high", value: (s) => s.winRate,
-    title: `won / (won + lost): won = sold at a profit, lost = sold at a loss; a lot still held counts once it has been held ${WIN_WITHIN} K lines: won if its ${WIN_WITHIN}th close is above its buy price, lost if not`,
+    title: `won / (won + lost): won = sold at a profit, lost = sold at a loss; a lot still held is not counted for its first ${WIN_WITHIN} K lines, then won / lost by its unrealized profit at the range's last close`,
     cell: (s) => <>{s.winRate === null ? "—" : pct(s.winRate, 0)}<small className="op-sub">{s.won} won · {s.lost} lost</small></> },
   { key: "avg", label: "Avg return / trade", better: "high", title: "average return of the sold trades", value: (s) => s.avg,
     cell: (s) => <b className={cls(s.avg)}>{sp(s.avg)}</b> },

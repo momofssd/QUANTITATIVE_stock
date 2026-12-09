@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, RSI_STAYS, RSI_TOPS, type BbK, type CondKey, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, type BbK, type CondKey, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -21,7 +21,7 @@ export function spanText(tf: string, n: number): string {
 
 const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   bb: (o) => `the K line breaks below the lower Bollinger band (20, ${o.bbK}): SMA 20 − ${o.bbK} standard deviations`,
-  rsi: "RSI (14) at or below the level; optionally also when it turns back up after staying low (≤ 30 / 35 / 40) for several K lines in a row",
+  rsi: "RSI (14) on the close at or below the level",
   macd: (o) => `buy into bearish momentum when the MACD gap is relatively large: MACD (${MACD_SETS[o.macdSet].join(", ")}) signal line above the MACD line by a large standardised gap: the gap's z-score (vs the mean and standard deviation of the 252 K lines before this one) at or beyond the ${o.macdPct}th percentile of those K lines' bearish z-scores, with the histogram and MACD line still falling. One buy per bearish stretch (it ends when the MACD line crosses back above the signal line)`,
   vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
 };
@@ -48,19 +48,6 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
         <Seg label="RSI level" value={o.rsiLevel} onChange={(v) => set({ rsiLevel: v })}
           options={RSI_LEVELS.map((l) => [l, `≤ ${l}`] as [number, string])} />
       </span>
-      <span className="cs-prow">
-        <small>Or stays low</small>
-        <Seg label="Or RSI turns up after staying low for at least this many K lines" value={o.rsiStay} onChange={(v) => set({ rsiStay: v })}
-          options={[[null, "Off", "only RSI at or below the level"],
-            ...RSI_STAYS.map((n) => [n, `${n} K`, `also an entry when RSI climbs back above ${o.rsiStayTop} after at least ${n} K lines in a row at or below it`] as [number, string, string])]} />
-      </span>
-      {o.rsiStay !== null && (
-        <span className="cs-prow">
-          <small>Low = RSI</small>
-          <Seg label="RSI counts as low at or below" value={o.rsiStayTop} onChange={(v) => set({ rsiStayTop: v })}
-            options={RSI_TOPS.map((t) => [t, `≤ ${t}`, `low = RSI at or below ${t}; the buy comes when it closes back above ${t}`] as [number, string, string])} />
-        </span>
-      )}
     </span>
   );
   if (k === "vix") return (
@@ -68,11 +55,11 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
       <Seg label="VIX increase at least" value={o.vixRise} onChange={(v) => set({ vixRise: v })}
         options={[[10, "+10%"], [15, "+15%"], [20, "+20%"], [30, "+30%"]]} />
       <Seg label="Above the average of the previous K lines" value={o.vixDays} onChange={(v) => set({ vixDays: v })}
-        options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3", "vs the average VIX of the previous 3 K lines"], [5, "5", "vs the average VIX of the previous 5 K lines"]]} />
+        options={[[1, "1 K line", "vs the previous K line's VIX"], [3, "3", "vs the average VIX of the previous 3 K lines"], [5, "5", "vs the average VIX of the previous 5 K lines"], [7, "7", "vs the average VIX of the previous 7 K lines"]]} />
     </span>
   );
   return (
-    <span className="cs-params cs-params-rows cs-stack">
+    <span className="cs-params cs-params-rows">
       <span className="cs-prow">
         <small>MACD</small>
         <Seg label="Which MACD" value={o.macdSet} onChange={(v) => set({ macdSet: v })}
@@ -139,6 +126,8 @@ interface Props {
   timeframe: string;
   /** K lines where each condition held in the tested history (shown on the cards) */
   counts?: Record<CondKey, number> | null;
+  /** the lowest RSI (14) in the backtest's date range */
+  rsiLow?: { value: number; date: string } | null;
   vix?: VixNote | null;
   /** more links beside "Turn all on" / "Reset" */
   headExtra?: ReactNode;
@@ -146,7 +135,7 @@ interface Props {
   sizing?: ReactNode;
 }
 
-export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra, sizing }: Props) {
+export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, vix, headExtra, sizing }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
@@ -184,7 +173,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
             <label className="cs-cond-h" title={(() => { const d = DESC[k]; return typeof d === "function" ? d(o) : d; })()}>
               <input type="checkbox" checked={o.conds[k]} onChange={() => toggle(k)} />
               <b>{COND_LABEL[k]}</b>
-              {counts && <small className="cs-count" title="K lines of this history where the condition held">{counts[k].toLocaleString()} K line{counts[k] === 1 ? "" : "s"}</small>}
+              {counts && <small className="cs-count" title="K lines in the chart's date range where the condition held (with its current level)">{counts[k].toLocaleString()} K line{counts[k] === 1 ? "" : "s"}</small>}
             </label>
             {k === "vix" && vix && (vix.from === null ? (
               <span className="cs-range-w">No VIX data for this history ({vix.source} unavailable): run it again later.</span>
@@ -192,6 +181,10 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
               <span className="cs-range-w">{vix.source} only from {vix.from} ({Math.round(vix.available * 100)}% of this history): earlier K lines can't meet this condition.</span>
             ))}
             <CondParam k={k} o={o} set={set} />
+            {k === "rsi" && rsiLow && (
+              <small className="cs-note">RSI (14) on the close; lowest in the date range: <b>{rsiLow.value.toFixed(1)}</b> on {rsiLow.date}
+                {rsiLow.value > o.rsiLevel ? ` - never at or below ${o.rsiLevel}` : ""}</small>
+            )}
           </div>
         ))}
       </div>
@@ -221,12 +214,14 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
           </Ctl>
         )}
         <Ctl label="When a sell level is hit, sell">
-          <Seg label="Which lot a sell sells" value={o.sellOrder} onChange={(v) => set({ sellOrder: v })} options={[
+          <Seg label="Which lot a sell sells" className="seg-grid seg-grid-3" value={o.sellOrder} onChange={(v) => set({ sellOrder: v })} options={[
+            // row 1: each lot sold by its own levels; row 2: the oldest lot (FIFO), or everything held
             ["own", "That lot", "each lot is sold by its own take profit, stop and max hold"],
+            ["cost", "Lot: cost, keep profit", "that lot only (its own take profit): sells just the shares worth what the lot cost (the money comes back) and keeps the rest - the profit - held to the end with no sell level; its stop or max hold still sells the whole lot"],
+            ["profit", "Lot: profit, keep cost", "that lot only (its own take profit): sells just the shares worth the lot's gain (the profit is taken in cash) and keeps shares worth what the lot cost, held to the end with no sell level; its stop or max hold still sells the whole lot"],
             ["fifo", "Oldest (FIFO)", "first in, first out: when any lot's take profit, stop or max hold is hit, the oldest lot held is sold at that price; the lot whose level fired stays held"],
-            ["all", "Everything", "when any lot's take profit, stop or max hold is hit, every lot held is sold at that price; the next buy starts a new position"],
-            ["cost", "Cost, keep profit", "like That lot, but its take profit sells only the shares worth what the lot cost (the money comes back) and keeps the rest - the profit - held to the end with no sell level; a stop or max hold still sells the whole lot"],
-            ["profit", "Profit, keep cost", "like That lot, but its take profit sells only the shares worth the lot's gain (the profit is taken in cash) and keeps shares worth what the lot cost, held to the end with no sell level; a stop or max hold still sells the whole lot"]]} />
+            ["fifo_cost", "FIFO: cost, keep profit", "first in, first out, and when the oldest lot is sold at a gain (by any lot's take profit, stop or max hold) only the shares worth what it cost are sold; the rest - the profit - is kept, held to the end with no sell level. At a loss the whole lot is sold"],
+            ["all", "Everything", "when any lot's take profit, stop or max hold is hit, every lot held is sold at that price; the next buy starts a new position"]]} />
         </Ctl>
         {!sizing && (
           <Ctl label="Max lots held">

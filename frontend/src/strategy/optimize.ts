@@ -2,7 +2,7 @@
  * Optimization: searches the entry conditions and the exits together for the combination with the highest ROI on
  * capital used (total profit, sold + held, / the most money tied up at once); ties: the higher total profit.
  *
- * Kept as the user set them: the RSI "stays low" option, buy at, the size of each buy, max lots held and the selling
+ * Kept as the user set them: buy at, the size of each buy, max lots held and the selling
  * order. Searched:
  *   entry  which conditions are on (any of the 15 non-empty sets) and how they combine (any one / all within
  *          1, 3, 5 or 10 K lines); each condition's levels - Bollinger width x price, RSI level, MACD set x percentile,
@@ -23,7 +23,7 @@
  * check period; its result there is shown beside it. A history too short for that (e.g. intraday) is split 70 / 30. Each period is simulated as if it ended at its own last K line (lots still held then are valued at
  * that close), so the search cannot peek into the check period.
  */
-import { bookTrades, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, spanRows, BB_KS, type CondKey, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { bookTrades, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
 /** take profits tried: always one (the search never leaves a lot without a take profit) */
@@ -32,7 +32,7 @@ export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
 export const OPT_WINDOWS = [1, 3, 5, 10];
 /** the check period: the last this many months; the search period: this many years before it */
-export const CHECK_MONTHS = 12;
+export const CHECK_MONTHS = 24;
 export const SEARCH_YEARS = 5;
 /** a history too short for those: the search period is this share of it */
 export const SEARCH_SHARE = 0.7;
@@ -109,7 +109,7 @@ const LEVELS: Record<CondKey, Partial<StrategyOptions>[]> = {
   bb: BB_KS.flatMap((bbK) => (["low", "close"] as const).map((bbPrice) => ({ bbK, bbPrice }))),
   rsi: RSI_LEVELS.map((rsiLevel) => ({ rsiLevel })),
   macd: MACD_SET_KEYS.flatMap((macdSet) => MACD_PCTS.map((macdPct) => ({ macdSet, macdPct }))),
-  vix: [10, 15, 20, 30].flatMap((vixRise) => ([1, 3, 5] as const).map((vixDays) => ({ vixRise, vixDays }))),
+  vix: [10, 15, 20, 30].flatMap((vixRise) => VIX_DAYS.map((vixDays) => ({ vixRise, vixDays }))),
 };
 
 /** Score of each candidate among `xs`: its percentile rank by ROI (0 worst .. 1 best; ties broken by total profit);
@@ -182,7 +182,7 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     if (n > 1) for (const window of OPT_WINDOWS) sets.push({ ...base, conds, combine: "all", window });
   }
   const stage1 = best(sets, keepEntries);
-  const total1 = sets.length, est = total1 + keepEntries * 2 * 38 + keepEntries * grid.length;
+  const total1 = sets.length, est = total1 + keepEntries * 2 * Object.values(LEVELS).reduce((s, l) => s + l.length, 0) + keepEntries * grid.length;
   progress?.(total1 / est);
 
   // 2. each checked condition's levels in turn, the others held, two passes

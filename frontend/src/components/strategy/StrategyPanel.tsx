@@ -146,7 +146,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         {p && !matches && (
           <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Back Test to test the chart's symbol and interval.</div>
         )}
-        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null}
+        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null}
           vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} />
       </div>
     </section>
@@ -305,7 +305,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           close completes it. With "All checked conditions must be met" on, an entry needs every checked condition on the same K
           line (or within the chosen last K lines, at least one on the signal K line); off, any one checked condition is
           enough. Each buy is its own lot of {o.sizeBy === "dollars" ? `${sizeText(o)} (fractional shares: ${sizeText(o)} / buy price)` : sizeText(o)}, with its own take profit, stop and max hold, sold as soon as its
-          own condition is met - several lots can be held at once.{o.sellOrder === "fifo" && <> First in, first out is on: the sells
+          own condition is met - several lots can be held at once.{(o.sellOrder === "fifo" || o.sellOrder === "fifo_cost") && <> First in, first out is on: the sells
           happen at the same K lines and prices, but each sells the oldest lot held, so the lot whose level fired stays held and
           takes over a sell level still waiting.</>}{o.sellOrder === "all" && <> Sell everything is on: the first take profit, stop
           or max hold hit by any lot held sells every lot held, at that K line and price (a lot bought at that K line's open is
@@ -314,7 +314,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           the cost is on: a take profit sells only the shares worth what the lot cost (cost / take profit price, fractional
           shares) and keeps the rest, held to the range's end with no sell level; the kept shares tie up no money, since
           their cost came back. Their profit is counted at the average cost (the lot's buy price): the shares sold count as
-          sold, the kept ones as held. A stop or max hold still sells the whole lot.</>}{o.sellOrder === "profit" && <> Sell
+          sold, the kept ones as held. A stop or max hold still sells the whole lot.</>}{o.sellOrder === "fifo_cost" && <> Keep
+          the profit is on: when the oldest lot is sold at a gain (whichever lot's take profit, stop or max hold fired), only
+          the shares worth what it cost are sold (cost / sell price, fractional shares) and the rest are kept, held to the
+          range's end with no sell level and tying up no money; at a loss or no gain the whole lot is sold.</>}{o.sellOrder === "profit" && <> Sell
           the profit is on: a take profit sells only the shares worth the lot's gain (gain / take profit price, fractional
           shares) - the whole gain is realized - and keeps shares worth what the lot cost, held to the range's end with no
           sell level. The kept shares carry the lot's cost (counted at the take profit price) and keep that money tied up.
@@ -454,7 +457,7 @@ function HeldLots({ r, dates }: { r: StrategyResult; dates: string[] }) {
         average cost <b>{price(m.cost / m.shares)}</b> a share ·
         unrealized <b className={cls(m.unrealized)}>{usd(m.unrealized)}</b> (<span className={cls(m.unrealized)}>{sp(m.unrealized / m.cost, 2)}</span>)
       </div>
-      {r.options.sellOrder === "fifo" && <p className="bt-summary">First in, first out: the take profit, cut loss and max hold shown are the sell
+      {(r.options.sellOrder === "fifo" || r.options.sellOrder === "fifo_cost") && <p className="bt-summary">First in, first out: the take profit, cut loss and max hold shown are the sell
         levels still waiting, paired oldest with oldest - whichever is hit first sells the oldest lot (#1).</p>}
       {r.options.sellOrder === "all" && <p className="bt-summary">Sell everything: whichever of these take profits, cut losses
         or max holds is hit first sells every lot held, at that price.</p>}

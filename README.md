@@ -33,9 +33,9 @@ candles.
 | Entry condition | Holds when |
 |---|---|
 | Breaks the lower Bollinger band | the candle's low (or close) is below the lower band, 2 / 2.5 / 3 standard deviations below SMA 20 |
-| RSI reaches the level | RSI (14) is at or below 15 / 20 / 25 / 30; optionally also when RSI turns back up after staying low: it closes back above 30 / 35 / 40 after at least 5 / 7 / 10 candles in a row at or below it (a slow dip ending, even one that never reached the level); one entry per low stretch (off by default) |
+| RSI reaches the level | RSI (14) on the close is at or below 15 / 20 / 25 / 30 / 35 / 40 |
 | MACD bearish gap | buy into bearish momentum when the MACD gap is relatively large. Choose the MACD (5, 13, 4 · 7, 21, 5 · 8, 21, 5 · 12, 26, 9) and the percentile (80 / 85 / 90 / 95). The gap is the histogram, standardised as a z-score against the mean and standard deviation of the 252 candles before the current one (never the current one); an entry needs the signal line above the MACD line (histogram below 0) with the z-score at or beyond that percentile of those candles' bearish z-scores, and the histogram and MACD line still falling. One buy per bearish stretch; it ends when the MACD line crosses back above the signal line. While the condition is shown, the MACD pane draws the z-score (bars), the entry threshold (dotted) and the entries (arrows) |
-| VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 candles (default +20% above the 5-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
+| VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 / 7 candles (default +20% above the 5-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
 
 Combine them as "all must be met" (optionally within the last N candles) or "any one is enough".
 
@@ -72,17 +72,22 @@ buy with its levels.
 
 **Exits and sizing**
 
-- **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop, and a max hold (or none).
+- **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop (0.5–6 ATR in steps of 0.5), and a max hold (or none).
+- **Defaults (and Reset):** all four conditions on, any one is enough; Bollinger 2.5 SD on the close; RSI ≤ 30; MACD
+  7/21/5 P95; VIX +20% vs the 5-candle average; take profit +3.5 ATR, max hold indefinite, stop 6 ATR; $100 each buy,
+  no max lots; sell the oldest lot first (FIFO); buy at the signal close.
 - **Size of each buy:** a fixed number of shares, or a fixed dollar amount (fractional shares). You can also cap the
   number of lots held at once.
-- **When a sell level is hit, sell:** that lot only, the oldest lot first (FIFO), everything held, **cost, keep profit**: like
+- **When a sell level is hit, sell:** that lot only, the oldest lot first (FIFO), everything held, **Lot: cost, keep profit** (that lot only): like
   "that lot", but a take profit sells only the shares worth what the lot cost (cost / take profit price, fractional
   shares) and keeps the rest held to the end with no sell level. The kept shares tie up no money (their cost came
   back), so they do not count toward peak capital; their profit is counted at the lot's buy price (sold part =
-  realized, kept part = held). A stop or max hold still sells the whole lot. Or **profit, keep cost**: the mirror - a
+  realized, kept part = held). A stop or max hold still sells the whole lot. Or **Lot: profit, keep cost** (that lot only): the mirror - a
   take profit sells only the shares worth the lot's gain (gain / take profit price), so the whole gain is realized, and
   keeps shares worth what the lot cost, held to the end with no sell level. Those kept shares are counted at the take
-  profit price and keep the lot's cost tied up (peak capital).
+  profit price and keep the lot's cost tied up (peak capital). Or **FIFO: cost, keep profit**: first in, first out, and
+  when the oldest lot is sold at a gain (by any lot's take profit, stop or max hold) only the shares worth what it cost
+  are sold; the rest is kept, held to the end with no sell level and tying up no money. At a loss the whole lot is sold.
 
 **Results**
 
@@ -110,13 +115,13 @@ capital used: total profit (sold + still held) ÷ the most money tied up at once
 - **What it searches:**
   - which conditions are on (any of the 15 sets) and how they combine (any one, or all within 1 / 3 / 5 / 10 candles);
   - each condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles;
-  - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–3 ATR)
-    × max hold (5 / 10 / 20 / 40 candles or indefinite), 490 exits - in **Regular** mode.
+  - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–6 ATR)
+    × max hold (5 / 10 / 20 / 40 candles or indefinite), 910 exits - in **Regular** mode.
   - **Long-term** mode (the Regular / Long-term switch next to the Optimization button): no take profit and max hold
-    indefinite, × stop (none, 0.5–3 ATR) - 7 exits; with no stop a lot is never sold, held to the end. It carries the
+    indefinite, × stop (none, 0.5–6 ATR) - 13 exits; with no stop a lot is never sold, held to the end. It carries the
     best 10 entries (not 3) through the stages, since it has so few exits. The switch is saved with the settings; a
     result from the other mode shows as out of date.
-- **What it keeps as you set it:** the RSI "stays low" option, buy at, the size of each buy, the max lots held and the
+- **What it keeps as you set it:** buy at, the size of each buy, the max lots held and the
   selling order.
 - **How it searches:** trying every combination would take millions of simulations, so it works in stages:
   1. condition sets × how they combine, at your current levels and exit;
@@ -126,7 +131,7 @@ capital used: total profit (sold + still held) ÷ the most money tied up at once
   That is about 1,500 simulations, a few seconds in the browser.
 - **Ranking:** by ROI on capital used in the search part. A candidate with fewer than 10 buys in the search part is
   ranked last.
-- **Honesty check:** the history is split in time. The check period is the last year up to the end of the
+- **Honesty check:** the history is split in time. The check period is the last 2 years up to the end of the
   chart's selected range (usually today). The search period is the 5 years before that, taken from the loaded history
   whatever range the chart shows. The search never sees the check period; the table shows what each combination did
   there and where the pick ranks. A history too short for this (e.g. intraday) is split 70% search / 30% check
@@ -147,8 +152,8 @@ Guarded against:
 - **Luck.** The 95% interval of the average return is bootstrapped by episode, and it must stay above zero.
 - **A rule that only works because the stock went up.** The rule must beat buying on random candles with the same
   exits, over the whole range and in each half of it.
-- **Picking the best of many combinations.** The optimization searches the 5 years before the last year only, and
-  shows that year, which it never saw.
+- **Picking the best of many combinations.** The optimization searches the 5 years before the last 2 years only, and
+  shows those 2 years, which it never saw.
 - **Too many knobs.** Indicator lengths (BB 20, RSI 14, ATR 14) are fixed, and each level has only a
   few choices.
 

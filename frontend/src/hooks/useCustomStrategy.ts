@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_STAYS, RSI_TOPS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -41,10 +41,14 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (!MACD_SET_KEYS.includes(o.macdSet)) o.macdSet = DEFAULT_STRATEGY.macdSet;
   if (!MACD_PCTS.includes(o.macdPct)) o.macdPct = DEFAULT_STRATEGY.macdPct;
   if (!BB_KS.includes(o.bbK)) o.bbK = DEFAULT_STRATEGY.bbK;
-  if (o.rsiStay !== null && !RSI_STAYS.includes(o.rsiStay)) o.rsiStay = DEFAULT_STRATEGY.rsiStay;
-  if (!RSI_TOPS.includes(o.rsiStayTop)) o.rsiStayTop = DEFAULT_STRATEGY.rsiStayTop;
-  if (!["own", "fifo", "all", "cost", "profit"].includes(o.sellOrder)) o.sellOrder = DEFAULT_STRATEGY.sellOrder;
+  // settings saved by an older version: the RSI "stays low" option was removed
+  for (const k of ["rsiStay", "rsiStayTop"]) delete old[k];
+  if (!RSI_LEVELS.includes(o.rsiLevel)) o.rsiLevel = DEFAULT_STRATEGY.rsiLevel;
+  if (!VIX_DAYS.includes(o.vixDays)) o.vixDays = DEFAULT_STRATEGY.vixDays;
+  if (!["own", "fifo", "all", "cost", "profit", "fifo_cost"].includes(o.sellOrder)) o.sellOrder = DEFAULT_STRATEGY.sellOrder;
   if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
+  // settings saved by an older version: the Optimization's "best edge" ranking was removed
+  delete old.optRank;
   return o;
 }
 

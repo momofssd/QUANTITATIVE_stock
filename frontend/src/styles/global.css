@@ -188,8 +188,10 @@ button:disabled { cursor: not-allowed; }
 .seg-sm button { padding: 0 9px; font-size: 12px; }
 /* many buttons: two full rows of equal cells (1px lines between them); the odd one out - "Indefinite" last, "None"
    first - takes both rows, so no cell is left empty */
+.cs-note { display: block; margin-top: 4px; font-size: 10.5px; color: var(--ink-3); }
 .seg.seg-grid, .strat-side .bt-ctl .seg.seg-grid { display: grid; gap: 1px; background: #d5d5d5; }
 .seg.seg-grid-end { grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(0, 1.5fr); }
+.seg.seg-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .seg.seg-grid-start { grid-template-columns: minmax(0, 1.5fr) repeat(6, minmax(0, 1fr)); }
 .seg.seg-grid button, .strat-side .bt-ctl .seg.seg-grid button { border: 0; min-width: 0; padding: 0 2px; }
 .seg.seg-grid-end button:last-child, .strat-side .bt-ctl .seg.seg-grid-end button:last-child { grid-column: 8; grid-row: 1 / span 2; height: auto; }
@@ -624,8 +626,10 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 /* ---- entry condition cards */
 .cs-head { display: flex; align-items: baseline; gap: 14px; margin: 0 0 6px; }
 .cs-head > span { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--ink-2); margin-right: auto; }
-.cs-conds { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin: 0 0 12px; }
-.cs-cond { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--radius); background: #fff; opacity: .72; transition: border-color .12s, background .12s, opacity .12s; }
+/* one card per condition, side by side across the width (two per row on narrow screens) */
+.cs-conds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 12px; }
+@media (max-width: 1000px) { .cs-conds { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cs-cond { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--radius); background: #fff; opacity: .72; transition: border-color .12s, background .12s, opacity .12s; }
 .cs-cond.on { opacity: 1; border-color: var(--green); background: var(--green-tint); box-shadow: inset 3px 0 0 var(--green); }
 .cs-cond-h { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
 .cs-cond-h b { color: var(--ink); }
@@ -658,12 +662,12 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 .cs-prow { display: flex; align-items: center; gap: 8px; }
 .cs-prow > small { width: 58px; flex: none; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
 .cs-cond .seg button { white-space: nowrap; }
-/* a card whose choices are too wide beside their label: the label above, the buttons spread over the card's width */
-.cs-stack { align-self: stretch; gap: 8px; }
-.cs-stack .cs-prow { flex-direction: column; align-items: stretch; gap: 3px; }
-.cs-stack .cs-prow > small { width: auto; }
-.cs-stack .seg { display: flex; align-self: stretch; }
-.cs-stack .seg button { flex: 1 1 0; padding: 0 4px; min-width: 0; }
+/* every card: each setting's caption above its buttons, the buttons spread evenly over the card's width */
+.cs-cond .cs-params { align-self: stretch; flex-direction: column; align-items: stretch; gap: 8px; }
+.cs-cond .cs-prow { flex-direction: column; align-items: stretch; gap: 3px; }
+.cs-cond .cs-prow > small { width: auto; }
+.cs-cond .seg { display: flex; align-self: stretch; }
+.cs-cond .seg button { flex: 1 1 0; padding: 0 4px; min-width: 0; }
 
 /* optimal simulation */
 .op-box { margin: 0 0 14px; padding: 10px 12px 12px; border: 1px solid var(--rule); border-radius: var(--radius); background: #fcfcfd; }

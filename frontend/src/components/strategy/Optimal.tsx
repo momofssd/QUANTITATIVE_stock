@@ -71,8 +71,8 @@ const sortValue = (x: Candidate, k: SortKey): number => {
   const [period, f] = k.split(".") as ["search" | "check", "buys" | "avg" | "profit" | "roi"];
   return x[period][f] ?? -Infinity;
 };
-/** "1 year" / "6 months" */
-const checkText = CHECK_MONTHS % 12 === 0 ? `${CHECK_MONTHS / 12} year${CHECK_MONTHS === 12 ? "" : "s"}` : `${CHECK_MONTHS} months`;
+/** "2 years" / "1 year" / "6 months" */
+const checkText = CHECK_MONTHS % 12 === 0 ? `${CHECK_MONTHS / 12} year${CHECK_MONTHS / 12 === 1 ? "" : "s"}` : `${CHECK_MONTHS} months`;
 
 export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
   const n = r.ranked.length, pick = r.ranked[0] && r.ranked[0].score >= 0 ? r.ranked[0] : null;
@@ -174,7 +174,7 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
           ? <> every stop ({OPT_STOPS.map((s) => (s === null ? "none" : `${s} ATR`)).join(" / ")}) with no take profit and max hold
             indefinite (long term: a lot is sold only by its stop; with no stop it is held to the end).</>
           : <> every take profit (always one: +1 to +10 ATR) × stop × max hold.</>} Ranked: by ROI on capital used in the search period (ties: total profit);
-        fewer than {MIN_BUYS} buys in the search period are ranked last. Kept as you set them: the RSI "stays low" option, buy at,
+        fewer than {MIN_BUYS} buys in the search period are ranked last. Kept as you set them: buy at,
         the size of each buy, max lots held and the selling order. Average return counts every buy: sold at its sell, still
         held at the period's last close. Each period starts with nothing held and is simulated as if it ended at its own
         last K line. Searching this many combinations on one history flatters the best one - trust it only if it also does
