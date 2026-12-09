@@ -15,7 +15,7 @@ export interface EquityCurve { time: number[]; strategy: number[]; hold: number[
 
 export function Seg<T extends string | number | boolean | null>({ value, options, onChange, label, className }: {
   value: T; options: [T, string, string?][]; onChange: (v: T) => void; label: string;
-  /** "seg-wrap": the buttons wrap onto two rows */
+  /** "seg-grid seg-grid-end" / "seg-grid seg-grid-start": two rows of buttons, the last / first one taking both rows */
   className?: string;
 }) {
   return (

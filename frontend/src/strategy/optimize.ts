@@ -28,7 +28,7 @@ import type { Bars } from "./simulate";
 
 /** take profits tried: always one (the search never leaves a lot without a take profit) */
 export const OPT_TARGETS: number[] = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10];
-export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3];
+export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6];
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
 export const OPT_WINDOWS = [1, 3, 5, 10];
 /** the check period: the last this many months; the search period: this many years before it */

@@ -198,7 +198,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
 
       <div className="bt-bar">
         <Ctl label="Take profit, each lot">
-          <Seg<number | null> label="Target" className="seg-wrap" value={o.target} onChange={(v) => set({ target: v })}
+          <Seg<number | null> label="Target" className="seg-grid seg-grid-end" value={o.target} onChange={(v) => set({ target: v })}
             options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [2.5, "+2.5"], [3, "+3"], [3.5, "+3.5"], [4, "+4"], [4.5, "+4.5"], [5, "+5"],
               [6, "+6"], [7, "+7"], [8, "+8"], [9, "+9"], [10, "+10"],
               [null, "Indefinite", "no take profit: a lot is sold only by its stop or max hold; otherwise it is still held"]]} />
@@ -212,8 +212,8 @@ export function StrategySettings({ o, setOpts, timeframe, counts, vix, headExtra
             ]} />
         </Ctl>
         <Ctl label="Stop, each lot">
-          <Seg label="Stop loss" value={o.stop} onChange={(v) => set({ stop: v })}
-            options={[[null, "None"], [0.5, "0.5 ATR"], [1, "1"], [1.5, "1.5"], [2, "2"], [2.5, "2.5"], [3, "3"]]} />
+          <Seg label="Stop loss" className="seg-grid seg-grid-start" value={o.stop} onChange={(v) => set({ stop: v })}
+            options={[[null, "None"], [0.5, "0.5 ATR"], [1, "1"], [1.5, "1.5"], [2, "2"], [2.5, "2.5"], [3, "3"], [3.5, "3.5"], [4, "4"], [4.5, "4.5"], [5, "5"], [5.5, "5.5"], [6, "6"]]} />
         </Ctl>
         {sizing ? <Ctl label="Each buy · budget">{sizing}</Ctl> : (
           <Ctl label="Each buy">
