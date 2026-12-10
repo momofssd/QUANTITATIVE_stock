@@ -24,6 +24,21 @@ with SPY and QQQ.
   Pre- and post-market candles are optional.
 - Overlays: three SMAs, two EMAs, Bollinger Bands (20, 2.5) and VWAP. Panes below the chart: VIX, RSI (14), MACD and
   volume. Every length is adjustable.
+- Intraday intervals (1 min to 1 hour):
+  - A dashed divider marks the start of each trading day, in every pane, and the time axis names the day ("Wed 12/9").
+  - A dashed "Prev close" line shows the previous trading day's close (the official daily close when loaded).
+  - With Extended hours on, pre-market and after-hours candles are lightly shaded.
+  - The VIX line is hidden: it is a daily close, so intraday it would only be a flat line with a step each day. Its
+    value stays in the legend.
+- Fibonacci drawing (toolbar: Off / Retracement / Extension / Both, and the swing size 2 / 3 / 5 ATR). It is a
+  drawing only: it needs no backtest and the strategy never uses it. The swings come from a ZigZag on the chart's
+  candles (a swing high or low is confirmed once price reverses that many ATR (14) from it):
+  - Retracement: the latest up-leg (swing low → highest high since) with its 38.2 / 50 / 61.8 / 78.6% levels.
+  - Extension: the latest completed down-leg (swing high → swing low) with its 127.2 / 161.8 / 200% levels below
+    that low.
+  - Each swing is drawn as a solid line with labelled swing points. Its 0% / 100% ends and levels run to the latest
+    candle and are named on the price axis (Fib … purple, Ext … orange). A line or point both swings share is drawn
+    once, with both names.
 
 ### Strategy backtest (below the chart)
 
@@ -32,12 +47,26 @@ candles.
 
 | Entry condition | Holds when |
 |---|---|
-| Breaks the lower Bollinger band | the candle's low (or close) is below the lower band, 2 / 2.5 / 3 standard deviations below SMA 20 |
+| Breaks the lower Bollinger band | the candle's low (or close) is below the lower band, 2 / 2.5 / 3 standard deviations below SMA 20. While the condition is checked, the chart's Bollinger band uses the same band (20, the chosen width); your own Bollinger setting comes back when it is unchecked |
 | RSI reaches the level | RSI (14) on the close is at or below 15 / 20 / 25 / 30 / 35 / 40 |
 | MACD bearish gap | buy into bearish momentum when the MACD gap is relatively large. Choose the MACD (5, 13, 4 · 7, 21, 5 · 8, 21, 5 · 12, 26, 9) and the percentile (80 / 85 / 90 / 95). The gap is the histogram, standardised as a z-score against the mean and standard deviation of the 252 candles before the current one (never the current one); an entry needs the signal line above the MACD line (histogram below 0) with the z-score at or beyond that percentile of those candles' bearish z-scores, and the histogram and MACD line still falling. One buy per bearish stretch; it ends when the MACD line crosses back above the signal line. While the condition is shown, the MACD pane draws the z-score (bars), the entry threshold (dotted) and the entries (arrows) |
-| VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 / 7 candles (default +20% above the 5-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
+| VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 / 7 candles (default +30% above the 7-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
 
 Combine them as "all must be met" (optionally within the last N candles) or "any one is enough".
+
+**Win rate on each card.** After a backtest, every checked condition's card shows its win rate. It counts each
+candle in the date range where that condition held, judged as if bought there (at your "Buy at" price; levels in
+ATR (14) of that candle, from the buy price):
+
+- **Won** if the price reaches +3.5 ATR within 20 candles, or the lot's own take profit sells it at a profit (your
+  stop and max hold apply).
+- **Otherwise won** only if it never drops below −2 ATR within 20 candles **and** never below −5 ATR within 60.
+- **Otherwise lost**, as of the latest candle.
+- **Open** (not counted) while there is too little history after it to tell.
+
+Hover the rate for how many won each way. Below it, **Avg return** is the average return of the same candles, each as
+a lot with your take profit, stop and max hold on its own: sold at its sell, or valued at the latest close if still
+held (without trading costs).
 
 **How the signals decide an entry**
 
@@ -74,10 +103,23 @@ buy with its levels.
 
 - **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop (0.5–6 ATR in steps of 0.5), and a max hold (or none).
 - **Defaults (and Reset):** all four conditions on, any one is enough; Bollinger 2.5 SD on the close; RSI ≤ 30; MACD
-  7/21/5 P95; VIX +20% vs the 5-candle average; take profit +3.5 ATR, max hold indefinite, stop 6 ATR; $100 each buy,
-  no max lots; sell the oldest lot first (FIFO); buy at the signal close.
+  7/21/5 P95; VIX +30% vs the 7-candle average; take profit +3.5 ATR, max hold indefinite, stop 6 ATR; $100 each buy,
+  no max lots; size by win rate on; sell FIFO: cost, keep profit (the oldest lot; at a gain only its cost);
+  buy at the signal close.
 - **Size of each buy:** a fixed number of shares, or a fixed dollar amount (fractional shares). You can also cap the
   number of lots held at once.
+- **Size by win rate (on by default):** the checked cards are ranked by their win rate (the card win rule above).
+  The best card's buys get 1.5 times the amount, then 1 time, 0.5, and the worst card's 0.25 ($150 / $100 / $50 /
+  $25 on $100). With fewer cards the ranks spread over the same steps (2 cards: 1.5 / 0.25; 1 card: always 1).
+  - The rate comes from the whole loaded history, not just the date range. Each buy counts only the K lines whose
+    outcome was already settled at that buy, so the backtest never sizes a buy with results from after it.
+  - A card with fewer than 5 settled K lines ranks last. Ties share the better rank.
+  - A buy fired by several cards takes the best of their shares. With "all checked conditions must be met" every
+    buy is fired by all cards, so it is always 100%.
+  - In Shares mode the size is rounded to whole shares (at least 1).
+  - Hover a buy to see what it spent ("Bought $100.00 · 0.145 shares at 689.81") and why ("1× $100 · BB ranks
+    2nd of 4 by win rate (85% of 66 settled K lines)").
+  - The Optimization still compares exits with equal-size buys.
 - **When a sell level is hit, sell:** that lot only, the oldest lot first (FIFO), everything held, **Lot: cost, keep profit** (that lot only): like
   "that lot", but a take profit sells only the shares worth what the lot cost (cost / take profit price, fractional
   shares) and keeps the rest held to the end with no sell level. The kept shares tie up no money (their cost came
@@ -140,6 +182,26 @@ capital used: total profit (sold + still held) ÷ the most money tied up at once
   into the backtest, so its results, the Results card and the buys / sells on the chart update straight away.
   **Undo** puts your previous settings back; **Apply** on any other row loads that one instead.
 
+**Optimization · Win rate goal**
+
+Choose **Win rate** on the Regular / Long-term / Win rate switch to give the optimization a different goal: the best
+level of each entry card by that card's win rate (the rule above, with your exits).
+
+- **Each card on its own:** every level of the card is judged on the search period:
+  - Bollinger: 3 widths × low / close;
+  - RSI: 6 levels;
+  - MACD: 4 sets × 4 percentiles;
+  - VIX: 4 rises × 4 lengths.
+- **The best level wins:** ties go to more candles judged. Levels with fewer than 10 candles judged don't count.
+- **The 70% bar:** the card is turned on with its best level only if that wins **70% or more** in the search period.
+  Otherwise it is turned off.
+- **What it keeps as you set it:** exits, how the conditions combine, and everything else.
+- **Same periods as above:** the search and check periods are the same. The table shows each card's best level with
+  its win rate and average return in both periods. A card that is on but falls below 70% in the check period is
+  marked. "Show every level tried" lists all the levels.
+- **Loaded automatically:** the cards found are loaded into the backtest (Undo puts yours back). If no card reaches
+  70%, nothing changes.
+
 **Overfitting: what is guarded against and what isn't**
 
 The manual backtest fits nothing: you choose the rules and the code only applies them. A backtest can still be
@@ -200,13 +262,22 @@ Runs your strategy on several tickers at once, to find the ones it works best on
   again.
 - **Strategy:** the strategy backtest's own entry conditions and exits, shared between the two pages. A change on
   either page, or an Optimization loading its pick, applies to both; the benchmark re-runs when its page is shown.
-- **Same budget:** every approach gets $10,000. Your strategy buys $100 at each signal (so at most 100 lots are held;
-  a signal while the budget is all invested is skipped). The lump sum buys $10,000 at the range's first close. Weekly
-  DCA buys $10,000 ÷ the range's weeks at each week's first close. Cash not invested earns nothing. After the ticker
+- **Same budget:** set under "Each buy · max budget": a buy in Dollars ($100 by default) or Shares (10 by default),
+  and a $10,000 max budget; all saved. Your strategy buys that at each signal; with "Size by win rate" on (shared with
+  Live Charts) each buy is 1.5 / 1 / 0.5 / 0.25 times it by its entry card's win-rate rank ($150 / $100 / $50 / $25,
+  or 15 / 10 / 5 / 3 shares: whole shares, at least 1), each ticker ranking its cards on its own history. Your strategy's max budget moves with its trading: it starts at the
+  amount you enter and grows by the profit it realizes (losses take it down). At each buy, a buy that would take the
+  money tied up in lots held (at cost, as "Peak capital" counts it) past the budget at that moment is skipped. The
+  budget table shows where it ended ("budget $10,000 → $10,710"). The lump sum and weekly DCA keep the starting budget:
+  the lump sum buys it at the range's first close, weekly DCA buys it ÷ the range's weeks at each week's first close. Cash
+  not invested earns nothing. After the ticker
   tables, one budget table per date range shows, for each ticker, one row per approach: profit (and % of the budget),
-  time in the market (average share of the budget invested), max drawdown (the largest fall of the budget's value),
-  shares held at the range's end and their average cost (vs the last close), and which approach made the most.
-  On the Benchmark page the buy size and budget are fixed; the Live Charts backtest keeps its own "Each buy" setting.
+  split into realized (sold) and unrealized (still held, at the last close; the lump sum and DCA never sell), the
+  average holding (average dollars invested, and as a share of the budget), max drawdown (the largest fall of the
+  budget's value), the holding at the range's end (what it cost and what it is worth), its average cost (vs the last
+  close), and which approach made the most.
+  The Benchmark's buy amount and budget are its own (no "Max lots held" control there); the Live Charts backtest keeps
+  its own "Each buy" setting.
 - **Results:** one table per date range, one row per ticker. Each row shows buys, win rate, average return per trade,
   total profit (sold + held), peak capital, ROI on capital, most shares held, average candles held, edge over random
   entries, buy & hold, and the verdict.

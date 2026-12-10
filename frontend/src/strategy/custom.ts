@@ -77,6 +77,13 @@ export interface StrategyOptions {
   optLong: boolean;
   /** optimization goal: each card's best levels by its win rate (cards under WIN_MIN off); exits kept */
   optWin: boolean;
+  /** size each buy by its card's win rate (see winSizer): the checked cards ranked by win rate get 1.5 / 1 / 0.5 /
+   *  0.25 times the buy amount; a buy takes the best share of the cards that fired it */
+  sizeByWin: boolean;
+  /** a max budget that moves with the profit (the Backtest Benchmark; unset elsewhere): at each buy the budget is
+   *  this + the profit realized so far (losses take it down), and a buy that would tie up more than that in lots held,
+   *  at cost (as capital_peak counts it), is skipped */
+  budget?: number | null;
 }
 
 /** Shares one buy gets at `price`. */
@@ -90,7 +97,8 @@ export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 30,
   vixRise: 30, vixDays: 7,
   macdSet: "7-21-5", macdPct: 95, target: 3.5, hold: null, entry: "close", stop: 6,
-  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo", optLong: false, optWin: false,
+  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false,
+  sizeByWin: true,
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
@@ -226,6 +234,8 @@ export interface StrategyTrade extends TradeCore {
   fired: CondKey[]; gap?: "above" | "below";
   /** shares bought */
   qty: number;
+  /** sized by win rate: the share of the buy amount and the card that set it */
+  stake?: Stake;
   /** first in, first out / sell all: the signal K line of the lot whose sell level sold this lot (FIFO, held: is
    *  waiting to); with FIFO target / stop are that lot's levels */
   sell_signal?: number;
@@ -256,7 +266,7 @@ export interface StrategyResult {
    *  (skipped). Take profit / stop / max hold / buy at only decide each sell and its return */
   signals: number; skipped: number; buys: number; trades: StrategyTrade[];
   /** the rules fired on the latest completed K line and "buy at" is the next open: that buy happens next */
-  pending: { target: number | null; stop: number | null } | null;
+  pending: { target: number | null; stop: number | null; stake?: Stake } | null;
   all: BtStats | null; halves: [BtStats | null, BtStats | null]; years: YearRow[];
   /** money (each buy sized by the options): closed trades' profit summed at their sells vs holding what one buy
    *  would get at the range's first close */
@@ -316,12 +326,15 @@ export interface CondWins { won: number; lost: number; open: number; reach: numb
 type WinVerdict = "reach" | "tp" | "safe" | "lost" | "open";
 
 /** c: the chart (cut after a period's last K line to judge that period as if it ended there); at: per row of c. */
-export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], lo: number, hi: number): Record<CondKey, CondWins> {
+/** One K line judged by the win rule: verdict, its return as a lot with the options' exits, still held, and the K line
+ *  by whose close the verdict was settled (Infinity: not yet - open, or lost while a held lot may still reach its take
+ *  profit). */
+interface LineVerdict { v: WinVerdict; ret: number; held: boolean; settled: number }
+
+function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | null {
   const last = c.time.length - 1;
   const series: Series = { chart: c, horizon: o.hold ?? Infinity };
-  const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0 }])) as Record<CondKey, CondWins>;
-  const sum = Object.fromEntries(COND_KEYS.map((k) => [k, 0])) as Record<CondKey, number>;
-  const judge = (i: number): { v: WinVerdict; ret: number; held: boolean } | null => {
+  const judge = (i: number): LineVerdict | null => {
     const e = o.entry === "next_open" ? i + 1 : i;
     if (e > last) return null;                                // bought at the next open, which hasn't come yet
     const px = o.entry === "next_open" ? c.open[e] : c.close[i], a = c.atr[i];
@@ -329,23 +342,37 @@ export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolea
     const tp = o.target === null ? Infinity : c.close[i] + o.target * a, sl = o.stop === null ? null : c.close[i] - o.stop * a;
     const s = simulate(series, i, e, px, tp, sl, o.entry === "close");
     const ret = typeof s === "string" ? 0 : s.price / px - 1, held = typeof s !== "string" && s.reason === "open";
-    return { v: verdictAt(i, e, px, a, s), ret, held };
+    return { ...verdictAt(i, e, px, a, s), ret, held };
   };
-  const verdictAt = (i: number, e: number, px: number, a: number, s: ReturnType<typeof simulate>): WinVerdict => {
+  const verdictAt = (i: number, e: number, px: number, a: number, s: ReturnType<typeof simulate>): { v: WinVerdict; settled: number } => {
     const j0 = o.entry === "close" ? i + 1 : e;
+    // when each part of the rule is decided (Infinity: never / not yet)
+    let reachJ = Infinity, dropJ = Infinity;
     // the upside: +3.5 ATR within 20 K lines
-    for (let j = j0; j <= Math.min(j0 + WIN_SHORT - 1, last); j++) if (c.high[j] >= px + WIN_REACH * a) return "reach";
+    for (let j = j0; j <= Math.min(j0 + WIN_SHORT - 1, last); j++) if (c.high[j] >= px + WIN_REACH * a) { reachJ = j; break; }
     // or its own take profit sells it at a profit
-    if (typeof s !== "string" && s.reason === "target" && s.price > px) return "tp";
+    const tpJ = typeof s !== "string" && s.reason === "target" && s.price > px ? s.exit : Infinity;
     // else the drawdown: never below -2 ATR within 20 K lines and never below -5 ATR within 60
-    let dropped = false;
-    for (let j = j0; j <= Math.min(j0 + WIN_LONG - 1, last) && !dropped; j++) {
-      if (c.low[j] < px - WIN_DROP_LONG * a || (j < j0 + WIN_SHORT && c.low[j] < px - WIN_DROP_SHORT * a)) dropped = true;
+    for (let j = j0; j <= Math.min(j0 + WIN_LONG - 1, last); j++) {
+      if (c.low[j] < px - WIN_DROP_LONG * a || (j < j0 + WIN_SHORT && c.low[j] < px - WIN_DROP_SHORT * a)) { dropJ = j; break; }
     }
-    if (!dropped) return j0 + WIN_LONG - 1 <= last ? "safe" : "open";
-    // dropped: lost, unless +3.5 ATR can still come within its 20 K lines
-    return j0 + WIN_SHORT - 1 > last ? "open" : "lost";
+    const safeJ = dropJ === Infinity && j0 + WIN_LONG - 1 <= last ? j0 + WIN_LONG - 1 : Infinity;
+    // a win is settled by the first of its ways to win
+    const won = Math.min(reachJ, tpJ, safeJ);
+    if (won !== Infinity) return { v: reachJ !== Infinity ? "reach" : tpJ !== Infinity ? "tp" : "safe", settled: won };
+    if (dropJ === Infinity || j0 + WIN_SHORT - 1 > last) return { v: "open", settled: Infinity };
+    // dropped, and +3.5 ATR did not come within its 20 K lines: lost - settled once its lot can no longer be sold at a
+    // profit by its take profit (it was sold, or there is no take profit)
+    const sold = o.target === null ? 0 : typeof s === "string" ? e : s.reason === "open" ? Infinity : s.exit;
+    return { v: "lost", settled: Math.max(dropJ, j0 + WIN_SHORT - 1, sold) };
   };
+  return judge;
+}
+
+export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], lo: number, hi: number): Record<CondKey, CondWins> {
+  const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0 }])) as Record<CondKey, CondWins>;
+  const sum = Object.fromEntries(COND_KEYS.map((k) => [k, 0])) as Record<CondKey, number>;
+  const judge = lineJudge(c, o);
   for (let i = lo; i <= hi; i++) {
     if (!c.usable[i] || !COND_KEYS.some((k) => at[i][k])) continue;
     const r = judge(i);
@@ -360,6 +387,63 @@ export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolea
   }
   for (const k of COND_KEYS) out[k].avg = out[k].n ? sum[k] / out[k].n : null;
   return out;
+}
+
+/** Sizing by win rate: the buy's share of the amount, the card that set it, that card's win rate and its rank among
+ *  the checked cards (0 = best) as known at the buy (null rate: too few settled K lines yet). */
+export interface Stake { frac: number; card: CondKey; rate: number | null; rank: number; of: number; judged: number }
+
+/** settled K lines a card needs before its win rate ranks it (fewer: ranked last) */
+export const STAKE_MIN = 5;
+export const STAKE_FRACS = [1.5, 1, 0.5, 0.25];
+/** the largest share a buy can get (the Benchmark keeps its budget with every buy at this) */
+export const STAKE_MAX = STAKE_FRACS[0];
+
+/** The stake of a buy on row i fired by `fired`: each checked card's win rate (the win rule of condWins) over the
+ *  whole loaded history, counting only K lines whose verdict was settled by row i's close - what was known when
+ *  buying (no look-ahead). The cards are ranked by it (ties share the better rank; a card with fewer than STAKE_MIN
+ *  settled K lines ranks last) and the ranks spread over 1.5 / 1 / 0.5 / 0.25 times the amount (best 1.5, worst 0.25;
+ *  one card: 1).
+ *  A buy takes the best share of the cards that fired it. */
+export function winSizer(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], chosen: CondKey[]): (i: number, fired: CondKey[]) => Stake | null {
+  if (!chosen.length) return () => null;
+  const judge = lineJudge(c, o), n = c.time.length;
+  // per card: settle K line of each judged K line (ascending) and the running count of wins
+  const ev: Record<string, { at: number; won: number }[]> = Object.fromEntries(chosen.map((k) => [k, []]));
+  for (let i = 0; i < n; i++) {
+    if (!c.usable[i] || !chosen.some((k) => at[i][k])) continue;
+    const r = judge(i);
+    if (!r || r.v === "open" || !Number.isFinite(r.settled)) continue;
+    const won = r.v === "lost" ? 0 : 1;
+    for (const k of chosen) if (at[i][k]) ev[k].push({ at: r.settled, won });
+  }
+  const cum: Record<string, { at: number[]; won: number[] }> = {};
+  for (const k of chosen) {
+    const xs = ev[k].sort((a, b) => a.at - b.at);
+    let w = 0;
+    cum[k] = { at: xs.map((x) => x.at), won: xs.map((x) => (w += x.won)) };
+  }
+  const known = (k: CondKey, i: number) => {          // settled by row i's close: count and wins
+    const a = cum[k].at;
+    let lo = 0, hi = a.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= i) lo = m + 1; else hi = m; }
+    return { judged: lo, rate: lo >= STAKE_MIN ? cum[k].won[lo - 1] / lo : null };
+  };
+  const N = chosen.length;
+  return (i, fired) => {
+    const kn = Object.fromEntries(chosen.map((k) => [k, known(k, i)])) as Record<CondKey, { judged: number; rate: number | null }>;
+    const rankOf = (k: CondKey) => {
+      const r = kn[k].rate;
+      return r === null ? N - 1 : chosen.filter((x) => kn[x].rate !== null && kn[x].rate! > r).length;
+    };
+    const fracOf = (rank: number) => (N === 1 ? 1 : STAKE_FRACS[Math.round((rank * 3) / (N - 1))]);
+    let best: Stake | null = null;
+    for (const k of fired) {
+      const rank = rankOf(k), st: Stake = { frac: fracOf(rank), card: k, rate: kn[k].rate, rank, of: N, judged: kn[k].judged };
+      if (!best || st.frac > best.frac || (st.frac === best.frac && (st.rate ?? -1) > (best.rate ?? -1))) best = st;
+    }
+    return best;
+  };
 }
 
 const MIN_EPISODES = 10;
@@ -449,7 +533,8 @@ export function signalsOf(p: Prepared, o: StrategyOptions): Signals {
  *  the simulation earlier). */
 export interface Book { trades: StrategyTrade[]; signals: number; skipped: number; pending: StrategyResult["pending"] }
 
-export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"], lo: number, hi: number): Book {
+export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"], lo: number, hi: number,
+  stakeOf?: (i: number, fired: CondKey[]) => Stake | null): Book {
   const last = c.time.length - 1;
   const series: Series = { chart: c, horizon: o.hold ?? Infinity };
   // every K line where the rules fire is a buy (sized by the options), each with its own sell - overlapping positions allowed
@@ -461,6 +546,23 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
   // sell all: the lots held together and the first of their sell levels to be hit; when it is, every one of them is
   // sold at that K line and price (a buy at that K line's open joins before the sell, one at its close comes after)
   const sellAll = o.sellOrder === "all";
+  const fifo = o.sellOrder === "fifo" || o.sellOrder === "fifo_cost";
+  const matched = (ts: StrategyTrade[]) => (fifo ? fifoSells(ts, c, o) : ts);
+  // a max budget that moves with the profit: at K line e, the money tied up, counted as capital_peak counts it (a lot
+  // ties up its cost from its buy K line through its sell K line; sell the profit: the kept cost stays tied up after),
+  // and the budget then: the start + the profit of the sells before e (a sale counts once its lot is no longer tied
+  // up). The sells are the same whatever is bought later (FIFO: the k-th sell sells the k-th lot), so the lots bought
+  // so far tell them.
+  const cap = o.budget != null && o.budget > 0 ? o.budget : null;
+  const moneyAt = (e: number) => {
+    let tied = 0, budget = cap!;
+    for (const t of matched(trades)) {
+      const sold = t.reason !== "open" && t.exit < e;
+      if (t.entry <= e && !sold) tied += t.entry_price * t.qty;
+      if (sold) { budget += t.pnl; if (t.kept_capital) tied += t.kept_capital; }
+    }
+    return { tied, budget };
+  };
   let group: StrategyTrade[] = [], first: SellEvent | null = null;
   const settle = () => {
     if (first && first.exit !== Infinity) {
@@ -483,12 +585,17 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     const e = o.entry === "next_open" ? i + 1 : i;
     if (sellAll && first && (o.entry === "close" ? first.exit <= e : first.exit < e)) settle();
     if (o.maxLots !== null && (sellAll ? group.length : heldAt(e)) >= o.maxLots) { skipped++; continue; }
-    if (e > last) { pending = { target: tp, stop: sl }; continue; }
+    const stake = stakeOf?.(i, fired) ?? undefined;
+    if (e > last) { pending = { target: tp, stop: sl, ...(stake ? { stake } : {}) }; continue; }
     const px = o.entry === "next_open" ? c.open[e] : c.close[i];
+    // sized by win rate: that share of the amount (shares: whole shares, at least 1)
+    const qty = !stake ? qtyAt(o, px) : o.sizeBy === "dollars" ? qtyAt(o, px) * stake.frac : Math.max(1, Math.round(o.shares * stake.frac));
+    // a max budget: skipped if this buy would tie up more than the budget is by then
+    const m = cap === null ? null : moneyAt(e);
+    if (m && m.tied + qty * px > m.budget * (1 + 1e-9)) { skipped++; continue; }
     const s = simulate(series, i, e, px, tp ?? Infinity, sl, o.entry === "close");
     // opened beyond a level: bought and sold at that open (no gain, no loss) - the decision still counts
     const sim = typeof s === "string" ? { exit: e, price: px, reason: (s === "gap_above" ? "target" : "stop") as ExitReason } : s;
-    const qty = qtyAt(o, px);
     // sell the cost: a take profit sells only the shares that bring back what the lot cost, the rest (the profit) are
     // kept; sell the profit: it sells only the shares worth the gain, the rest (worth the cost) are kept
     const part = (o.sellOrder === "cost" || o.sellOrder === "profit") && sim.reason === "target" && sim.price > px;
@@ -497,7 +604,7 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     trades.push({
       signal: i, entry: e, exit: sim.exit, entry_price: px, exit_price: sim.price, target: tp, stop: sl, qty,
       reason: sim.reason, net: sim.price / px - 1, pnl: (sim.price - px) * (part && o.sellOrder === "profit" ? qty : sold), r_atr: (sim.price - px) / c.atr[i],
-      bars: sim.exit - e + 1, fired, ...(typeof s === "string" ? { gap: s === "gap_above" ? "above" as const : "below" as const } : {}),
+      bars: sim.exit - e + 1, fired, ...(stake ? { stake } : {}), ...(typeof s === "string" ? { gap: s === "gap_above" ? "above" as const : "below" as const } : {}),
       ...(part ? { kept: qty - sold, ...keep } : {}),
     });
     if (sellAll) {
@@ -507,17 +614,22 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     }
   }
   if (sellAll) settle();
-  if (o.sellOrder === "fifo" || o.sellOrder === "fifo_cost") trades.splice(0, trades.length, ...fifoMatch(trades, c));
-  // FIFO, keep the profit: a sale of the oldest lot at a gain sells only the shares worth its cost (its take profit,
-  // stop or max hold alike); at a loss the whole lot goes
+  if (fifo) trades.splice(0, trades.length, ...matched(trades));
+  return { trades, signals, skipped, pending };
+}
+
+/** FIFO sells of `trades` (the k-th sell sells the k-th lot bought); FIFO, keep the profit: a sale of the oldest lot at
+ *  a gain sells only the shares worth its cost (its take profit, stop or max hold alike); at a loss the whole lot goes. */
+function fifoSells(trades: StrategyTrade[], c: Bars, o: StrategyOptions): StrategyTrade[] {
+  const out = fifoMatch(trades, c);
   if (o.sellOrder === "fifo_cost") {
-    for (const t of trades) {
+    for (const t of out) {
       if (t.reason === "open" || !(t.exit_price > t.entry_price)) continue;
       const sold = (t.entry_price * t.qty) / t.exit_price;
       Object.assign(t, { kept: t.qty - sold, kept_basis: t.entry_price, kept_capital: 0, pnl: (t.exit_price - t.entry_price) * sold });
     }
   }
-  return { trades, signals, skipped, pending };
+  return out;
 }
 
 /** Money at row hi (the range's end) of the trades of rows lo..hi on chart `c`. */
@@ -560,7 +672,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const series: Series = { chart: c, horizon: o.hold ?? Infinity };
   const { chosen, at, within, fires } = signalsOf(p, o);
   const counts = Object.fromEntries(COND_KEYS.map((k) => [k, at.filter((a, i) => i >= lo && i <= hi && c.usable[i] && a[k]).length])) as Record<CondKey, number>;
-  const { trades, signals, skipped, pending } = bookTrades(c, o, fires, lo, hi);
+  const { trades, signals, skipped, pending } = bookTrades(c, o, fires, lo, hi, o.sizeByWin ? winSizer(c, o, at, chosen) : undefined);
   const wins = condWins(c, o, at, lo, hi);
   let rsiLow: StrategyResult["rsiLow"] = null;
   for (let i = lo; i <= hi; i++) if (c.usable[i] && (!rsiLow || p.rsi[i] < rsiLow.value)) rsiLow = { value: p.rsi[i], date: c.date[i] };

@@ -1,6 +1,6 @@
 /** The "Chart" card: title + the selected range's gain / loss + status note, toolbar, chart. */
 import { forwardRef, useState, type ReactNode } from "react";
-import type { ChartMarker, MacdZ } from "../../chart/ChartEngine";
+import type { ChartMarker, ChartSegment, MacdZ } from "../../chart/ChartEngine";
 import type { RangeChange } from "../../chart/legend";
 import { feedName } from "../../config/feeds";
 import { TF_LABEL } from "../../config/timeframes";
@@ -48,6 +48,8 @@ interface Props {
     macdNote?: string;
     /** the strategy's standardised MACD gap: the MACD pane shows it instead of the MACD lines */
     macdZ?: MacdZ | null;
+    /** lines on the price pane (the Fibonacci drawing's swings and levels) */
+    segments?: ChartSegment[];
     /** a slim row between the toolbar and the chart (the latest K line's state) */
     status: ReactNode;
   };
@@ -87,7 +89,7 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
         macdLabel={marks?.macdZ ? marks.macdNote ?? "MACD gap z-score"
           : `MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
         onNeedOlder={onNeedOlder} onRange={setRange}
-        markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ}
+        markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ} segments={marks?.segments}
       />
       <AnnualReturns rows={annual.rows} loading={annual.loading} active={yearShown(settings)}
         onPick={(y, ytd) => { onDateError(null); settings.actions.setCustomRange(`${y}-01-01`, ytd ? "" : `${y}-12-31`); }} />

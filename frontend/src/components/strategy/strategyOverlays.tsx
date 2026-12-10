@@ -10,9 +10,9 @@
  *   Buy next open       the rules fired on the latest completed K line ("buy at" = next open)
  * The held lots' details are in the backtest's "Holding now" table.
  */
-import type { ChartMarker, MacdZ } from "../../chart/ChartEngine";
+import type { ChartMarker, MacdZ, TipLine } from "../../chart/ChartEngine";
 import { price } from "../../lib/format";
-import { COND_LABEL, condsAt, condValue, macdRows, macdSetLabel, type Prepared, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
+import { COND_LABEL, COND_SHORT, condsAt, condValue, macdRows, macdSetLabel, qtyAt, sizeText, type Prepared, type Stake, type StrategyOptions, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
 const COLORS = { buy: "#368727", win: "#368727", loss: "#c8102e", open: "#b7791f" };
 /** " · TP 123.45" (nothing when there is no take profit) */
@@ -50,17 +50,48 @@ type Role = "buy" | "sell" | "open";
 
 const EXIT_WORD: Record<string, string> = { target: "take profit", stop: "cut loss", time: "max hold", open: "still held" };
 
-/** A buy arrow's tooltip: the K line, each chosen entry condition (✓ = it held / fired) with its value there, and
- *  how the buy ended. `fired`: the conditions that made the buy. */
-function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], trades: StrategyTrade[]): string[] {
+const money = (v: number) => `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const sharesText = (q: number) => `${+q.toFixed(4)} share${q === 1 ? "" : "s"}`;
+const ordinal = (n: number) => `${n}${n === 2 ? "nd" : n === 3 ? "rd" : "th"}`;
+
+/** "1× $100 · RSI ranks 2nd of 4 by win rate (61% of 38 settled K lines)" */
+function stakeText(o: StrategyOptions, st: Stake): string {
+  const why = st.of === 1 ? "the only card"
+    : st.rate === null ? `${COND_SHORT[st.card]}: fewer than 5 settled K lines yet, ranked last`
+    : `${COND_SHORT[st.card]} ranks ${st.rank === 0 ? "best" : ordinal(st.rank + 1)} of ${st.of} by win rate (${Math.round(st.rate * 100)}% of ${st.judged} settled K lines)`;
+  return `${st.frac}× ${sizeText(o)} · ${why}`;
+}
+
+/** What a buy spent: "Bought $75.00 · 0.1187 shares at 631.97" and, sized by win rate, why that much. */
+function amountLines(o: StrategyOptions, t: StrategyTrade): TipLine[] {
+  const out: TipLine[] = [{ text: `Bought ${money(t.qty * t.entry_price)} · ${sharesText(t.qty)} at ${price(t.entry_price)}`, strong: true }];
+  if (t.stake) out.push(`Size by win rate: ${stakeText(o, t.stake)}`);
+  return out;
+}
+
+/** The buy at the next open: its amount (shares at the latest close as an estimate) and, sized by win rate, why. */
+function pendingAmount(o: StrategyOptions, pend: NonNullable<StrategyResult["pending"]>, close: number): TipLine[] {
+  const st = pend.stake, frac = st?.frac ?? 1;
+  const shares = st ? Math.max(1, Math.round(o.shares * frac)) : o.shares;
+  const out: TipLine[] = [{ strong: true, text: o.sizeBy === "dollars"
+    ? `Will buy ${money(o.dollars * frac)} · about ${sharesText(qtyAt(o, close) * frac)} at the latest close`
+    : `Will buy ${sharesText(shares)} · about ${money(shares * close)} at the latest close` }];
+  if (st) out.push(`Size by win rate: ${stakeText(o, st)}`);
+  return out;
+}
+
+/** A buy arrow's tooltip: the K line, each chosen entry condition (✓ = it held / fired) with its value there, what the
+ *  buy spent (bold), and how the buy ended. `fired`: the conditions that made the buy. */
+function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], trades: StrategyTrade[]): TipLine[] {
   const o = res.options, c = p.chart;
-  const lines = [`Buy · ${c.date[i]} · close ${price(c.close[i])}`];
+  const lines: TipLine[] = [`Buy · ${c.date[i]} · close ${price(c.close[i])}`];
   lines.push(o.combine === "all" ? `Entry: all checked conditions${o.window > 1 ? ` within ${o.window} K lines` : ""}` : "Entry: any checked condition");
   const now = condsAt(p, o, i);
   for (const k of res.chosen) {
     const earlier = !now[k] && fired.includes(k);       // "all" with a window: it held on an earlier K line of the window
     lines.push(`${now[k] || earlier ? "✓" : "✗"} ${COND_LABEL[k]}: ${condValue(p, o, k, i)}${earlier ? ` (held within the last ${o.window} K lines)` : ""}`);
   }
+  for (const t of trades) lines.push(...amountLines(o, t));
   for (const t of trades) {
     lines.push(t.reason === "open"
       ? `Held: ${ret(t.net)} so far${tpPart(t.target)}${t.stop !== null ? ` · SL ${price(t.stop)}` : ""}`
@@ -102,7 +133,7 @@ export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlay
     }
   }
   if (res.pending) markers.push({ time: c.time[last], position: "belowBar", shape: "arrowUp", color: COLORS.buy, size: 2, id: "buy-next",
-    tip: [...buyTip(p, res, last, [], []), "Buys at the next open"],
+    tip: [...buyTip(p, res, last, [], []), ...pendingAmount(res.options, res.pending, c.close[last]), "Buys at the next open"],
     text: `Buy next open${tpPart(res.pending.target)}${res.pending.stop !== null ? ` · SL ${price(res.pending.stop)}` : ""}` });
   return { markers, ...macdMarks(p, res) };
 }

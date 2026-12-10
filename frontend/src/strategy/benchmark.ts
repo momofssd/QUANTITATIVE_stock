@@ -7,20 +7,37 @@
  */
 import { runStrategy, spanRows, type Prepared, type Span, type StrategyOptions, type StrategyTrade } from "./custom";
 
-/** Same-budget comparison: every approach gets BUDGET dollars; the strategy buys BUY dollars at each buy, so it never has
- *  more than BUDGET / BUY lots (BUDGET) tied up at once. Cash not invested earns nothing. */
-export const BUDGET = 10000;
-export const BUY = 100;
-/** The strategy settings as the benchmark runs them: BUY dollars a buy, at most BUDGET / BUY lots held. */
-export const benchOpts = (o: StrategyOptions): StrategyOptions =>
-  ({ ...o, sizeBy: "dollars", dollars: BUY, maxLots: Math.min(o.maxLots ?? Infinity, Math.floor(BUDGET / BUY)) });
+/** Same-budget comparison, set on the Benchmark page: every approach gets `budget` dollars. The strategy buys `buy`
+ *  dollars or `shares` shares at each signal (`by`; sized by win rate: 1.5 / 1 / 0.5 / 0.25 times it by its card's
+ *  rank, shares rounded, at least 1), and `budget` + the profit it has realized so far is its max: a buy that would tie
+ *  up more than that in lots held (at cost) is skipped. The lump sum and DCA keep `budget`. Cash not invested earns
+ *  nothing. */
+export interface BenchMoney { budget: number; by: "dollars" | "shares"; buy: number; shares: number }
+export const BENCH_MONEY: BenchMoney = { budget: 10000, by: "dollars", buy: 100, shares: 10 };
+/** what the page accepts: a buy of $1 to $10M (in dollars: at most the budget), 1 to 10M whole shares, a budget of $1 to $1B */
+export const moneyOk = (m: BenchMoney) => (m.by === "dollars" || m.by === "shares")
+  && m.buy >= 1 && m.buy <= 1e7 && Number.isInteger(m.shares) && m.shares >= 1 && m.shares <= 1e7
+  && m.budget >= 1 && m.budget <= 1e9 && (m.by === "shares" || m.budget >= m.buy);
+/** the shares a buy of `n` shares gets at a win-rate share (as custom.ts bookTrades sizes it) */
+export const sharesAt = (n: number, frac: number) => Math.max(1, Math.round(n * frac));
+/** The strategy settings as the benchmark runs them: `buy` dollars or `shares` shares a buy, at most `budget` tied up (custom.ts bookTrades). */
+export const benchOpts = (o: StrategyOptions, m: BenchMoney): StrategyOptions =>
+  ({ ...o, sizeBy: m.by, dollars: m.buy, shares: m.shares, budget: m.budget });
 
-/** One approach on the budget over the range: profit (value at the end - BUDGET, held shares at the last close), that
- *  as a share of BUDGET, the average share of BUDGET invested (at cost), and the largest fall of the budget's value
+/** One approach on the budget over the range: profit (value at the end - budget, held shares at the last close), that
+ *  as a share of the budget, the average share of the budget invested (at cost), and the largest fall of the budget's value
  *  (cash + holdings) from a high; the shares held at the range's end and their average cost (null = none held). */
-export interface Approach { profit: number; ret: number; inMarket: number; maxDD: number; shares: number; avgCost: number | null }
+export interface Approach {
+  profit: number; ret: number; inMarket: number; maxDD: number; shares: number; avgCost: number | null;
+  /** profit = realized (sold) + unrealized (the shares held, at the last close vs their cost) */
+  realized: number; unrealized: number;
+  /** the average dollars invested (at cost) over the range */
+  avgHeld: number;
+  /** the shares held at the range's end: what they cost, and their value at the last close */
+  heldCost: number; heldValue: number;
+}
 /** close: the range's last close (what the held shares are valued at) */
-export interface BudgetCompare { strategy: Approach; lump: Approach; dca: Approach; weeks: number; close: number }
+export interface BudgetCompare { strategy: Approach; lump: Approach; dca: Approach; weeks: number; close: number; budget: number }
 
 /** Largest fall from a running high, as a share of that high. */
 function maxDrawdown(v: number[]): number {
@@ -29,7 +46,7 @@ function maxDrawdown(v: number[]): number {
   return dd;
 }
 
-function compare(p: Prepared, trades: StrategyTrade[], lo: number, hi: number): BudgetCompare {
+function compare(p: Prepared, trades: StrategyTrade[], lo: number, hi: number, BUDGET: number): BudgetCompare {
   const c = p.chart, n = hi - lo + 1;
   // the strategy: budget + profit of the lots sold so far + open profit of the lots held, at each close
   const value: number[] = [], invested: number[] = [];
@@ -55,10 +72,13 @@ function compare(p: Prepared, trades: StrategyTrade[], lo: number, hi: number): 
       if (x.kept) { sShares += x.kept; sCost += (x.kept_basis ?? x.entry_price) * x.kept; }
     } else { sShares += x.qty; sCost += x.entry_price * x.qty; }
   }
-  const approach = (val: number[], inv: number[], shares: number, cost: number): Approach => {
-    const profit = val[val.length - 1] - BUDGET;
-    return { profit, ret: profit / BUDGET, inMarket: inv.reduce((s, x) => s + x, 0) / n / BUDGET, maxDD: maxDrawdown(val),
-      shares, avgCost: shares > 1e-9 ? cost / shares : null };
+  // the strategy's realized profit: its sells by the range's end (a partial take profit: the part sold)
+  const sRealized = trades.reduce((s, x) => s + (x.entry <= hi && x.reason !== "open" && x.exit <= hi ? x.pnl : 0), 0);
+  const approach = (val: number[], inv: number[], shares: number, cost: number, realized: number): Approach => {
+    const profit = val[val.length - 1] - BUDGET, avgHeld = inv.reduce((s, x) => s + x, 0) / n;
+    return { profit, ret: profit / BUDGET, inMarket: avgHeld / BUDGET, maxDD: maxDrawdown(val),
+      shares, avgCost: shares > 1e-9 ? cost / shares : null,
+      realized, unrealized: profit - realized, avgHeld, heldCost: shares > 1e-9 ? cost : 0, heldValue: shares * c.close[hi] };
   };
   // lump sum: everything at the range's first close, held
   const c0 = c.close[lo], lumpVal: number[] = [], lumpInv: number[] = [];
@@ -75,8 +95,9 @@ function compare(p: Prepared, trades: StrategyTrade[], lo: number, hi: number): 
     dcaVal.push(BUDGET - spent + shares * c.close[t]); dcaInv.push(spent);
   }
   return {
-    strategy: approach(value, invested, sShares, sCost), lump: approach(lumpVal, lumpInv, BUDGET / c0, BUDGET),
-    dca: approach(dcaVal, dcaInv, shares, spent), weeks: firsts.length, close: c.close[hi],
+    // the lump sum and weekly DCA never sell: all their profit is unrealized
+    strategy: approach(value, invested, sShares, sCost, sRealized), lump: approach(lumpVal, lumpInv, BUDGET / c0, BUDGET, 0),
+    dca: approach(dcaVal, dcaInv, shares, spent, 0), weeks: firsts.length, close: c.close[hi], budget: BUDGET,
   };
 }
 
@@ -139,13 +160,13 @@ export interface BenchStats {
   /** buy & hold over the same K lines */
   hold: number;
   verdict: { ok: boolean; label: string };
-  /** the strategy, a lump sum and weekly DCA on the same BUDGET */
+  /** the strategy, a lump sum and weekly DCA on the same budget */
   budget: BudgetCompare;
 }
 
-/** o: the strategy settings as set; the benchmark runs them sized by benchOpts (BUY dollars a buy, BUDGET at most). */
-export function benchStats(p: Prepared, oSet: StrategyOptions, span: Span): BenchStats {
-  const o = benchOpts(oSet);
+/** o: the strategy settings as set; the benchmark runs them sized by benchOpts (money.buy dollars or money.shares shares a buy, money.budget at most tied up). */
+export function benchStats(p: Prepared, oSet: StrategyOptions, span: Span, money: BenchMoney = BENCH_MONEY): BenchStats {
+  const o = benchOpts(oSet, money);
   const r = runStrategy(p, o, span), a = r.all, m = r.money;
   const [lo, hi] = spanRows(p, span);
   const judged = a?.judged ?? { won: 0, lost: 0, pending: 0 };
@@ -160,6 +181,6 @@ export function benchStats(p: Prepared, oSet: StrategyOptions, span: Span): Benc
     edge: a && sold && a.base ? a.avg - a.base.avg : null,
     hold: r.decisions.hold,
     verdict: { ok: r.verdict.ok, label: r.verdict.label },
-    budget: compare(p, r.trades, lo, hi),
+    budget: compare(p, r.trades, lo, hi, money.budget),
   };
 }

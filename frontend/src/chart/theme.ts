@@ -10,6 +10,7 @@ export const COLORS = {
   ema1: "#16a085", ema2: "#c0392b", bb: "#0097a7", bbFill: "rgba(0, 151, 167, 0.10)", vwap: "#e84393",
   vix: "#ffb6c1", // light pink, over the candles on its own scale
   vixText: "#d6597f", // the VIX legend label (light pink is too pale for text)
+  prevClose: "#7a7a7a", // intraday: the previous trading day's close
   rsi: "#2a6ebb", macd: "#2a6ebb", signal: "#f39c12",
   grid: "#f1f1f1", rule: "#d8d8d8", text: "#555",
   histUpStrong: "rgba(54,135,39,0.75)", histUpWeak: "rgba(54,135,39,0.35)",

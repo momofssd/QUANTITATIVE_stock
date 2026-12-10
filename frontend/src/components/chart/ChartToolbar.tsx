@@ -1,7 +1,8 @@
-/** Range buttons, interval select, chart type, indicators menu, extended hours, custom date range. */
+/** Range buttons, interval select, chart type, indicators menu, Fibonacci drawing, extended hours, custom date range. */
 import { useEffect, useState } from "react";
 import { isIntraday, RANGE_BUTTONS, RANGE_TFS, TF_LABEL } from "../../config/timeframes";
 import type { ChartType } from "../../chart/ChartEngine";
+import { FIB_SWINGS, type FibMode, type FibSwing } from "../../chart/fibonacci";
 import type { ChartSettings } from "../../hooks/useChartSettings";
 import type { Timeframe } from "../../types/api";
 import { IndicatorMenu } from "./IndicatorMenu";
@@ -11,6 +12,13 @@ const TYPES: { key: ChartType; label: string; title: string }[] = [
   { key: "bars", label: "OHLC", title: "OHLC bars" },
   { key: "line", label: "Line", title: "Line" },
 ];
+
+const FIB_LABEL: Record<FibMode, [string, string]> = {
+  off: ["Off", "No Fibonacci drawing"],
+  retrace: ["Retracement", "The latest up-leg (swing low → highest high since) and its 38.2 / 50 / 61.8 / 78.6% retracements"],
+  extend: ["Extension", "The latest completed down-leg (swing high → swing low) and its 127.2 / 161.8 / 200% extensions below that low"],
+  both: ["Both", "The retracement and the extension swings together"],
+};
 
 export function ChartToolbar({ s, onDateError }: { s: ChartSettings; onDateError: (msg: string | null) => void }) {
   const [from, setFrom] = useState(s.from);
@@ -61,6 +69,19 @@ export function ChartToolbar({ s, onDateError }: { s: ChartSettings; onDateError
         onToggle={s.actions.toggleIndicator} onAllOff={s.actions.allIndicatorsOff}
         onParams={s.actions.setParams} onReset={s.actions.resetParams}
       />
+
+      <label className="field" title="Draw Fibonacci levels of the latest swing on the chart (a drawing only: the strategy does not use it)">
+        <span>Fibonacci</span>
+        <select value={s.fib} onChange={(e) => s.actions.setFib(e.target.value as FibMode)}>
+          {(Object.keys(FIB_LABEL) as FibMode[]).map((k) => <option key={k} value={k} title={FIB_LABEL[k][1]}>{FIB_LABEL[k][0]}</option>)}
+        </select>
+        {s.fib !== "off" && (
+          <select value={s.fibSwing} aria-label="Fibonacci swing size" title="ZigZag swing size: a swing high / low is confirmed once price reverses this many ATR (14) from it (larger: fewer, bigger swings)"
+            onChange={(e) => s.actions.setFibSwing(Number(e.target.value) as FibSwing)}>
+            {FIB_SWINGS.map((n) => <option key={n} value={n}>{n} ATR swing</option>)}
+          </select>
+        )}
+      </label>
 
       <label className="check" title="Include pre-market and after-hours bars on intraday charts" style={{ opacity: intraday ? 1 : 0.5 }}>
         <input type="checkbox" checked={s.extended} disabled={!intraday} onChange={(e) => s.actions.setExtended(e.target.checked)} />

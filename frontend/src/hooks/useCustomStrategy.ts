@@ -48,8 +48,13 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (!["own", "fifo", "all", "cost", "profit", "fifo_cost"].includes(o.sellOrder)) o.sellOrder = DEFAULT_STRATEGY.sellOrder;
   if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
   if (typeof o.optWin !== "boolean") o.optWin = DEFAULT_STRATEGY.optWin;
+  if (typeof o.sizeByWin !== "boolean") o.sizeByWin = DEFAULT_STRATEGY.sizeByWin;
+  // Fibonacci is a chart drawing now (the chart toolbar), not part of the strategy: drop it from saved settings
+  delete old.fib; delete old.fibSwing; delete old.fibTol;
   // settings saved by an older version: the Optimization's "best edge" ranking was removed
   delete old.optRank;
+  // settings saved by an older version: the ML winner look-alike card was removed
+  delete old.mlTop; delete oldConds.ml;
   return o;
 }
 
@@ -65,7 +70,7 @@ export function useCustomStrategy(onError: (e: ApiError) => void, span: Span | n
 
   useEffect(() => {
     try {     // results of the removed Analysis (qm.signal.*, qm.signal2.*) are no longer read
-      for (const k of Object.keys(localStorage)) if (k.startsWith("qm.signal") || k === "qm.strategy.opts" || k === "qm.strategy.opts2") localStorage.removeItem(k);
+      for (const k of Object.keys(localStorage)) if (k.startsWith("qm.signal") || k === "qm.strategy.opts" || k === "qm.strategy.opts2" || k === "qm.ml.v1") localStorage.removeItem(k);
     } catch { /* storage disabled */ }
   }, []);
 

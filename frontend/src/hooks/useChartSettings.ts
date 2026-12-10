@@ -1,6 +1,6 @@
 /**
  * Everything the user chooses about the chart: symbol, range, interval, custom dates, chart type, extended hours,
- * which indicators are on, and per-interval indicator lengths. Persisted to the URL and localStorage.
+ * which indicators are on, per-interval indicator lengths and the Fibonacci drawing. Persisted to the URL and localStorage.
  */
 import { useCallback, useEffect, useMemo, useReducer } from "react";
 import {
@@ -10,6 +10,7 @@ import {
 import { effectiveTimeframe, RANGE_TFS } from "../config/timeframes";
 import { load, save } from "../lib/storage";
 import type { ChartType } from "../chart/ChartEngine";
+import { FIB_MODES, FIB_SWINGS, type FibMode, type FibSwing } from "../chart/fibonacci";
 import type { RangeKey, Timeframe } from "../types/api";
 
 /** Ticker shown when the URL does not name one (?symbol=...). */
@@ -25,6 +26,9 @@ export interface ChartSettingsState {
   extended: boolean;
   enabled: IndicatorKey[];
   overrides: Partial<Record<Timeframe, IndicatorParams>>;
+  /** the Fibonacci drawing: which swing(s), and the ZigZag swing size in ATR */
+  fib: FibMode;
+  fibSwing: FibSwing;
 }
 
 type Action =
@@ -37,7 +41,9 @@ type Action =
   | { type: "toggle"; key: IndicatorKey; on: boolean }
   | { type: "allOff" }
   | { type: "params"; tf: Timeframe; params: IndicatorParams }
-  | { type: "resetParams"; tf: Timeframe };
+  | { type: "resetParams"; tf: Timeframe }
+  | { type: "fib"; fib: FibMode }
+  | { type: "fibSwing"; fibSwing: FibSwing };
 
 function initial(): ChartSettingsState {
   const url = new URLSearchParams(location.search);
@@ -54,6 +60,8 @@ function initial(): ChartSettingsState {
     extended: load("extended", false),
     enabled: withNewDefaults([...new Set(load<string[]>("indicators", DEFAULT_ENABLED).map((k) => LEGACY_KEYS[k] ?? (k as IndicatorKey)))]),
     overrides: load("indParams", {}),
+    fib: FIB_MODES.includes(load<FibMode>("fib", "off")) ? load<FibMode>("fib", "off") : "off",
+    fibSwing: FIB_SWINGS.includes(load<FibSwing>("fibSwing", 3)) ? load<FibSwing>("fibSwing", 3) : 3,
   };
 }
 
@@ -95,6 +103,8 @@ function reducer(s: ChartSettingsState, a: Action): ChartSettingsState {
       delete overrides[a.tf];
       return { ...s, overrides };
     }
+    case "fib": return { ...s, fib: a.fib };
+    case "fibSwing": return { ...s, fibSwing: a.fibSwing };
   }
 }
 
@@ -122,6 +132,8 @@ export function useChartSettings() {
   useEffect(() => save("extended", state.extended), [state.extended]);
   useEffect(() => save("indicators", state.enabled), [state.enabled]);
   useEffect(() => save("indParams", state.overrides), [state.overrides]);
+  useEffect(() => save("fib", state.fib), [state.fib]);
+  useEffect(() => save("fibSwing", state.fibSwing), [state.fibSwing]);
 
   const actions = {
     setSymbol: useCallback((symbol: string) => dispatch({ type: "symbol", symbol }), []),
@@ -134,6 +146,8 @@ export function useChartSettings() {
     allIndicatorsOff: useCallback(() => dispatch({ type: "allOff" }), []),
     setParams: useCallback((tf: Timeframe, p: IndicatorParams) => dispatch({ type: "params", tf, params: p }), []),
     resetParams: useCallback((tf: Timeframe) => dispatch({ type: "resetParams", tf }), []),
+    setFib: useCallback((fib: FibMode) => dispatch({ type: "fib", fib }), []),
+    setFibSwing: useCallback((fibSwing: FibSwing) => dispatch({ type: "fibSwing", fibSwing }), []),
   };
 
   return { ...state, timeframe, params, enabledSet, actions };

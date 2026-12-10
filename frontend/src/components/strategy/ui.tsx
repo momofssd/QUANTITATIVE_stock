@@ -144,6 +144,8 @@ export function Tile({ label, value, sub, tone }: { label: string; value: ReactN
   );
 }
 
-export function Ctl({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="bt-ctl"><span>{label}</span>{children}</div>;
+/** A labelled control of the settings bar; wide = a whole row in the narrow side panel (the others pair up);
+ *  className places it in a page's own layout (the Benchmark's grid). */
+export function Ctl({ label, children, wide, className }: { label: string; children: ReactNode; wide?: boolean; className?: string }) {
+  return <div className={["bt-ctl", wide && "bt-wide", className].filter(Boolean).join(" ")}><span title={label}>{label}</span>{children}</div>;
 }

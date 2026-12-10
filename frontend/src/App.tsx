@@ -38,7 +38,8 @@ import { useRecentSymbols } from "./hooks/useRecentSymbols";
 import { useRoute } from "./hooks/useRoute";
 import { etEpoch } from "./lib/format";
 import type { ChartMarker } from "./chart/ChartEngine";
-import type { LiveMessage } from "./types/api";
+import { fibDrawing } from "./chart/fibonacci";
+import type { BarColumns, LiveMessage } from "./types/api";
 
 const POLL_TICK_MS = 2500;
 const MINUTE_BAR_REFRESH_DELAY = 1500;
@@ -102,15 +103,20 @@ export default function App() {
     [runStrat, symbol, timeframe, extended, intradayTf]);
   const openStrategy = useCallback(() => scrollTo("strategy"), []);
   const stratRes = strat.result, stratClear = strat.clear;
+  // the Fibonacci drawing (chart toolbar): from the chart's own K lines, no backtest needed
+  const fibCols = pay?.columns.time ? (pay.columns as BarColumns) : null;
+  const fib = useMemo(() => (fibCols && settings.fib !== "off" ? fibDrawing(fibCols, settings.fib, settings.fibSwing) : null),
+    [fibCols, settings.fib, settings.fibSwing]);
   const marks = useMemo(() => ({
-    markers: stratOv?.markers ?? NO_MARKERS,
+    markers: fib?.markers.length ? [...(stratOv?.markers ?? []), ...fib.markers] : stratOv?.markers ?? NO_MARKERS,
     macdMarkers: stratOv?.macdMarkers ?? NO_MARKERS,
     macdZ: stratOv?.macdZ ?? null,
+    segments: fib?.segments,
     macdNote: stratOv?.macdNote ?? (stratMacd ? "follows the strategy's MACD" : undefined),
     status: stratOv && stratRes && sp
       ? <Boundary label="The strategy check" onReset={stratClear}><StrategyStrip res={stratRes} dates={sp.chart.date} onOpen={openStrategy} /></Boundary>
       : null,
-  }), [stratOv, stratRes, sp, stratClear, openStrategy, stratMacd]);
+  }), [stratOv, fib, stratRes, sp, stratClear, openStrategy, stratMacd]);
 
   const chartRef = useRef<PriceChartHandle>(null);
   const [tickVersion, setTickVersion] = useState(0);

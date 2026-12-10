@@ -12,12 +12,14 @@ import {
   type DeepPartial,
   type ChartOptions,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type SeriesMarker,
   type LogicalRange,
   type MouseEventParams,
   type SeriesType,
   type Time,
+  TickMarkType,
 } from "lightweight-charts";
 import type { IndicatorKey } from "../config/indicators";
 import { barTime } from "../lib/format";
@@ -25,6 +27,7 @@ import type { BarColumns, BarsPayload, ServerIndicatorParams, Timeframe } from "
 import { bucketFor, inRegularSession } from "./buckets";
 import { buildLegend, buildRangeChange, type LegendModel, type RangeChange } from "./legend";
 import { BandFillSeries } from "./bandSeries";
+import { previousClose, SessionMarks, sessionLayout } from "./sessions";
 import { COLORS, FONT_FAMILY, OVERLAYS, type OverlayDef } from "./theme";
 
 export type ChartType = "candles" | "bars" | "line";
@@ -32,6 +35,13 @@ export type ChartType = "candles" | "bars" | "line";
 /** A marker on the price series (strategy backtest entries / exits); drawn only when its K line is loaded. */
 /** The strategy's standardised MACD gap per K line (chart time): z-score and the entry threshold (NaN = none). */
 export interface MacdZ { time: number[]; z: number[]; thr: number[] }
+
+/** A straight line on the price pane between two K lines (the Fibonacci drawing's swings and levels); with a title
+ *  it is labelled on the price axis at its right end. */
+export interface ChartSegment {
+  t1: number; p1: number; t2: number; p2: number;
+  color: string; width?: 1 | 2 | 3 | 4; dashed?: boolean; title?: string;
+}
 
 export interface ChartMarker {
   time: number;
@@ -42,9 +52,11 @@ export interface ChartMarker {
   size?: number;
   /** needed for a tooltip: the library reports the hovered marker by it */
   id?: string;
-  /** shown in a tooltip while the mouse is over the marker: a title line, then detail lines */
-  tip?: string[];
+  /** shown in a tooltip while the mouse is over the marker: a title line, then detail lines (strong: in bold) */
+  tip?: TipLine[];
 }
+/** A tooltip line: text, or text to show in bold. */
+export type TipLine = string | { text: string; strong: true };
 type AnySeries = ISeriesApi<SeriesType>;
 type PointKind = "price" | "vol" | "macdHist" | string;
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -64,6 +76,13 @@ export interface SetDataOptions {
   replace?: boolean;
   /** Identity of the request (symbol|range|interval|...): same key = same series, live refresh. */
   key: string;
+}
+
+/** Intraday time-axis ticks: "Tue 12/9" where a trading day starts; everything else the library's own. */
+function dayTick(t: Time, type: TickMarkType): string | null {
+  if (type !== TickMarkType.DayOfMonth) return null;
+  const d = new Date((t as number) * 1000);
+  return `${d.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short" })} ${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
 }
 
 function baseOptions(): DeepPartial<ChartOptions> {
@@ -105,6 +124,8 @@ export class ChartEngine {
   private timeIndex = new Map<number, number>();
   private hoverTime: number | undefined;
   private markers: ChartMarker[] = [];
+  private segments: ChartSegment[] = [];
+  private segmentSeries: AnySeries[] = [];
   /** marks on the MACD pane (the strategy's MACD condition: its entries) */
   private macdMarkers: ChartMarker[] = [];
   /** the strategy's standardised MACD gap: while set, the MACD pane shows it (and its entry threshold) instead of the
@@ -123,6 +144,11 @@ export class ChartEngine {
   private yZoom = 1;
   /** Start of the selected range (chart time) - what "fit" returns to. */
   private viewStart: number | undefined;
+  /** intraday: a divider at each trading day's start and a shade over pre/after-market K lines, in every pane */
+  private readonly sessions: SessionMarks[] = [];
+  /** intraday: the previous trading day's close, a dashed line on the price pane */
+  private prevCloseLine: IPriceLine | null = null;
+  private prevClose: number | null = null;
 
   /**
    * Auto-scale of every series on the price pane's right scale. Unzoomed: the library's own range (candles and
@@ -207,6 +233,14 @@ export class ChartEngine {
     this.zMacdLine = this.macdChart.addLineSeries({ ...zLine, color: COLORS.macd });
     this.zMacdSignal = this.macdChart.addLineSeries({ ...zLine, color: COLORS.signal });
 
+    // the session marks hang on an empty series of each pane (always there, whatever the chart type or indicators)
+    for (const c of this.charts) {
+      const anchor = c.addLineSeries({ priceScaleId: "sessions", priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+      const m = new SessionMarks();
+      anchor.attachPrimitive(m);
+      this.sessions.push(m);
+    }
+
     this.syncCharts();
 
     // marker tooltip: the library reports the marker under the mouse by its id
@@ -227,8 +261,10 @@ export class ChartEngine {
       el.dataset.id = id!;
       el.replaceChildren(...m.tip.map((line, k) => {
         const d = document.createElement("div");
-        d.className = k === 0 ? "chart-tip-title" : line.startsWith("✓") ? "chart-tip-line ok" : "chart-tip-line";   // ✓ = a condition that held
-        d.textContent = line;
+        const text = typeof line === "string" ? line : line.text;
+        d.className = k === 0 ? "chart-tip-title" : typeof line !== "string" ? "chart-tip-line strong"
+          : text.startsWith("✓") ? "chart-tip-line ok" : "chart-tip-line";   // ✓ = a condition that held
+        d.textContent = text;
         return d;
       }));
     }
@@ -263,6 +299,27 @@ export class ChartEngine {
     }
     this.applyPriceMargins();
     this.applyMarkers();
+    this.prevCloseLine = null;      // its line went with the old series
+    this.applyPrevClose();
+  }
+
+  /** Intraday: the previous trading day's close as a dashed line labelled on the price axis. */
+  private applyPrevClose(): void {
+    if (this.prevCloseLine) { try { this.priceSeries.removePriceLine(this.prevCloseLine); } catch { /* series replaced */ } }
+    this.prevCloseLine = null;
+    if (this.prevClose === null) return;
+    this.prevCloseLine = this.priceSeries.createPriceLine({
+      price: this.prevClose, color: COLORS.prevClose, lineWidth: 1, lineStyle: 1, axisLabelVisible: true, title: "Prev close",
+    });
+  }
+
+  /** Intraday session marks and previous close for the loaded K lines (none on daily and longer intervals). */
+  private applySessions(): void {
+    const d = this.data, intraday = !!this.meta?.intraday && !!d?.time.length;
+    const layout = intraday ? sessionLayout(d!.time) : null;
+    this.sessions.forEach((m) => m.setData(intraday ? d!.time : [], layout));
+    const pc = intraday ? previousClose(d!.time, d!.close, this.rangeInfo?.base) : null;
+    if (pc !== this.prevClose) { this.prevClose = pc; this.applyPrevClose(); }
   }
 
   // ---------------------------------------------------------------- strategy marks
@@ -270,6 +327,34 @@ export class ChartEngine {
   setMarkers(markers: ChartMarker[]): void {
     this.markers = markers;
     this.applyMarkers();
+  }
+
+  /** Lines on the price pane (replacing the previous ones). */
+  setSegments(segments: ChartSegment[]): void {
+    this.segments = segments;
+    this.applySegments();
+  }
+
+  private applySegments(): void {
+    for (const s of this.segmentSeries) { try { this.main.removeSeries(s); } catch { /* already gone */ } }
+    this.segmentSeries = [];
+    const d = this.data;
+    if (!d?.time.length) return;
+    const precision = d.close[d.close.length - 1] < 1 ? 4 : 2;
+    try {
+      for (const g of this.segments) {
+        // only K lines of the chart (no extra time points), left to right
+        if (!this.timeIndex.has(g.t1) || !this.timeIndex.has(g.t2) || g.t1 >= g.t2) continue;
+        const s = this.main.addLineSeries({
+          color: g.color, lineWidth: g.width ?? 1, lineStyle: g.dashed ? 2 : 0, priceLineVisible: false,
+          lastValueVisible: !!g.title, title: g.title ?? "", crosshairMarkerVisible: false,
+          autoscaleInfoProvider: () => null,          // never stretches the price scale
+          priceFormat: { type: "price", precision, minMove: 1 / 10 ** precision },
+        });
+        s.setData([{ time: g.t1 as Time, value: g.p1 }, { time: g.t2 as Time, value: g.p2 }]);
+        this.segmentSeries.push(s);
+      }
+    } catch (e) { console.error("chart segments:", e); }   // an overlay must never break the chart
   }
 
   /** Markers on the MACD pane (the strategy's MACD entries). */
@@ -496,6 +581,8 @@ export class ChartEngine {
     if (!cols || !n) {
       this.seriesPlan().forEach(([s]) => s.setData([]));
       this.applyMarkers();
+      this.applySegments();
+      this.applySessions();
       this.emitLegend();
       this.emitRange();
       return;
@@ -523,8 +610,10 @@ export class ChartEngine {
         this.showFrom(payload.view_start);
       }
       this.applyMarkers();
+      this.applySegments();
     }
     if (this.macdZ && !canIncrement) this.applyMacdZ();
+    this.applySessions();
     this.emitLegend();
     this.emitRange();
   }
@@ -592,8 +681,10 @@ export class ChartEngine {
     const intraday = this.meta!.intraday;
     this.charts.forEach((c) => c.applyOptions({
       localization: { timeFormatter: (t: Time) => barTime(t as number, intraday) },
-      timeScale: { timeVisible: intraday },
+      // intraday: a new trading day's tick reads "Tue 12/9" (not just "9"); times and longer spans as the library
+      timeScale: { timeVisible: intraday, tickMarkFormatter: intraday ? dayTick : () => null },
     }));
+    this.applyVixVisible();
   }
 
   // ---------------------------------------------------------------- options
@@ -617,13 +708,19 @@ export class ChartEngine {
     this.enabled = new Set(enabled);
     this.overlaySeries.forEach((o) => o.series.applyOptions({ visible: this.enabled.has(o.key) }));
     this.volSeries.applyOptions({ visible: this.enabled.has("volume") });
-    this.vixSeries.applyOptions({ visible: this.enabled.has("vix") });
+    this.applyVixVisible();
     this.bbFill.applyOptions({ visible: this.enabled.has("bb") });
     this.applyPriceMargins();
     // Only the bottom-most visible pane shows the time axis (panes: price, RSI, MACD).
     const bottom = this.enabled.has("macd") ? this.macdChart : this.enabled.has("rsi") ? this.rsiChart : this.main;
     this.charts.forEach((c) => c.applyOptions({ timeScale: { visible: c === bottom } }));
     this.emitLegend();
+  }
+
+  /** The VIX is a daily close: on intraday intervals it would be a flat line with a step at each day, so it is not
+   *  drawn there (its value stays in the legend). */
+  private applyVixVisible(): void {
+    this.vixSeries.applyOptions({ visible: this.enabled.has("vix") && !this.meta?.intraday });
   }
 
   // ---------------------------------------------------------------- legend

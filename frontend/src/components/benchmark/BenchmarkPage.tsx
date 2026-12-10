@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { price } from "../../lib/format";
 import { api, ApiError, isAbort } from "../../services/api";
-import { BENCH_INTERVALS, BENCH_RANGES, BUDGET, BUY, loadLimit, longYears, rangesFor, benchSpans, spanLabel, type BenchInterval, type BenchRange, type BenchSpan, type Approach, type BenchStats } from "../../strategy/benchmark";
+import { BENCH_INTERVALS, BENCH_MONEY, BENCH_RANGES, loadLimit, moneyOk, sharesAt, longYears, rangesFor, benchSpans, spanLabel, type BenchInterval, type BenchRange, type BenchSpan, type Approach, type BenchStats, type BenchMoney } from "../../strategy/benchmark";
 import type { BenchJob, BenchReply } from "../../strategy/benchWorker";
 import { prepare, type Prepared, type StrategyOptions } from "../../strategy/custom";
 import { WIN_WITHIN } from "../../strategy/simulate";
@@ -34,10 +34,25 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((done) => {
   signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true });
 });
 
-interface Saved { tickers: string[]; interval: BenchInterval; range: BenchRange }
+/** money: the max budget (every approach gets it) and the strategy's dollars or shares a buy */
+interface Saved { tickers: string[]; interval: BenchInterval; range: BenchRange; money: BenchMoney }
+
+/** The saved money ({budget, by, buy, shares}; an older {budget, buy}: dollars; a version that saved a % a buy
+ *  ({budget, pct}): that % of the budget in dollars). */
+function savedMoney(m: unknown): BenchMoney | null {
+  if (!m || typeof m !== "object") return null;
+  const { budget, by, buy, shares, pct } = m as Record<string, unknown>;
+  if (typeof budget !== "number") return null;
+  const out: BenchMoney = {
+    budget, by: by === "shares" ? "shares" : "dollars",
+    buy: typeof buy === "number" ? buy : typeof pct === "number" ? Math.round(budget * pct) / 100 : BENCH_MONEY.buy,
+    shares: typeof shares === "number" ? shares : BENCH_MONEY.shares,
+  };
+  return moneyOk(out) ? out : null;
+}
 
 function loadSaved(): Saved {
-  const fresh: Saved = { tickers: DEFAULT_TICKERS, interval: "1Day", range: "1Y" };
+  const fresh: Saved = { tickers: DEFAULT_TICKERS, interval: "1Day", range: "1Y", money: BENCH_MONEY };
   try {
     const s = JSON.parse(localStorage.getItem(STORE) ?? "null") as Partial<Saved> | null;
     if (!s || typeof s !== "object") return fresh;
@@ -46,6 +61,7 @@ function loadSaved(): Saved {
         : typeof s.tickers === "string" ? splitTickers(s.tickers).symbols : fresh.tickers,     // a string: saved by an older version
       interval: BENCH_INTERVALS.some(([k]) => k === s.interval) ? s.interval! : fresh.interval,
       range: BENCH_RANGES.includes(s.range!) ? s.range! : fresh.range,     // a range too long for the interval: see `range` below
+      money: savedMoney(s.money) ?? fresh.money,
     };
   } catch {
     return fresh;
@@ -144,24 +160,27 @@ const COLS: Col[] = [
 
 interface Row { symbol: string; load: Load | undefined; s: BenchStats | null; error?: string; current: boolean }
 
-const APPROACHES: [keyof Omit<BenchStats["budget"], "weeks" | "close">, string][] = [["strategy", "Your strategy"], ["lump", "Lump sum, day 1"], ["dca", "Weekly DCA"]];
+const APPROACHES: [keyof Omit<BenchStats["budget"], "weeks" | "close" | "budget">, string][] = [["strategy", "Your strategy"], ["lump", "Lump sum, day 1"], ["dca", "Weekly DCA"]];
 const money0 = (v: number) => usd(v, false);
 
 /** Each ticker: the strategy, a lump sum and weekly DCA on the same budget, one row each - profit (and % of the
- *  budget), the average share of the budget invested, the largest fall of the budget's value, and the shares held at
- *  the range's end with their average cost. */
+ *  budget), split into realized and unrealized, the average dollars invested (and share of the budget), the largest
+ *  fall of the budget's value, and what is held at the range's end (its cost and value) with its average cost. */
 function BudgetTable({ title, rows }: { title: string; rows: Row[] }) {
   const done = rows.filter((r) => r.s);
   if (!done.length) return null;
   const wins = Object.fromEntries(APPROACHES.map(([k]) => [k, 0])) as Record<string, number>;
   const bestOf = (b: BenchStats["budget"]) => APPROACHES.reduce((a, [k]) => (b[k].profit > b[a].profit ? k : a), APPROACHES[0][0]);
   for (const r of done) wins[bestOf(r.s!.budget)]++;
+  const BUDGET = done[0].s!.budget.budget;
   const cells = (a: Approach, best: boolean, close: number) => (
     <>
       <td className={best ? "bm-best" : undefined}><b className={cls(a.profit)}>{usd(a.profit)}</b><small className="op-sub">{sp(a.ret, 1)} of {money0(BUDGET)}</small></td>
-      <td>{pct(a.inMarket, 0)}</td>
+      <td><span className={cls(a.realized)}>{Math.abs(a.realized) < 0.005 ? "—" : usd(a.realized)}</span></td>
+      <td><span className={cls(a.unrealized)}>{Math.abs(a.unrealized) < 0.005 ? "—" : usd(a.unrealized)}</span></td>
+      <td>{money0(a.avgHeld)}<small className="op-sub">{pct(a.inMarket, 0)} of the budget</small></td>
       <td className="down">{a.maxDD > 0 ? `−${pct(a.maxDD, 1)}` : "0%"}</td>
-      <td>{a.shares > 1e-9 ? a.shares.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "—"}</td>
+      <td>{a.heldCost > 0 ? <>{money0(a.heldCost)}<small className="op-sub">worth {money0(a.heldValue)}</small></> : "—"}</td>
       <td>{a.avgCost === null ? "—" : <>{price(a.avgCost)}<small className="op-sub">{sp(close / a.avgCost - 1, 1)} vs last close</small></>}</td>
     </>
   );
@@ -175,9 +194,11 @@ function BudgetTable({ title, rows }: { title: string; rows: Row[] }) {
               <th className="l">Ticker</th>
               <th className="l">Approach</th>
               <th title={`value at the range's end - ${money0(BUDGET)} (held shares at the last close); below: as a share of the budget`}>Profit</th>
-              <th title="average share of the budget invested (at cost) over the range">In market</th>
+              <th title="profit of the shares sold by the range's end (a partial take profit: the part sold); the lump sum and weekly DCA never sell">Realized</th>
+              <th title="the shares still held at the range's end: their value at the last close minus what they cost">Unrealized</th>
+              <th title="the average dollars invested (at cost) over the range; below: as a share of the budget">Avg holding</th>
               <th title="largest fall of the budget's value (cash + holdings) from a high">Max drawdown</th>
-              <th title="shares held at the range's end">Shares held</th>
+              <th title="what the shares held at the range's end cost; below: their value at the last close">Holding now</th>
               <th title="what the shares held at the range's end cost, per share; below: the last close vs it">Avg cost</th>
             </tr>
           </thead>
@@ -192,7 +213,9 @@ function BudgetTable({ title, rows }: { title: string; rows: Row[] }) {
                         <b>{r.symbol}</b><small className="op-sub">{b.weeks} weeks · last close {price(b.close)}</small>
                       </td>
                     )}
-                    <td className="l">{l}{k === best && <small className="op-sub up">most profit</small>}</td>
+                    <td className="l">{l}
+                      <small className="op-sub">{k === "dca" ? `${money0(b.budget / b.weeks)} a week × ${b.weeks} weeks` : k === "lump" ? `${money0(b.budget)} at the first close` : `your entries · budget ${money0(b.budget)} → ${money0(b.budget + b.strategy.realized)} with the profit realized`}</small>
+                      {k === best && <small className="op-sub up">most profit</small>}</td>
                     {cells(b[k], k === best, b.close)}
                   </tr>
                 ))}
@@ -271,6 +294,54 @@ function Results({ title, rows, onOpen }: { title: string; rows: Row[]; onOpen: 
   );
 }
 
+/** The Benchmark's money: dollars or shares a buy, and the max budget (every approach starts with it; the strategy's moves with its realized profit). */
+function MoneyBox({ money, sizeByWin, onChange }: { money: BenchMoney; sizeByWin: boolean; onChange: (m: BenchMoney) => void }) {
+  const shown = { buy: String(money.buy), shares: String(money.shares), budget: String(money.budget) };
+  const [text, setText] = useState(shown);
+  useEffect(() => { setText({ buy: String(money.buy), shares: String(money.shares), budget: String(money.budget) }); }, [money.buy, money.shares, money.budget]);
+  const dollars = money.by === "dollars";
+  const next = { buy: Number(text.buy), shares: Number(text.shares), budget: Number(text.budget) };
+  const err = dollars && !(next.buy >= 1) ? "A buy must be at least $1."
+    : dollars && next.buy > 1e7 ? "A buy can be at most $10,000,000."
+    : !dollars && !(Number.isInteger(next.shares) && next.shares >= 1) ? "A buy must be a whole number of shares, at least 1."
+    : !dollars && next.shares > 1e7 ? "A buy can be at most 10,000,000 shares."
+    : !(next.budget >= 1) ? "The max budget must be at least $1."
+    : dollars && !(next.budget >= next.buy) ? "The max budget must be at least one buy."
+    : next.budget > 1e9 ? "The max budget can be at most $1,000,000,000." : null;
+  const commit = (t: typeof text, by = money.by) => {
+    const m: BenchMoney = { by, buy: Math.round(Number(t.buy) * 100) / 100, shares: Number(t.shares), budget: Math.round(Number(t.budget) * 100) / 100 };
+    if (moneyOk(m)) onChange(m);       // invalid: keep the last good money
+  };
+  const edit = (k: keyof typeof text, v: string) => { const t = { ...text, [k]: v }; setText(t); commit(t); };
+  const sh = (f: number) => sharesAt(money.shares, f).toLocaleString("en-US");
+  return (
+    <div className="bm-money">
+      <Seg label="Size each buy by" value={money.by} onChange={(v) => { setText(shown); commit(shown, v); }} options={[
+        ["dollars", "Dollars", "the same dollar amount at every buy (fractional shares: amount / buy price)"],
+        ["shares", "Shares", "the same number of shares at every buy"]]} />
+      {dollars
+        ? <label><span>$</span><input type="number" min={1} step={50} inputMode="decimal" value={text.buy} aria-label="Dollars a buy"
+            className={err ? "bad" : undefined} onChange={(e) => edit("buy", e.target.value)} onBlur={() => setText(shown)} /> a buy</label>
+        : <label><input type="number" min={1} step={1} inputMode="numeric" value={text.shares} aria-label="Shares a buy"
+            className={err ? "bad" : undefined} onChange={(e) => edit("shares", e.target.value)} onBlur={() => setText(shown)} /> shares a buy</label>}
+      <label><span>$</span><input type="number" min={1} step={1000} inputMode="decimal" value={text.budget} aria-label="Max budget"
+        className={err ? "bad" : undefined} onChange={(e) => edit("budget", e.target.value)} onBlur={() => setText(shown)} /> max budget</label>
+      <small className={err ? "bm-money-n down" : "bm-money-n"}>
+        {err ?? <>{dollars
+          ? sizeByWin
+            ? <>Each buy is {money0(money.buy * 1.5)} / {money0(money.buy)} / {money0(money.buy * 0.5)} / {money0(money.buy * 0.25)} by its entry card's win-rate rank (best to worst).</>
+            : <>Each buy is {money0(money.buy)}.</>
+          : sizeByWin
+            ? <>Each buy is {sh(1.5)} / {sh(1)} / {sh(0.5)} / {sh(0.25)} shares by its entry card's win-rate rank (best to worst; whole shares, at least 1).</>
+            : <>Each buy is {sh(1)} share{money.shares === 1 ? "" : "s"}.</>}
+          {" "}Your strategy's max budget moves with its trading: it starts here and grows by the profit it realizes (losses take it down);
+          a buy that would take the money in lots held (at cost) past it is skipped{dollars ? "" : " (with shares, a buy costs more as the price rises)"}.
+          {" "}The lump sum and weekly DCA keep the starting budget: all of it at the first close, or the budget ÷ the range's weeks each week.</>}
+      </small>
+    </div>
+  );
+}
+
 interface PageProps {
   active: boolean;
   onOpen: (symbol: string) => void;
@@ -345,7 +416,8 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
   const runTf = run?.interval ?? saved.interval, years = longYears(runTf);
   const range = rangesFor(runTf).includes(saved.range) ? saved.range : "1Y";
   const spans = benchSpans(runTf, range);
-  const sig = JSON.stringify([opts, spans]);
+  const money = saved.money;
+  const sig = JSON.stringify([opts, spans, money]);
   const [results, setResults] = useState<Record<string, Result>>({});
   // jobs sent and not answered yet, by id: the ticker and the history it was given
   const worker = useRef<{ w: Worker; sig: string; spans: BenchSpan[]; jobs: Map<number, { symbol: string; p: Prepared }> } | null>(null);
@@ -379,7 +451,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
         }
         const id = ++jobId.current;
         wk.jobs.set(id, { symbol: s, p: l.p });
-        wk.w.postMessage({ id, symbol: s, p: l.p, o: opts, spans } satisfies BenchJob);
+        wk.w.postMessage({ id, symbol: s, p: l.p, o: opts, spans, money } satisfies BenchJob);
       }
     }, 250);
     return () => clearTimeout(t);
@@ -401,7 +473,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
   const loading = run ? run.symbols.some((s) => loads[s]?.state === "loading") : false;
 
   return (
-    <section className="card ml-card bt-page" id="benchmark">
+    <section className="card ml-card bt-page bm-page" id="benchmark">
       <div className="card-title">
         <h2>Backtest Benchmark <small>your strategy on several tickers · year to date, 3, 5 and 10 years (intraday: YTD, 1 and 2 years) plus the range you pick · which tickers it works best on</small></h2>
       </div>
@@ -423,19 +495,25 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
         {added.length > 0 && <div className="ml-check warn">Not tested yet: {added.join(", ")} - press Run benchmark.</div>}
 
         <StrategySettings o={o} setOpts={setOpts} timeframe={saved.interval}
-          sizing={<span className="bm-fixed">{money0(BUY)} a buy · {money0(BUDGET)} budget (at most {BUDGET / BUY} lots held) - fixed here, so every ticker and approach gets the same money</span>}
+          fixedMoney sizing={<MoneyBox money={money} sizeByWin={o.sizeByWin} onChange={(m) => set({ money: m })} />}
           headExtra={<span className="cs-mode-t" title="the same settings as the Live Charts backtest: a change here or there applies to both">shared with Live Charts</span>} />
 
         {run && shown.length > 0 && (
           <>
             <div className="ml-section bm-part">Tickers compared · {spans.map(spanLabel).join(" · ")}</div>
             {spans.map((r, q) => <Results key={`r-${r}`} title={spanLabel(r)} rows={rows(q)} onOpen={onOpen} />)}
-            <div className="ml-section bm-part">Your strategy vs lump sum vs weekly DCA · the same {money0(BUDGET)} budget</div>
+            <div className="ml-section bm-part">Your strategy vs lump sum vs weekly DCA · the same {money0(money.budget)} budget</div>
             {spans.map((r, q) => <BudgetTable key={`b-${r}`} title={spanLabel(r)} rows={rows(q)} />)}
             <p className="ml-note">
-              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. Budget {money0(BUDGET)} for every approach: your strategy buys {money0(BUY)} at each signal
-              (so at most {BUDGET / BUY} lots held{o.maxLots !== null && o.maxLots < BUDGET / BUY ? `; your max lots held, ${o.maxLots}, is kept` : ""}; a signal while the budget is all invested is skipped),
-              the lump sum buys {money0(BUDGET)} at the range's first close, weekly DCA buys {money0(BUDGET)} / the range's weeks at each week's first close; cash not invested earns nothing.
+              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. Budget {money0(money.budget)} for every approach: your strategy buys {money.by === "shares"
+                ? o.sizeByWin
+                  ? `${money.shares} shares × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, whole shares and at least 1, so ${sharesAt(money.shares, 1.5)} to ${sharesAt(money.shares, 0.25)}; each ticker ranks its own cards on its own history)`
+                  : `${money.shares} share${money.shares === 1 ? "" : "s"} at each signal`
+                : o.sizeByWin
+                  ? `${money0(money.buy)} × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, so ${money0(money.buy * 1.5)} to ${money0(money.buy * 0.25)}; each ticker ranks its own cards on its own history)`
+                  : `${money0(money.buy)} at each signal`}
+              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.maxLots !== null ? `, and so is one while ${o.maxLots} lots are held (your max lots held)` : ""};
+              the lump sum buys {money0(money.budget)} at the range's first close, weekly DCA buys {money0(money.budget)} / the range's weeks at each week's first close; cash not invested earns nothing.
               {" "}A buy is won if sold at a profit, lost if sold at a loss; a lot still held is won if it is above its buy price at the close of its {WIN_WITHIN}th K line, lost if not (not counted before that). Click a column to sort,
               a ticker to open it in Live Charts; the best value of a column is highlighted.
               {intraday && ` On ${run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines the long range is ${years} years: Alpaca sends intraday history in small pieces, and 10 years of one ticker would use the free plan's whole request limit for a minute.`}

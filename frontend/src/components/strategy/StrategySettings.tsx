@@ -163,11 +163,13 @@ interface Props {
   vix?: VixNote | null;
   /** more links beside "Turn all on" / "Reset" */
   headExtra?: ReactNode;
-  /** shown in place of "Each buy" and "Max lots held" (the Benchmark fixes the money) */
+  /** hide "Each buy" and "Max lots held": the Benchmark sizes its buys itself (its own $ a buy and max budget) */
+  fixedMoney?: boolean;
+  /** shown in place of "Each buy" (the Benchmark's money box) */
   sizing?: ReactNode;
 }
 
-export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, sizing }: Props) {
+export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, fixedMoney, sizing }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
@@ -223,13 +225,13 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
       </div>
 
       <div className="bt-bar">
-        <Ctl label="Take profit, each lot">
+        <Ctl label="Take profit, each lot" wide className="bt-tp">
           <Seg<number | null> label="Target" className="seg-grid seg-grid-end" value={o.target} onChange={(v) => set({ target: v })}
             options={[[1, "+1 ATR"], [1.5, "+1.5"], [2, "+2"], [2.5, "+2.5"], [3, "+3"], [3.5, "+3.5"], [4, "+4"], [4.5, "+4.5"], [5, "+5"],
               [6, "+6"], [7, "+7"], [8, "+8"], [9, "+9"], [10, "+10"],
               [null, "Indefinite", "no take profit: a lot is sold only by its stop or max hold; otherwise it is still held"]]} />
         </Ctl>
-        <Ctl label={`Max hold, each lot · ${o.hold === null ? "until take profit / stop" : spanText(timeframe, o.hold)}`}>
+        <Ctl wide className="bt-hold" label={`Max hold, each lot · ${o.hold === null ? "until take profit / stop" : spanText(timeframe, o.hold)}`}>
           <Seg<number | null> label="Time exit" value={o.hold} onChange={(v) => set({ hold: v })}
             options={[
               ...[5, 10, 20, 40].map((n) => [n, n === 5 ? "5 K" : String(n),
@@ -237,16 +239,21 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
               [null, "Indefinite", "no time limit: a lot is sold only by its take profit or stop; otherwise it is still held"],
             ]} />
         </Ctl>
-        <Ctl label="Stop, each lot">
+        <Ctl label="Stop, each lot" wide className="bt-stop">
           <Seg label="Stop loss" className="seg-grid seg-grid-start" value={o.stop} onChange={(v) => set({ stop: v })}
             options={[[null, "None"], [0.5, "0.5 ATR"], [1, "1"], [1.5, "1.5"], [2, "2"], [2.5, "2.5"], [3, "3"], [3.5, "3.5"], [4, "4"], [4.5, "4.5"], [5, "5"], [5.5, "5.5"], [6, "6"]]} />
         </Ctl>
-        {sizing ? <Ctl label="Each buy · budget">{sizing}</Ctl> : (
-          <Ctl label="Each buy">
+        {sizing ? <Ctl label="Each buy · max budget" className="bt-size">{sizing}</Ctl> : !fixedMoney && (
+          <Ctl label="Each buy" className="bt-size">
             <BuySize o={o} set={set} />
           </Ctl>
         )}
-        <Ctl label="When a sell level is hit, sell">
+        <Ctl label="Size by win rate" className="bt-win">
+          <Seg label="Size each buy by its card's win rate" value={o.sizeByWin} onChange={(v) => set({ sizeByWin: v })} options={[
+            [false, "Off", "every buy is the full amount"],
+            [true, "By card", `the checked cards are ranked by their win rate over the whole loaded history (only K lines already settled at each buy count): the best card's buys get 1.5 times the amount, then 1 time, 0.5, and the worst card's 0.25. A buy fired by several cards takes the best of their shares. With "all checked conditions must be met" every buy is fired by all the cards, so it is always the best card's 1.5 times`]]} />
+        </Ctl>
+        <Ctl label="When a sell level is hit, sell" wide className="bt-sell">
           <Seg label="Which lot a sell sells" className="seg-grid seg-grid-3" value={o.sellOrder} onChange={(v) => set({ sellOrder: v })} options={[
             // row 1: each lot sold by its own levels; row 2: the oldest lot (FIFO), or everything held
             ["own", "That lot", "each lot is sold by its own take profit, stop and max hold"],
@@ -256,12 +263,12 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
             ["fifo_cost", "FIFO: cost, keep profit", "first in, first out, and when the oldest lot is sold at a gain (by any lot's take profit, stop or max hold) only the shares worth what it cost are sold; the rest - the profit - is kept, held to the end with no sell level. At a loss the whole lot is sold"],
             ["all", "Everything", "when any lot's take profit, stop or max hold is hit, every lot held is sold at that price; the next buy starts a new position"]]} />
         </Ctl>
-        {!sizing && (
-          <Ctl label="Max lots held">
+        {!fixedMoney && (
+          <Ctl label="Max lots held" className="bt-lots">
             <MaxLots value={o.maxLots} onChange={(v) => set({ maxLots: v })} />
           </Ctl>
         )}
-        <Ctl label="Buy at">
+        <Ctl label="Buy at" className="bt-entry">
           <Seg label="Entry price" value={o.entry} onChange={(v) => set({ entry: v })} options={[
             ["next_open", "Next open", "the open of the K line after the signal"], ["close", "Signal close"]]} />
         </Ctl>
