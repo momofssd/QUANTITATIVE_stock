@@ -10,10 +10,11 @@ import {
   COND_KEYS, COND_SHORT, positionAt, sizeText, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
-import { applyCandidate, sameSearched, type OptimalResult } from "../../strategy/optimize";
+import { applyCandidate, sameSearched, WIN_MIN, type OptimalResult, type WinOptimal } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
+import { WinOptimalPanel } from "./WinOptimal";
 import { spanText, StrategySettings } from "./StrategySettings";
 import { cls, Equity, pct, Seg, sp, StatsTable, Tile, usd } from "./ui";
 
@@ -52,7 +53,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
   // from (history, the entry settings and the range)
   // (before: the settings when the search started - the best combination is loaded into the backtest when it ends,
   // and Undo brings these back)
-  const [opt, setOpt] = useState<{ r: OptimalResult | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
+  const [opt, setOpt] = useState<{ r: OptimalResult | WinOptimal | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
   const optsNow = useRef(o);
   optsNow.current = o;
   const [searching, setSearching] = useState<number | null>(null);    // share done while the search runs
@@ -83,9 +84,11 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         setOpt({ r: m.result, prep, sig: at, before });
         // load the best entry and exit into the backtest (its results and the chart's marks follow) - unless the
         // settings were changed while it searched
-        const best = m.result?.ranked[0];
-        if (best && best.score >= 0 && sameSearched(optsNow.current, before) && searchSig(optsNow.current, null) === searchSig(before, null)) {
-          s.setOpts(applyCandidate(optsNow.current, best.o));
+        const r = m.result;
+        // win rate: the cards found (only if one reached the bar); otherwise the best ranked combination
+        const best = !r ? null : "kind" in r ? (r.cards.some((q) => q.on) ? r.o : null) : r.ranked[0] && r.ranked[0].score >= 0 ? r.ranked[0].o : null;
+        if (best && sameSearched(optsNow.current, before) && searchSig(optsNow.current, null) === searchSig(before, null)) {
+          s.setOpts(applyCandidate(optsNow.current, best));
         }
       } else setOptError(`Optimization failed: ${m.error}`);
     };
@@ -121,11 +124,14 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         {res && matches && (
           <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show on chart</label>
         )}
-        <Seg<boolean> label="Optimization mode" value={o.optLong} onChange={(v) => s.setOpts({ ...o, optLong: v })} options={[
-          [false, "Regular", "Optimization searches exits with a take profit (+1 to +10 ATR), a stop and a max hold"],
-          [true, "Long-term", "Optimization searches exits with no take profit and max hold indefinite: a lot is sold only by its stop (or held)"]]} />
+        <Seg label="Optimization goal" value={o.optWin ? "win" : o.optLong ? "long" : "regular"}
+          onChange={(v) => s.setOpts({ ...o, optWin: v === "win", optLong: v === "long" })} options={[
+          ["regular", "Regular", "Optimization searches the entry and exits with a take profit (+1 to +10 ATR), a stop and a max hold, for the highest ROI"],
+          ["long", "Long-term", "Optimization searches the entry and exits with no take profit and max hold indefinite (a lot is sold only by its stop, or held), for the highest ROI"],
+          ["win", "Win rate", `Optimization finds each entry card's best level by its win rate; a card below ${Math.round(WIN_MIN * 100)}% is turned off. Exits are kept as set`]]} />
         <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
           title={searching !== null || wantOpt ? "Cancel the search"
+            : o.optWin ? `Win rate: each card's best level by its win rate, turned on only at ${Math.round(WIN_MIN * 100)}% or better (exits kept)`
             : o.optLong ? "Long term: search the entry conditions, their levels and the stop (no take profit, max hold indefinite) together for the highest ROI on capital used"
               : "Search the entry conditions, their levels and the exits (take profit, stop, max hold) together for the highest ROI on capital used"}>
           {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
@@ -146,7 +152,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         {p && !matches && (
           <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Back Test to test the chart's symbol and interval.</div>
         )}
-        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null}
+        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null} wins={res?.wins ?? null}
           vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} />
       </div>
     </section>
@@ -165,7 +171,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
       <div className="ml-body">
         {opt && p && opt.prep === p && (
           <div ref={optRef}>
-            {opt.r ? (
+            {opt.r && "kind" in opt.r ? (
+              <WinOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
+                before={opt.before} onClose={() => setOpt(null)} />
+            ) : opt.r ? (
               <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
                 before={opt.before} onClose={() => setOpt(null)} />
             ) : (

@@ -30,7 +30,7 @@ import { useClock } from "./hooks/useClock";
 import { useHealth } from "./hooks/useHealth";
 import { useLiveStream } from "./hooks/useLiveStream";
 import { loadOpts, useCustomStrategy } from "./hooks/useCustomStrategy";
-import { MACD_SETS, type MacdSet } from "./strategy/custom";
+import { MACD_SETS, type BbK, type MacdSet } from "./strategy/custom";
 import { isIntraday } from "./config/timeframes";
 import { usePolling } from "./hooks/usePolling";
 import { useQuote } from "./hooks/useQuote";
@@ -61,8 +61,16 @@ export default function App() {
   // the MACD pane follows the strategy's MACD (its MACD condition checked): the chart's own MACD setting is left as it
   // is and comes back when the condition is unchecked. Set from the strategy's options below (declared after this).
   const [stratMacd, setStratMacd] = useState<MacdSet | null>(() => { const o = loadOpts(); return o.conds.macd ? o.macdSet : null; });
-  const chartParams = useMemo(() => (stratMacd ? { ...params, macd: [...MACD_SETS[stratMacd]] as [number, number, number] } : params),
-    [params, stratMacd]);
+  // likewise the Bollinger band follows the strategy's band (its Bollinger condition checked): length 20, the card's width
+  const [stratBb, setStratBb] = useState<BbK | null>(() => { const o = loadOpts(); return o.conds.bb ? o.bbK : null; });
+  const chartParams = useMemo(() => {
+    if (!stratMacd && stratBb === null) return params;
+    return {
+      ...params,
+      ...(stratMacd ? { macd: [...MACD_SETS[stratMacd]] as [number, number, number] } : {}),
+      ...(stratBb !== null ? { bb: [20, stratBb] as [number, number] } : {}),
+    };
+  }, [params, stratMacd, stratBb]);
   const barsApi = useBars({ symbol, range, timeframe, from, to, extended, params: chartParams }, ready, banner.showApiError);
 
   // Strategy backtest (the user's own entry rules): entries marked on the K lines, the latest K line's state above
@@ -78,6 +86,9 @@ export default function App() {
   // the chart's MACD pane follows the strategy's MACD while the MACD condition is checked
   const wantMacd = strat.opts.conds.macd ? strat.opts.macdSet : null;
   useEffect(() => setStratMacd(wantMacd), [wantMacd]);
+  // and the chart's Bollinger band follows the card's band width while the Bollinger condition is checked
+  const wantBb = strat.opts.conds.bb ? strat.opts.bbK : null;
+  useEffect(() => setStratBb(wantBb), [wantBb]);
   const [stratOn, setStratOn] = useState(true);
   /** the column beside the chart, where the strategy backtest's settings card is shown */
   const [sideEl, setSideEl] = useState<HTMLElement | null>(null);

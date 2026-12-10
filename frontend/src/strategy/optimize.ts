@@ -23,7 +23,7 @@
  * check period; its result there is shown beside it. A history too short for that (e.g. intraday) is split 70 / 30. Each period is simulated as if it ended at its own last K line (lots still held then are valued at
  * that close), so the search cannot peek into the check period.
  */
-import { bookTrades, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { bookTrades, condWins, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
 /** take profits tried: always one (the search never leaves a lot without a take profit) */
@@ -105,7 +105,7 @@ export const sameSearched = (a: StrategyOptions, b: StrategyOptions) => keyOf(a)
 export const applyCandidate = (o: StrategyOptions, c: StrategyOptions): StrategyOptions => ({ ...o, ...searchedOf(c) });
 
 /** Each condition's levels the search tries. */
-const LEVELS: Record<CondKey, Partial<StrategyOptions>[]> = {
+export const LEVELS: Record<CondKey, Partial<StrategyOptions>[]> = {
   bb: BB_KS.flatMap((bbK) => (["low", "close"] as const).map((bbPrice) => ({ bbK, bbPrice }))),
   rsi: RSI_LEVELS.map((rsiLevel) => ({ rsiLevel })),
   macd: MACD_SET_KEYS.flatMap((macdSet) => MACD_PCTS.map((macdPct) => ({ macdSet, macdPct }))),
@@ -226,4 +226,61 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     ranked, current: { o, search: curSearch, check: curCheck, score: curScore }, checkRank, tried, split: per.split, short: per.short, long,
     search: period(lo, b), check: period(b + 1, hi), ms: performance.now() - t0,
   };
+}
+
+/** Win-rate goal: a card is turned on only if its best level wins at least this share in the search period. */
+export const WIN_MIN = 0.7;
+
+/** A card's win rate (null: fewer than MIN_BUYS K lines judged - too few to tell). */
+export const winRate = (w: CondWins): number | null => (w.won + w.lost >= MIN_BUYS ? w.won / (w.won + w.lost) : null);
+
+export interface WinLevel { lv: Partial<StrategyOptions>; search: CondWins; check: CondWins }
+export interface WinCard {
+  key: CondKey;
+  /** every level tried, best search win rate first (too few judged: last) */
+  levels: WinLevel[];
+  /** the best level, and whether it reaches WIN_MIN in the search period (the card is turned on) */
+  best: WinLevel | null; on: boolean;
+}
+export interface WinOptimal {
+  kind: "win";
+  /** the settings found: each card on with its best level, or off; everything else as set */
+  o: StrategyOptions;
+  cards: WinCard[];
+  tried: number;
+  split: "dated" | "share"; short: boolean;
+  search: Period; check: Period;
+  ms: number;
+}
+
+/**
+ * Win-rate goal: each entry card on its own - every level of the card (LEVELS) is judged by the card's win rate
+ * (condWins: every K line where the condition held, as if bought there, with the exits as set) in the search period;
+ * the best (ties: more K lines judged) turns the card on if it wins at least WIN_MIN of at least MIN_BUYS K lines,
+ * otherwise the card is turned off. Exits, combine and everything else are kept. The check period's win rate of
+ * the same level is shown beside it (never used to choose).
+ */
+export function optimizeWin(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): WinOptimal | null {
+  const t0 = performance.now();
+  const per = periodsOf(p, span);
+  if (!per) return null;
+  const { lo, b, hi } = per;
+  const c = p.chart, cSearch = cut(c, b), cCheck = cut(c, hi);
+  const total = COND_KEYS.reduce((s, k) => s + LEVELS[k].length, 0);
+  let tried = 0;
+  const cards: WinCard[] = COND_KEYS.map((k) => {
+    const levels = LEVELS[k].map((lv): WinLevel => {
+      const x = { ...o, ...lv }, at = signalsOf(p, x).at;
+      tried++; progress?.(tried / total);
+      return { lv, search: condWins(cSearch, x, at, lo, b)[k], check: condWins(cCheck, x, at, b + 1, hi)[k] };
+    });
+    const rate = (l: WinLevel) => winRate(l.search) ?? -1;
+    levels.sort((a, z) => rate(z) - rate(a) || (z.search.won + z.search.lost) - (a.search.won + a.search.lost));
+    const best = levels[0] && winRate(levels[0].search) !== null ? levels[0] : null;
+    return { key: k, levels, best, on: !!best && winRate(best.search)! >= WIN_MIN };
+  });
+  let x: StrategyOptions = { ...o, conds: Object.fromEntries(cards.map((q) => [q.key, q.on])) as Record<CondKey, boolean> };
+  for (const q of cards) if (q.on && q.best) x = { ...x, ...q.best.lv };
+  const period = (from: number, to: number): Period => ({ start: c.date[from], end: c.date[to], k: to - from + 1 });
+  return { kind: "win", o: x, cards, tried, split: per.split, short: per.short, search: period(lo, b), check: period(b + 1, hi), ms: performance.now() - t0 };
 }

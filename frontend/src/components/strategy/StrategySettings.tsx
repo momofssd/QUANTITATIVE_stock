@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, type BbK, type CondKey, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -74,6 +74,36 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
   );
 }
 
+const WIN_TITLE = `Each K line where this condition held in the chart's date range, as if bought there (your Buy at price; ATR (14) of that K line): `
+  + `won if the price reaches +${WIN_REACH} ATR within ${WIN_SHORT} K lines or the lot's own take profit sells it at a profit (your stop and max hold apply); `
+  + `if not, won only if it never drops below -${WIN_DROP_SHORT} ATR within ${WIN_SHORT} K lines and never below -${WIN_DROP_LONG} ATR within ${WIN_LONG} K lines; otherwise lost - as of the latest K line (a lot still held may yet be sold at its take profit). `
+  + `Open: too little history after it to tell yet (not counted).`;
+
+/** A condition's win rate: its K lines judged as entries. */
+function WinRate({ w }: { w: CondWins }) {
+  const n = w.won + w.lost;
+  return (
+    <span className={`cs-win${n ? (w.won / n >= 0.5 ? " up" : " down") : ""}`} title={`${WIN_TITLE}${n ? `
+
+Won: ${w.reach} reached +${WIN_REACH} ATR within ${WIN_SHORT} K lines · ${w.tp} sold later by the take profit at a profit · ${w.safe} held up (no deep drop). Lost: ${w.lost}.` : ""}`}>
+      Win rate <b>{n ? `${Math.round((w.won / n) * 100)}%` : "-"}</b>
+      <small>{n ? `${w.won} of ${n} won` : "none judged"}{w.open ? ` · ${w.open} open` : ""}</small>
+    </span>
+  );
+}
+
+/** A condition's average return: its K lines as lots with your exits. */
+function AvgReturn({ w }: { w: CondWins }) {
+  const a = w.avg;
+  return (
+    <span className={`cs-win${a === null ? "" : a >= 0 ? " up" : " down"}`}
+      title={`Average return of the same K lines, each as a lot with your take profit, stop and max hold: sold at its sell, or still held (${w.held} of ${w.n}) valued at the latest close. Each lot on its own (not FIFO / everything), without trading costs.`}>
+      Avg return <b>{a === null ? "-" : `${a >= 0 ? "+" : ""}${(a * 100).toFixed(2)}%`}</b>
+      <small>{w.n} bought{w.held ? ` · ${w.held} still held` : ""}</small>
+    </span>
+  );
+}
+
 /** Most lots held at once: a number, or empty = no limit. */
 function MaxLots({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
   const [text, setText] = useState(value === null ? "" : String(value));
@@ -128,6 +158,8 @@ interface Props {
   counts?: Record<CondKey, number> | null;
   /** the lowest RSI (14) in the backtest's date range */
   rsiLow?: { value: number; date: string } | null;
+  /** each condition's K lines judged as entries (the win rate shown on checked cards) */
+  wins?: Record<CondKey, CondWins> | null;
   vix?: VixNote | null;
   /** more links beside "Turn all on" / "Reset" */
   headExtra?: ReactNode;
@@ -135,7 +167,7 @@ interface Props {
   sizing?: ReactNode;
 }
 
-export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, vix, headExtra, sizing }: Props) {
+export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, sizing }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
@@ -180,6 +212,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, vix, h
             ) : vix.available < 0.99 && (
               <span className="cs-range-w">{vix.source} only from {vix.from} ({Math.round(vix.available * 100)}% of this history): earlier K lines can't meet this condition.</span>
             ))}
+            {wins && o.conds[k] && <><WinRate w={wins[k]} /><AvgReturn w={wins[k]} /></>}
             <CondParam k={k} o={o} set={set} />
             {k === "rsi" && rsiLow && (
               <small className="cs-note">RSI (14) on the close; lowest in the date range: <b>{rsiLow.value.toFixed(1)}</b> on {rsiLow.date}

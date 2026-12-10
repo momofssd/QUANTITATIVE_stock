@@ -75,6 +75,8 @@ export interface StrategyOptions {
   /** the Optimization's mode: false = regular (every exit has a take profit); true = long term (no take profit, max
    *  hold indefinite: a lot is sold only by its stop, or held) */
   optLong: boolean;
+  /** optimization goal: each card's best levels by its win rate (cards under WIN_MIN off); exits kept */
+  optWin: boolean;
 }
 
 /** Shares one buy gets at `price`. */
@@ -86,9 +88,9 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, vix: true }, combine: "any", window: 1, bbPrice: "close", bbK: 2.5, rsiLevel: 30,
-  vixRise: 20, vixDays: 5,
+  vixRise: 30, vixDays: 7,
   macdSet: "7-21-5", macdPct: 95, target: 3.5, hold: null, entry: "close", stop: 6,
-  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo", optLong: false,
+  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo", optLong: false, optWin: false,
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
@@ -295,6 +297,69 @@ export interface StrategyResult {
   counts: Record<CondKey, number>;
   /** the lowest RSI (14) in the range and its K line (null: none usable) - shows how close RSI came to the level */
   rsiLow: { value: number; date: string } | null;
+  /** per condition: its K lines in the range judged as entries (see condWins) */
+  wins: Record<CondKey, CondWins>;
+}
+
+/** Win rule of a condition's K lines, each judged as if bought there at the options' entry price (levels in ATR (14)
+ *  of the signal K line from the entry price; K lines counted from the one after a close entry, from the entry K line
+ *  for a next-open entry): won if the price reaches +WIN_REACH ATR within WIN_SHORT K lines or the lot's own take
+ *  profit sells it at a profit (with the options' stop and max hold); else won if it never goes below
+ *  -WIN_DROP_SHORT ATR within WIN_SHORT K lines and never below -WIN_DROP_LONG ATR within WIN_LONG K lines;
+ *  otherwise lost - as of the latest K line (a lot still held may be sold at its take profit later). Open (not
+ *  counted) while the history after it is too short to tell. */
+export const WIN_REACH = 3.5, WIN_SHORT = 20, WIN_DROP_SHORT = 2, WIN_LONG = 60, WIN_DROP_LONG = 5;
+/** won = reach + tp + safe: reached +3.5 ATR in time, sold by its take profit at a profit (later), or held up.
+ *  avg: average return of the same K lines as lots with the options' own exits (take profit / stop / max hold): sold
+ *  at its sell, or still held (held of them) at the latest close; null = none bought yet */
+export interface CondWins { won: number; lost: number; open: number; reach: number; tp: number; safe: number; avg: number | null; n: number; held: number }
+type WinVerdict = "reach" | "tp" | "safe" | "lost" | "open";
+
+/** c: the chart (cut after a period's last K line to judge that period as if it ended there); at: per row of c. */
+export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], lo: number, hi: number): Record<CondKey, CondWins> {
+  const last = c.time.length - 1;
+  const series: Series = { chart: c, horizon: o.hold ?? Infinity };
+  const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0 }])) as Record<CondKey, CondWins>;
+  const sum = Object.fromEntries(COND_KEYS.map((k) => [k, 0])) as Record<CondKey, number>;
+  const judge = (i: number): { v: WinVerdict; ret: number; held: boolean } | null => {
+    const e = o.entry === "next_open" ? i + 1 : i;
+    if (e > last) return null;                                // bought at the next open, which hasn't come yet
+    const px = o.entry === "next_open" ? c.open[e] : c.close[i], a = c.atr[i];
+    // the lot with its own exits: its return (opened beyond a level: sold at that open, 0; still held: the latest close)
+    const tp = o.target === null ? Infinity : c.close[i] + o.target * a, sl = o.stop === null ? null : c.close[i] - o.stop * a;
+    const s = simulate(series, i, e, px, tp, sl, o.entry === "close");
+    const ret = typeof s === "string" ? 0 : s.price / px - 1, held = typeof s !== "string" && s.reason === "open";
+    return { v: verdictAt(i, e, px, a, s), ret, held };
+  };
+  const verdictAt = (i: number, e: number, px: number, a: number, s: ReturnType<typeof simulate>): WinVerdict => {
+    const j0 = o.entry === "close" ? i + 1 : e;
+    // the upside: +3.5 ATR within 20 K lines
+    for (let j = j0; j <= Math.min(j0 + WIN_SHORT - 1, last); j++) if (c.high[j] >= px + WIN_REACH * a) return "reach";
+    // or its own take profit sells it at a profit
+    if (typeof s !== "string" && s.reason === "target" && s.price > px) return "tp";
+    // else the drawdown: never below -2 ATR within 20 K lines and never below -5 ATR within 60
+    let dropped = false;
+    for (let j = j0; j <= Math.min(j0 + WIN_LONG - 1, last) && !dropped; j++) {
+      if (c.low[j] < px - WIN_DROP_LONG * a || (j < j0 + WIN_SHORT && c.low[j] < px - WIN_DROP_SHORT * a)) dropped = true;
+    }
+    if (!dropped) return j0 + WIN_LONG - 1 <= last ? "safe" : "open";
+    // dropped: lost, unless +3.5 ATR can still come within its 20 K lines
+    return j0 + WIN_SHORT - 1 > last ? "open" : "lost";
+  };
+  for (let i = lo; i <= hi; i++) {
+    if (!c.usable[i] || !COND_KEYS.some((k) => at[i][k])) continue;
+    const r = judge(i);
+    if (!r) continue;
+    for (const k of COND_KEYS) {
+      if (!at[i][k]) continue;
+      const w = out[k];
+      w[r.v]++;
+      if (r.v === "reach" || r.v === "tp" || r.v === "safe") w.won++;
+      w.n++; sum[k] += r.ret; if (r.held) w.held++;
+    }
+  }
+  for (const k of COND_KEYS) out[k].avg = out[k].n ? sum[k] / out[k].n : null;
+  return out;
 }
 
 const MIN_EPISODES = 10;
@@ -496,6 +561,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const { chosen, at, within, fires } = signalsOf(p, o);
   const counts = Object.fromEntries(COND_KEYS.map((k) => [k, at.filter((a, i) => i >= lo && i <= hi && c.usable[i] && a[k]).length])) as Record<CondKey, number>;
   const { trades, signals, skipped, pending } = bookTrades(c, o, fires, lo, hi);
+  const wins = condWins(c, o, at, lo, hi);
   let rsiLow: StrategyResult["rsiLow"] = null;
   for (let i = lo; i <= hi; i++) if (c.usable[i] && (!rsiLow || p.rsi[i] < rsiLow.value)) rsiLow = { value: p.rsi[i], date: c.date[i] };
   const so ={ ...o, mode: "every" as const, sellAll: o.sellOrder === "all" };
@@ -554,7 +620,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const money = moneyOf(c, o, trades, lo, hi);
 
   const range = { start: c.date[lo], end: c.date[hi], k: hi - lo + 1, clipped: !!span && span.from < c.time[0], whole: !span };
-  return { options: o, chosen, signals, skipped, buys: signals - skipped, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped), latest, counts, rsiLow };
+  return { options: o, chosen, signals, skipped, buys: signals - skipped, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped), latest, counts, rsiLow, wins };
 }
 
 function verdictOf(all: BtStats | null, halves: [BtStats | null, BtStats | null], o: StrategyOptions, nChosen: number,

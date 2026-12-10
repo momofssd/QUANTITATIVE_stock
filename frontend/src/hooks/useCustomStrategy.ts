@@ -47,6 +47,7 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (!VIX_DAYS.includes(o.vixDays)) o.vixDays = DEFAULT_STRATEGY.vixDays;
   if (!["own", "fifo", "all", "cost", "profit", "fifo_cost"].includes(o.sellOrder)) o.sellOrder = DEFAULT_STRATEGY.sellOrder;
   if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
+  if (typeof o.optWin !== "boolean") o.optWin = DEFAULT_STRATEGY.optWin;
   // settings saved by an older version: the Optimization's "best edge" ranking was removed
   delete old.optRank;
   return o;
