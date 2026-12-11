@@ -1,6 +1,7 @@
 """GET /api/strategy/data/{symbol}: completed K lines for the browser-side strategy backtest (fake Alpaca)."""
 import pandas as pd
 
+from backend.app.api.routes import strategy as strategy_route
 from backend.app.services import strategy_service
 
 ET = "America/New_York"
@@ -62,3 +63,9 @@ def test_limit_sets_how_many_k_lines_are_loaded(client):
     assert d["limit"] == 300 and len(d["time"]) == strategy_service.WARMUP + 300
     for bad in (50, 20001):
         assert client.get("/api/strategy/data/AAPL", params={"timeframe": "1Day", "limit": bad}).status_code == 422
+
+
+def test_vix_now(client, monkeypatch):
+    monkeypatch.setattr(strategy_route.yahoo, "fetch_vix_now",
+                        lambda: (24.123456, pd.Timestamp("2026-12-11 15:38", tz="UTC")))
+    assert client.get("/api/vix/now").json() == {"value": 24.1235, "time": "2026-12-11 10:38"}

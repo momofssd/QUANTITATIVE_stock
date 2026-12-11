@@ -189,7 +189,7 @@ button:disabled { cursor: not-allowed; }
 /* many buttons: two full rows of equal cells (1px lines between them); the odd one out - "Indefinite" last, "None"
    first - takes both rows, so no cell is left empty */
 .cs-win { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin: 0 0 4px; font-size: 12px; color: var(--ink-2); cursor: help; }
-.cs-win + .cs-win + * { margin-top: 4px; }
+.cs-win + :not(.cs-win) { margin-top: 4px; }
 .cs-win b { font-size: 14px; font-variant-numeric: tabular-nums; }
 .cs-win.up b { color: #2e7d32; }
 .cs-win.down b { color: #c62828; }
@@ -267,6 +267,7 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 .chart-tip-title { font-weight: 700; margin-bottom: 2px; }
 .chart-tip-line { white-space: normal; }
 .chart-tip-line.ok { color: var(--green); font-weight: 600; }
+.chart-tip-line.near { color: #9a6700; font-weight: 600; }
 .chart-tip-line.strong { font-weight: 700; color: var(--ink); }
 .chart-overlay {
   position: absolute; inset: 0; display: grid; place-items: center; z-index: 10;

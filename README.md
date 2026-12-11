@@ -54,6 +54,13 @@ candles.
 
 Combine them as "all must be met" (optionally within the last N candles) or "any one is enough".
 
+**How close is it now.** Put the mouse over the chart's current candle (anywhere in its column) to see, before it
+closes, how close each checked condition is to an entry. No Back Test needed. For each condition it shows how far the
+price (or the VIX) must move, the level that triggers it, and its value now; a met condition shows how far it can move
+and stay met. Amber = within one average candle's range (ATR), or at least 60% of the VIX rise. It updates with every
+live trade. The VIX is Yahoo's latest, which can be about 15 minutes old (its time is shown). Once the candle has
+closed it shows the final state.
+
 **Win rate on each card.** After a backtest, every checked condition's card shows its win rate. It counts each
 candle in the date range where that condition held, judged as if bought there (at your "Buy at" price; levels in
 ATR (14) of that candle, from the buy price):
@@ -66,7 +73,10 @@ ATR (14) of that candle, from the buy price):
 
 Hover the rate for how many won each way. Below it, **Avg return** is the average return of the same candles, each as
 a lot with your take profit, stop and max hold on its own: sold at its sell, or valued at the latest close if still
-held (without trading costs).
+held (without trading costs). **Avg pullback** is how far those lots fell on average: each lot's deepest drop below
+its buy price (by the candles' lows) until it is sold, or until now if still held. A lot sold at a loss counts at
+least that loss; one that never went below its buy price counts as 0%. Beside it: the worst pullback and how many lots
+were sold at a loss.
 
 **How the signals decide an entry**
 

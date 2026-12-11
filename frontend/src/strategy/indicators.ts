@@ -120,7 +120,7 @@ export interface AdaptiveMacdParams {
 export const ADAPTIVE_DEFAULTS: AdaptiveMacdParams = { lookback: 252, percentile: 80, minSamples: 20, histSlope: 1, lineSlope: 1 };
 
 /** Percentile of sorted values, linear interpolation between closest ranks (as numpy's default). */
-function percentileOf(sorted: number[], q: number): number {
+export function percentileOf(sorted: number[], q: number): number {
   const pos = (sorted.length - 1) * (q / 100), lo = Math.floor(pos), hi = Math.ceil(pos);
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }

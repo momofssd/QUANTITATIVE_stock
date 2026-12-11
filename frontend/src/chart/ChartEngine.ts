@@ -55,8 +55,8 @@ export interface ChartMarker {
   /** shown in a tooltip while the mouse is over the marker: a title line, then detail lines (strong: in bold) */
   tip?: TipLine[];
 }
-/** A tooltip line: text, or text to show in bold. */
-export type TipLine = string | { text: string; strong: true };
+/** A tooltip line: text, text to show in bold, or text marked as nearly there. */
+export type TipLine = string | { text: string; strong: true } | { text: string; near: true };
 type AnySeries = ISeriesApi<SeriesType>;
 type PointKind = "price" | "vol" | "macdHist" | string;
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -140,6 +140,12 @@ export class ChartEngine {
   private zLineK = 1;
   /** the tooltip of the marker under the mouse (strategy buys: their entry conditions) */
   private readonly tipEl: HTMLDivElement;
+  /** where the mouse is on the price pane (null = not over it), for the tooltip */
+  private tipAt: { id: string | null; time?: number; x: number; y: number } | null = null;
+  /** what the tooltip shows now */
+  private tipShown = "";
+  /** the tooltip over the last (current) K line: its lines for the K lines on the chart (null = none) */
+  private nowTip: ((bars: BarColumns, symbol: string) => TipLine[] | null) | null = null;
   /** Price-axis zoom of the price pane (1 = normal auto-scale; < 1 zoomed in, > 1 out), always centred. */
   private yZoom = 1;
   /** Start of the selected range (chart time) - what "fit" returns to. */
@@ -249,20 +255,39 @@ export class ChartEngine {
     this.tipEl.style.display = "none";
     if (getComputedStyle(els.main).position === "static") els.main.style.position = "relative";
     els.main.appendChild(this.tipEl);
-    this.main.subscribeCrosshairMove((param: MouseEventParams) => this.showTip(param, els.main));
+    this.main.subscribeCrosshairMove((param: MouseEventParams) => this.showTip(param));
   }
 
-  private showTip(param: MouseEventParams, host: HTMLElement): void {
-    const id = typeof param.hoveredObjectId === "string" ? param.hoveredObjectId : null;
-    const m = id === null ? undefined : this.markers.find((x) => x.id === id);
-    const el = this.tipEl;
-    if (!m?.tip?.length || !param.point) { el.style.display = "none"; return; }
-    if (el.dataset.id !== id) {
-      el.dataset.id = id!;
-      el.replaceChildren(...m.tip.map((line, k) => {
+  private showTip(param: MouseEventParams): void {
+    this.tipAt = param.point ? {
+      id: typeof param.hoveredObjectId === "string" ? param.hoveredObjectId : null,
+      time: param.time as number | undefined, x: param.point.x, y: param.point.y,
+    } : null;
+    this.drawTip();
+  }
+
+  /** The tooltip over the chart's last K line (how close the entry conditions are); null = none. */
+  setNowTip(tip: ((bars: BarColumns, symbol: string) => TipLine[] | null) | null): void {
+    this.nowTip = tip;
+    this.drawTip();
+  }
+
+  /** The tooltip for where the mouse is: a marker's own, else the current K line's. Drawn again as that K line moves. */
+  private drawTip(): void {
+    const at = this.tipAt, el = this.tipEl, host = el.parentElement, d = this.data;
+    const m = !at || at.id === null ? undefined : this.markers.find((x) => x.id === at.id);
+    let tip: TipLine[] | null = m?.tip ?? null;
+    if (at && !tip?.length && this.nowTip && this.meta && d?.time.length && at.time === d.time[d.time.length - 1]) {
+      try { tip = this.nowTip(d, this.meta.symbol); } catch (e) { console.error("current K line tooltip:", e); }
+    }
+    if (!at || !host || !tip?.length) { el.style.display = "none"; return; }
+    const shown = JSON.stringify(tip);
+    if (this.tipShown !== shown) {
+      this.tipShown = shown;
+      el.replaceChildren(...tip.map((line, k) => {
         const d = document.createElement("div");
         const text = typeof line === "string" ? line : line.text;
-        d.className = k === 0 ? "chart-tip-title" : typeof line !== "string" ? "chart-tip-line strong"
+        d.className = k === 0 ? "chart-tip-title" : typeof line !== "string" ? `chart-tip-line ${"strong" in line ? "strong" : "near"}`
           : text.startsWith("✓") ? "chart-tip-line ok" : "chart-tip-line";   // ✓ = a condition that held
         d.textContent = text;
         return d;
@@ -271,13 +296,14 @@ export class ChartEngine {
     el.style.display = "block";
     // beside the mouse, flipped to stay inside the chart
     const pad = 14, w = el.offsetWidth, h = el.offsetHeight;
-    const x = param.point.x + pad + w > host.clientWidth ? param.point.x - pad - w : param.point.x + pad;
-    const y = param.point.y + pad + h > host.clientHeight ? param.point.y - pad - h : param.point.y + pad;
+    const x = at.x + pad + w > host.clientWidth ? at.x - pad - w : at.x + pad;
+    const y = at.y + pad + h > host.clientHeight ? at.y - pad - h : at.y + pad;
     el.style.left = `${Math.max(0, x)}px`;
     el.style.top = `${Math.max(0, y)}px`;
   }
 
   dispose(): void {
+    this.tipEl.remove();
     this.charts.forEach((c) => c.remove());
   }
 
@@ -616,6 +642,7 @@ export class ChartEngine {
     this.applySessions();
     this.emitLegend();
     this.emitRange();
+    this.drawTip();
   }
 
   /**
@@ -652,6 +679,7 @@ export class ChartEngine {
     if (this.hoverTime === undefined) this.emitLegend();
     this.ticked = true;
     this.emitRange();
+    this.drawTip();
     return true;
   }
 

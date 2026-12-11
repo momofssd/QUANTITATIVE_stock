@@ -29,6 +29,7 @@ import { useChartSettings } from "./hooks/useChartSettings";
 import { useClock } from "./hooks/useClock";
 import { useHealth } from "./hooks/useHealth";
 import { useLiveStream } from "./hooks/useLiveStream";
+import { useEntryWatch } from "./hooks/useEntryWatch";
 import { loadOpts, useCustomStrategy } from "./hooks/useCustomStrategy";
 import { MACD_SETS, type BbK, type MacdSet } from "./strategy/custom";
 import { isIntraday } from "./config/timeframes";
@@ -107,7 +108,11 @@ export default function App() {
   const fibCols = pay?.columns.time ? (pay.columns as BarColumns) : null;
   const fib = useMemo(() => (fibCols && settings.fib !== "off" ? fibDrawing(fibCols, settings.fib, settings.fibSwing) : null),
     [fibCols, settings.fib, settings.fibSwing]);
+  // the mouse over the K line still forming: how close each checked entry condition is (no backtest needed)
+  const entryTip = useEntryWatch({ symbol, timeframe, extended: intradayTf && extended }, strat.opts,
+    ready && isLiveRange(range, to) && pay?.symbol === symbol && pay.timeframe === timeframe);
   const marks = useMemo(() => ({
+    nowTip: entryTip,
     markers: fib?.markers.length ? [...(stratOv?.markers ?? []), ...fib.markers] : stratOv?.markers ?? NO_MARKERS,
     macdMarkers: stratOv?.macdMarkers ?? NO_MARKERS,
     macdZ: stratOv?.macdZ ?? null,
@@ -116,7 +121,7 @@ export default function App() {
     status: stratOv && stratRes && sp
       ? <Boundary label="The strategy check" onReset={stratClear}><StrategyStrip res={stratRes} dates={sp.chart.date} onOpen={openStrategy} /></Boundary>
       : null,
-  }), [stratOv, fib, stratRes, sp, stratClear, openStrategy, stratMacd]);
+  }), [stratOv, fib, stratRes, sp, stratClear, openStrategy, stratMacd, entryTip]);
 
   const chartRef = useRef<PriceChartHandle>(null);
   const [tickVersion, setTickVersion] = useState(0);

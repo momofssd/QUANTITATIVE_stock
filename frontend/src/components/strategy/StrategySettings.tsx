@@ -104,6 +104,18 @@ function AvgReturn({ w }: { w: CondWins }) {
   );
 }
 
+/** A condition's average pullback: how far its lots fell below their buy price before they were sold (or so far). */
+function AvgPullback({ w }: { w: CondWins }) {
+  const p = (v: number) => `${v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(2)}%`;
+  return (
+    <span className={`cs-win${w.dip !== null && w.dip < 0 ? " down" : ""}`}
+      title={`Average pullback of the same lots: each lot's deepest drop below its buy price, by the K lines' lows, from the buy until it is sold (or until now if still held). A lot sold at a loss counts at least that loss; a lot that never went below its buy price counts as 0%.`}>
+      Avg pullback <b>{w.dip === null ? "-" : p(w.dip)}</b>
+      <small>{w.dipMax === null ? "" : `worst ${p(w.dipMax)} · `}{w.atLoss} sold at a loss</small>
+    </span>
+  );
+}
+
 /** Most lots held at once: a number, or empty = no limit. */
 function MaxLots({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
   const [text, setText] = useState(value === null ? "" : String(value));
@@ -214,7 +226,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
             ) : vix.available < 0.99 && (
               <span className="cs-range-w">{vix.source} only from {vix.from} ({Math.round(vix.available * 100)}% of this history): earlier K lines can't meet this condition.</span>
             ))}
-            {wins && o.conds[k] && <><WinRate w={wins[k]} /><AvgReturn w={wins[k]} /></>}
+            {wins && o.conds[k] && <><WinRate w={wins[k]} /><AvgReturn w={wins[k]} /><AvgPullback w={wins[k]} /></>}
             <CondParam k={k} o={o} set={set} />
             {k === "rsi" && rsiLow && (
               <small className="cs-note">RSI (14) on the close; lowest in the date range: <b>{rsiLow.value.toFixed(1)}</b> on {rsiLow.date}

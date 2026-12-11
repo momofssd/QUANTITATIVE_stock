@@ -71,6 +71,8 @@ export const api = {
   /** Strategy backtest: up to 5,000 completed K lines (+ indicator warm-up) of one interval. */
   strategyData: (symbol: string, q: { timeframe: string; extended: boolean; limit?: number }, signal?: AbortSignal) =>
     get<StrategyInput>(`/api/strategy/data/${encodeURIComponent(symbol)}`, { ...q }, signal),
+  /** The latest VIX (Yahoo, at most a minute old on the server) and its time (ET). */
+  vixNow: () => get<{ value: number; time: string }>("/api/vix/now"),
 };
 
 export const isAbort = (e: unknown) => (e as Error)?.name === "AbortError";

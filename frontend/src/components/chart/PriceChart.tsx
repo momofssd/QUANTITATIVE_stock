@@ -3,11 +3,11 @@
  * applyTick() to the parent through a ref so live trades bypass React re-renders.
  */
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { ChartEngine, type ChartMarker, type ChartType, type MacdZ, type ChartSegment } from "../../chart/ChartEngine";
+import { ChartEngine, type ChartMarker, type TipLine, type ChartType, type MacdZ, type ChartSegment } from "../../chart/ChartEngine";
 import type { LegendModel, RangeChange } from "../../chart/legend";
 import type { IndicatorKey } from "../../config/indicators";
 import type { BarsState, ChartOverlay } from "../../hooks/useBars";
-import type { Timeframe } from "../../types/api";
+import type { BarColumns, Timeframe } from "../../types/api";
 import { ChartLegend } from "./ChartLegend";
 
 export interface PriceChartHandle {
@@ -32,13 +32,15 @@ interface Props {
   macdMarkers?: ChartMarker[];
   /** the strategy's standardised MACD gap, drawn on the MACD pane instead of the MACD lines */
   macdZ?: MacdZ | null;
+  /** the tooltip over the last (current) K line: how close the entry conditions are */
+  nowTip?: ((bars: BarColumns, symbol: string) => TipLine[] | null) | null;
 }
 
 const NO_MARKERS: ChartMarker[] = [];
 const NO_SEGMENTS: ChartSegment[] = [];
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
-  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS, macdZ = null, segments }, ref,
+  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS, macdZ = null, segments, nowTip = null }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
   const rsiEl = useRef<HTMLDivElement>(null);
@@ -73,6 +75,8 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   useEffect(() => engine.current?.setMacdMarkers(macdMarkers), [macdMarkers]);
   useEffect(() => engine.current?.setMacdZ(macdZ), [macdZ]);
   useEffect(() => engine.current?.setSegments(segments ?? NO_SEGMENTS), [segments]);
+
+  useEffect(() => engine.current?.setNowTip(nowTip), [nowTip]);
 
   const fit = () => engine.current?.fitView();
   const zoom = (f: number) => engine.current?.zoom(f);

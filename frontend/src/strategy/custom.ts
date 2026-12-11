@@ -321,15 +321,20 @@ export interface StrategyResult {
 export const WIN_REACH = 3.5, WIN_SHORT = 20, WIN_DROP_SHORT = 2, WIN_LONG = 60, WIN_DROP_LONG = 5;
 /** won = reach + tp + safe: reached +3.5 ATR in time, sold by its take profit at a profit (later), or held up.
  *  avg: average return of the same K lines as lots with the options' own exits (take profit / stop / max hold): sold
- *  at its sell, or still held (held of them) at the latest close; null = none bought yet */
-export interface CondWins { won: number; lost: number; open: number; reach: number; tp: number; safe: number; avg: number | null; n: number; held: number }
+ *  at its sell, or still held (held of them) at the latest close; null = none bought yet.
+ *  dip: the average pullback of the same lots - each lot's deepest drop below its buy price while held (0 = never
+ *  below it), a sale at a loss included; dipMax: the deepest one; atLoss: how many were sold at a loss */
+export interface CondWins {
+  won: number; lost: number; open: number; reach: number; tp: number; safe: number; avg: number | null; n: number; held: number;
+  dip: number | null; dipMax: number | null; atLoss: number;
+}
 type WinVerdict = "reach" | "tp" | "safe" | "lost" | "open";
 
 /** c: the chart (cut after a period's last K line to judge that period as if it ended there); at: per row of c. */
 /** One K line judged by the win rule: verdict, its return as a lot with the options' exits, still held, and the K line
  *  by whose close the verdict was settled (Infinity: not yet - open, or lost while a held lot may still reach its take
- *  profit). */
-interface LineVerdict { v: WinVerdict; ret: number; held: boolean; settled: number }
+ *  profit). dip(): the lot's deepest drop below its buy price while held, <= 0 (worked out only when asked for). */
+interface LineVerdict { v: WinVerdict; ret: number; held: boolean; settled: number; dip: () => number }
 
 function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | null {
   const last = c.time.length - 1;
@@ -342,7 +347,16 @@ function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | nu
     const tp = o.target === null ? Infinity : c.close[i] + o.target * a, sl = o.stop === null ? null : c.close[i] - o.stop * a;
     const s = simulate(series, i, e, px, tp, sl, o.entry === "close");
     const ret = typeof s === "string" ? 0 : s.price / px - 1, held = typeof s !== "string" && s.reason === "open";
-    return { ...verdictAt(i, e, px, a, s), ret, held };
+    return { ...verdictAt(i, e, px, a, s), ret, held, dip: () => dipOf(i, e, px, s) };
+  };
+  // the lows from the buy to the sell; on the sell's own K line only what was seen before the sell: a stop (or a sell
+  // at the open) is out at its price, a take profit or max hold may have seen that K line's low first
+  const dipOf = (i: number, e: number, px: number, s: ReturnType<typeof simulate>): number => {
+    if (typeof s === "string") return 0;                       // bought and sold at the same open
+    let low = Math.min(px, s.price);
+    const out = s.reason === "stop" || (s.reason === "target" && s.exit > e && s.price === c.open[s.exit]);
+    for (let j = o.entry === "close" ? i + 1 : e; j <= s.exit; j++) if (!(out && j === s.exit)) low = Math.min(low, c.low[j]);
+    return low / px - 1;
   };
   const verdictAt = (i: number, e: number, px: number, a: number, s: ReturnType<typeof simulate>): { v: WinVerdict; settled: number } => {
     const j0 = o.entry === "close" ? i + 1 : e;
@@ -370,22 +384,25 @@ function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | nu
 }
 
 export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], lo: number, hi: number): Record<CondKey, CondWins> {
-  const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0 }])) as Record<CondKey, CondWins>;
+  const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0, dip: null, dipMax: null, atLoss: 0 }])) as Record<CondKey, CondWins>;
   const sum = Object.fromEntries(COND_KEYS.map((k) => [k, 0])) as Record<CondKey, number>;
   const judge = lineJudge(c, o);
   for (let i = lo; i <= hi; i++) {
     if (!c.usable[i] || !COND_KEYS.some((k) => at[i][k])) continue;
     const r = judge(i);
     if (!r) continue;
+    const dip = r.dip();
     for (const k of COND_KEYS) {
       if (!at[i][k]) continue;
       const w = out[k];
       w[r.v]++;
       if (r.v === "reach" || r.v === "tp" || r.v === "safe") w.won++;
       w.n++; sum[k] += r.ret; if (r.held) w.held++;
+      w.dip = (w.dip ?? 0) + dip; w.dipMax = Math.min(w.dipMax ?? 0, dip);
+      if (!r.held && r.ret < 0) w.atLoss++;
     }
   }
-  for (const k of COND_KEYS) out[k].avg = out[k].n ? sum[k] / out[k].n : null;
+  for (const k of COND_KEYS) { const w = out[k]; w.avg = w.n ? sum[k] / w.n : null; if (w.dip !== null) w.dip /= w.n; }
   return out;
 }
 

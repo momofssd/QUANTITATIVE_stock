@@ -1,12 +1,13 @@
 /** The "Chart" card: title + the selected range's gain / loss + status note, toolbar, chart. */
 import { forwardRef, useState, type ReactNode } from "react";
-import type { ChartMarker, ChartSegment, MacdZ } from "../../chart/ChartEngine";
+import type { ChartMarker, ChartSegment, MacdZ, TipLine } from "../../chart/ChartEngine";
 import type { RangeChange } from "../../chart/legend";
 import { feedName } from "../../config/feeds";
 import { TF_LABEL } from "../../config/timeframes";
 import type { YearReturn } from "../../hooks/useAnnualReturns";
 import type { BarsState, ChartOverlay } from "../../hooks/useBars";
 import type { ChartSettings } from "../../hooks/useChartSettings";
+import type { BarColumns } from "../../types/api";
 import { barTime, dirClass, pct, price, signed } from "../../lib/format";
 
 /** The calendar year the chart's custom date range is exactly (Jan 1 to Dec 31, or Jan 1 to now), else null. */
@@ -52,6 +53,8 @@ interface Props {
     segments?: ChartSegment[];
     /** a slim row between the toolbar and the chart (the latest K line's state) */
     status: ReactNode;
+    /** the tooltip over the current K line */
+    nowTip?: ((bars: BarColumns, symbol: string) => TipLine[] | null) | null;
   };
 }
 
@@ -89,7 +92,7 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
         macdLabel={marks?.macdZ ? marks.macdNote ?? "MACD gap z-score"
           : `MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
         onNeedOlder={onNeedOlder} onRange={setRange}
-        markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ} segments={marks?.segments}
+        markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ} segments={marks?.segments} nowTip={marks?.nowTip}
       />
       <AnnualReturns rows={annual.rows} loading={annual.loading} active={yearShown(settings)}
         onPick={(y, ytd) => { onDateError(null); settings.actions.setCustomRange(`${y}-01-01`, ytd ? "" : `${y}-12-31`); }} />

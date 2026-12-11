@@ -1,5 +1,5 @@
 """Yahoo Finance data: daily VIX (fetch_vix: the chart's VIX line, daily+ strategy backtests), intraday VIX
-(fetch_vix_intraday: intraday strategy backtests) and total-return closes for the Portfolio Strategy page
+(fetch_vix_intraday: intraday strategy backtests), the VIX right now (fetch_vix_now) and total-return closes for the Portfolio Strategy page
 (fetch_total_return).
 
 yfinance is synchronous, so callers run these in a worker thread. Results are cached in memory.
@@ -96,6 +96,31 @@ def fetch_vix_intraday(interval: str) -> pd.Series:
         series = series[~series.index.duplicated(keep="last")].sort_index()
         _vix_intraday_cache[interval] = (time.time(), series)
         return series.copy()
+
+
+VIX_NOW_TTL = 60  # seconds
+_vix_now_cache: dict = {"at": 0.0, "hit": None}
+_vix_now_lock = threading.Lock()
+
+
+def fetch_vix_now() -> tuple[float, pd.Timestamp]:
+    """The latest ^VIX value (Yahoo's last 1-minute bar) and that bar's start (tz-aware UTC).
+
+    Cached for VIX_NOW_TTL. Raises ApiError(502) if Yahoo is unreachable or returns nothing.
+    """
+    with _vix_now_lock:
+        if _vix_now_cache["hit"] is not None and time.time() - _vix_now_cache["at"] < VIX_NOW_TTL:
+            return _vix_now_cache["hit"]
+        try:
+            series = _vix_download(interval="1m", period="1d")
+        except Exception as exc:  # noqa: BLE001 - network / parsing issues inside yfinance
+            raise ApiError(502, f"Yahoo Finance request failed: {exc}") from exc
+        if series.empty:
+            raise ApiError(502, "Yahoo Finance returned no VIX data.")
+        at = pd.Timestamp(series.index[-1])
+        at = at.tz_localize("UTC") if at.tzinfo is None else at.tz_convert("UTC")
+        _vix_now_cache.update(at=time.time(), hit=(float(series.iloc[-1]), at))
+        return _vix_now_cache["hit"]
 
 
 TR_TTL = 4 * 3600  # seconds
