@@ -61,6 +61,25 @@ and stay met. Amber = within one average candle's range (ATR), or at least 60% o
 live trade. The VIX is Yahoo's latest, which can be about 15 minutes old (its time is shown). Once the candle has
 closed it shows the final state.
 
+**Stronger reading (optional).** Stops the strategy from buying on every candle of a long slide. After a buy, the
+next buy needs a condition it fires on to read stronger than it did at the last buy by at least one step:
+
+| Condition | One step ("Stronger") |
+|---|---|
+| Bollinger band | 0.5 ATR further below the band (ATR of that candle) |
+| RSI | 5 points lower |
+| MACD gap | z-score 0.5 further past its threshold |
+| VIX jumps | a rise 10 percentage points larger (e.g. +40% instead of +30%) |
+
+"A bit stronger" is half a step and "Much stronger" two steps. A condition that wasn't met at the last buy needs to be
+one step past its own level. **Reset:** once 10 candles in a row pass with none of the checked conditions met, the
+next signal buys as usual (and becomes the new reference). For example: bought on day 0, signals on days 1–3 (not
+stronger, not bought), nothing from day 4 on → from day 14 any signal buys again. Selling the lots doesn't reset it.
+"A bit stronger" by default (Reset sets it back to that). The hover on the current candle takes it into account: it shows the last buy, the
+quiet candles so far and the reading each condition needs. With the default settings on 20 large US tickers (about 6
+years of daily candles), "Stronger" cut the buys from 1,833 to 826. The win rate went from 67% to 68% and profit on
+peak capital from 35% to 48% (better on 16 of 20 tickers), while dollar profit fell, since fewer buys were made.
+
 **Win rate on each card.** After a backtest, every checked condition's card shows its win rate. It counts each
 candle in the date range where that condition held, judged as if bought there (at your "Buy at" price; levels in
 ATR (14) of that candle, from the buy price):
@@ -98,7 +117,9 @@ The backtest walks through the history one completed candle at a time. At each c
      (N = 1 means all of them on this candle) and at least one holds on this candle. The signal fires on the
      candle that completes the set, not again on every candle after it.
 4. **Buy** at this candle's close (default) or at the next candle's open. Every signal buys a new lot, unless you
-   capped the lots held and the cap is reached; that signal is then skipped.
+   capped the lots held and the cap is reached; that signal is then skipped. With **"After a buy, the next buy
+   needs: stronger"** turned on, a signal after a buy buys only if a condition it fires on reads at least one step
+   stronger than at the last buy (see below); otherwise it is skipped as "not stronger than the last buy".
 5. **Set the lot's sell levels when it is bought, from the signal candle:**
    - take profit = close + target × ATR
    - stop = close − stop × ATR

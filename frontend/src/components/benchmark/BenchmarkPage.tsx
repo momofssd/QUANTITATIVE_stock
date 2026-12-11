@@ -14,7 +14,7 @@ import { price } from "../../lib/format";
 import { api, ApiError, isAbort } from "../../services/api";
 import { BENCH_INTERVALS, BENCH_MONEY, BENCH_RANGES, loadLimit, moneyOk, sharesAt, longYears, rangesFor, benchSpans, spanLabel, type BenchInterval, type BenchRange, type BenchSpan, type Approach, type BenchStats, type BenchMoney } from "../../strategy/benchmark";
 import type { BenchJob, BenchReply } from "../../strategy/benchWorker";
-import { prepare, type Prepared, type StrategyOptions } from "../../strategy/custom";
+import { COND_KEYS, prepare, STRONGER_QUIET, strongerText, type Prepared, type StrategyOptions } from "../../strategy/custom";
 import { WIN_WITHIN } from "../../strategy/simulate";
 import { StrategySettings } from "../strategy/StrategySettings";
 import { cls, Ctl, pct, Seg, sp, usd } from "../strategy/ui";
@@ -512,7 +512,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
                 : o.sizeByWin
                   ? `${money0(money.buy)} × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, so ${money0(money.buy * 1.5)} to ${money0(money.buy * 0.25)}; each ticker ranks its own cards on its own history)`
                   : `${money0(money.buy)} at each signal`}
-              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.maxLots !== null ? `, and so is one while ${o.maxLots} lots are held (your max lots held)` : ""};
+              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.maxLots !== null ? `, and so is one while ${o.maxLots} lots are held (your max lots held)` : ""}{o.stronger !== null ? `, and so is one after a buy (until ${STRONGER_QUIET} K lines in a row with no checked condition met) unless a condition it fires on reads stronger than at the last buy (${COND_KEYS.filter((k) => o.conds[k]).map((k) => strongerText(k, o.stronger!)).join(", ")})` : ""};
               the lump sum buys {money0(money.budget)} at the range's first close, weekly DCA buys {money0(money.budget)} / the range's weeks at each week's first close; cash not invested earns nothing.
               {" "}A buy is won if sold at a profit, lost if sold at a loss; a lot still held is won if it is above its buy price at the close of its {WIN_WITHIN}th K line, lost if not (not counted before that). Click a column to sort,
               a ticker to open it in Live Charts; the best value of a column is highlighted.

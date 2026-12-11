@@ -5,15 +5,20 @@
  * K line itself from the chart (moved by the live ticks).
  */
 import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr, lowerBand, macdOf, MACD_SETS, percentileOf, rsi, type StrategyInput } from "./indicators";
-import { COND_KEYS, condsAt, prepare, type CondKey, type Prepared, type StrategyOptions } from "./custom";
+import { bookTrades, COND_KEYS, condsAt, prepare, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
 
 /** The K lines on the chart (oldest first; the last one is the current one). */
-export interface ChartBars { time: number[]; low: number[]; close: number[] }
+export interface ChartBars { time: number[]; open: number[]; high: number[]; low: number[]; close: number[] }
 
 export interface CondWatch {
   key: CondKey;
   /** holds if the K line closed at its price now */
   met: boolean;
+  /** stronger reading (after a buy): it also reads a step stronger than at the last buy - a buy on it; null = no such
+   *  gate now. level / move / near are then about this stronger reading. */
+  strong: boolean | null;
+  /** stronger reading: what it needs, in words ("RSI 22.0 or less") */
+  needs: string | null;
   /** "all conditions" within the last N K lines: it held on an earlier one of them */
   recent: boolean;
   /** not met, but within one average K line's range (ATR 14) of it; VIX: at least 60% of the rise is there */
@@ -34,11 +39,21 @@ export interface Watch {
   conds: CondWatch[];
   /** the conditions that make an entry if it closed now ([] = no entry) */
   fired: CondKey[];
+  /** stronger reading: the date of the last buy (the backtest of the loaded history) and the K lines in a row with no
+   *  checked condition met since (STRONGER_QUIET reset it); null = no gate */
+  gate: { last: string; quiet: number } | null;
 }
+
+/** Stronger reading at the K line after the loaded history (forming) or at its last one: the last buy, the quiet K
+ *  lines before it, and the depth (custom.ts depthAt) each condition needs. */
+interface Gate { last: string; quiet: number; need: Record<CondKey, number> }
+type Bar = { open: number; high: number; low: number; close: number };
 
 /** What comes before the current K line. */
 interface History {
-  close: number[]; vix: (number | null)[]; atr: number;
+  close: number[]; vix: (number | null)[];
+  /** ATR 14 of the K line before (atr) and what the current one's ATR is from its true range */
+  atr: number; atrOf: (tr: number) => number;
   macd: Map<string, { hist: number; line: number; mean: number; sd: number; thr: number; state: number; ok: boolean }>;
 }
 
@@ -49,6 +64,7 @@ export class EntryWatch {
   readonly lastTime: number;
   private hist: { key: string; h: History } | null = null;
   private memo: { key: string; w: Watch } | null = null;
+  private gates = new Map<string, Gate | null>();
 
   constructor(private readonly d: StrategyInput) {
     this.prep = prepare(d);
@@ -62,11 +78,12 @@ export class EntryWatch {
     if (n < 0 || t < this.lastTime || !Number.isFinite(c.close[n])) return null;
     const forming = t > this.lastTime;
     const q = this.d.time.length - 1;
-    const bar = forming ? { low: Math.min(c.low[n], c.close[n]), close: c.close[n] } : { low: this.d.low[q], close: this.d.close[q] };
+    const bar: Bar = forming ? { open: c.open[n], high: Math.max(c.high[n], c.close[n]), low: Math.min(c.low[n], c.close[n]), close: c.close[n] }
+      : { open: this.d.open[q], high: this.d.high[q], low: this.d.low[q], close: this.d.close[q] };
     const vixNow = forming ? vix?.value ?? null : this.d.vix?.[q] ?? null, vixAt = forming && vix ? ` at ${vix.at}` : "";
     const key = JSON.stringify([t, c.time.length, bar, vixNow, vixAt, o]);
     if (this.memo?.key === key) return this.memo.w;
-    const w = this.judge(this.history(c, t), bar, vixNow, vixAt, o, forming);
+    const w = this.judge(this.history(c, t), bar, vixNow, vixAt, o, forming, this.gate(o, forming));
     this.memo = { key, w };
     return w;
   }
@@ -80,12 +97,32 @@ export class EntryWatch {
     if (this.hist?.key === key) return this.hist.h;
     const d = this.d;
     const m = d.time.findIndex((x) => x >= t), n = m < 0 ? d.time.length : m;
-    const close = d.close.slice(0, n), vix = Array.from({ length: n }, (_, i) => d.vix?.[i] ?? null);
-    for (let i = first; i < first + extra; i++) { close.push(c.close[i]); vix.push(null); }
-    const a = atr(d.high.slice(0, n), d.low.slice(0, n), d.close.slice(0, n));
-    const h: History = { close, vix, atr: a[a.length - 1] ?? NaN, macd: new Map() };
+    const close = d.close.slice(0, n), high = d.high.slice(0, n), low = d.low.slice(0, n), vix = Array.from({ length: n }, (_, i) => d.vix?.[i] ?? null);
+    for (let i = first; i < first + extra; i++) { close.push(c.close[i]); high.push(c.high[i]); low.push(c.low[i]); vix.push(null); }
+    const a = atr(high, low, close), prev = a[a.length - 1] ?? NaN;
+    // as indicators.ts atr: Wilder's average of the true range (14)
+    const h: History = { close, vix, atr: prev, atrOf: (tr) => (prev * 13 + tr) / 14, macd: new Map() };
     this.hist = { key, h };
     return h;
+  }
+
+  /** Stronger reading: the loaded history's backtest (as the Back Test runs it, from the history's first K line) up to
+   *  the K line before the one judged - the last buy, and the K lines since with no checked condition met. */
+  private gate(o: StrategyOptions, forming: boolean): Gate | null {
+    if (o.stronger == null) return null;
+    const key = JSON.stringify([forming, o]);
+    if (this.gates.has(key)) return this.gates.get(key)!;
+    const p = this.prep, q = p.chart.time.length - 1, sg = signalsOf(p, o), g0 = strongerGate(p, o, sg);
+    const to = forming ? q : q - 1, row = to + 1;
+    const b = bookTrades(p.chart, o, sg.fires, 0, to, undefined, g0);
+    // a signal on the last K line loaded, bought at the current K line's open, is the last buy too
+    const last = b.pending ? q : b.trades.length ? b.trades[b.trades.length - 1].signal : null;
+    let active = to;
+    while (active >= 0 && !g0.active(active)) active--;
+    const quiet = row - active - 1, need = strongerNeed(o, last, quiet, g0.depth);
+    const g = need && last !== null ? { last: p.chart.date[last], quiet, need } : null;
+    this.gates.set(key, g);
+    return g;
   }
 
   private macd(h: History, o: StrategyOptions) {
@@ -106,34 +143,47 @@ export class EntryWatch {
     return r;
   }
 
-  private judge(h: History, bar: { low: number; close: number }, vix: number | null, vixAt: string, o: StrategyOptions, forming: boolean): Watch {
+  private judge(h: History, bar: Bar, vix: number | null, vixAt: string, o: StrategyOptions, forming: boolean, gate: Gate | null): Watch {
     const px = bar.close, chosen = COND_KEYS.filter((k) => o.conds[k]);
+    // stronger reading: after a buy, until it resets
+    const gated = (_x: number) => !!gate;
     const recentAt = (k: CondKey) => {
       if (o.combine !== "all") return false;
       const rows = this.prep.chart.time, n = forming ? rows.length : rows.length - 1;       // the rows before the current one
       for (let j = Math.max(0, n - Math.max(1, o.window) + 1); j < n; j++) if (condsAt(this.prep, o, j)[k]) return true;
       return false;
     };
-    /** a condition that a lower price brings about: met now?, and the price where that changes */
-    const onPrice = (key: CondKey, met: (x: number) => boolean, now: string): CondWatch => {
-      const is = met(px);
+    const prevClose = h.close[h.close.length - 1];
+    /** the K line's ATR if it closed at x (its high / low stretched to x) */
+    const atrAt = (x: number) => h.atrOf(Math.max(Math.max(bar.high, x) - Math.min(bar.low, x), Math.abs(Math.max(bar.high, x) - prevClose), Math.abs(Math.min(bar.low, x) - prevClose)));
+    /** a condition that a lower price brings about: met now?, and the price where that changes. depth: how far past
+     *  its level it reads at x (custom.ts depthAt) - with a stronger reading needed, the level is where it reads that */
+    const onPrice = (key: CondKey, met: (x: number) => boolean, depth: (x: number) => number, now: string, needs: (d: number) => string): CondWatch => {
+      const want = gate?.need[key];
+      // ("all conditions": the reading alone - its being met on this K line is up to the window, as in the backtest)
+      const buys = want === undefined ? met : (x: number) => (!gated(x) ? met(x) : (o.combine === "all" || met(x)) && depth(x) >= want);
+      const is = buys(px), on = want !== undefined && gated(px);
       let yes = is ? px : px * 0.5, no = is ? px * 1.5 : px, level: number | null = null;
-      if (met(yes) && !met(no)) {
-        for (let k = 0; k < 50; k++) { const mid = (yes + no) / 2; if (met(mid)) yes = mid; else no = mid; }
+      if (buys(yes) && !buys(no)) {
+        for (let k = 0; k < 50; k++) { const mid = (yes + no) / 2; if (buys(mid)) yes = mid; else no = mid; }
         level = yes;
       }
       const move = level === null ? null : level / px - 1;
-      return { key, met: is, recent: recentAt(key), near: !is && move !== null && -move * px <= h.atr, level, move, now };
+      return { key, met: met(px), strong: on ? is : null, needs: on ? needs(want!) : null,
+        recent: recentAt(key), near: !is && move !== null && -move * px <= h.atr, level, move, now };
     };
     const conds = chosen.map((key): CondWatch => {
       if (key === "bb") {
         const last = h.close.slice(-19);
         const band = (x: number) => lowerBand([...last, x], 20, o.bbK)[19];
-        return onPrice(key, (x) => (o.bbPrice === "low" ? Math.min(bar.low, x) : x) < band(x), `band now ${band(px).toFixed(2)}, moving with the price`);
+        const at = (x: number) => (o.bbPrice === "low" ? Math.min(bar.low, x) : x);
+        return onPrice(key, (x) => at(x) < band(x), (x) => (band(x) - at(x)) / atrAt(x), `band now ${band(px).toFixed(2)}, moving with the price`,
+          (d) => `${o.bbPrice === "low" ? "the low" : "the close"} ${d.toFixed(2)} ATR or more below the band`);
       }
       if (key === "rsi") {
         const at = (x: number) => rsi([...h.close, x])[h.close.length];
-        return onPrice(key, (x) => at(x) <= o.rsiLevel, `RSI ${at(px).toFixed(1)}, needs ${o.rsiLevel} or less`);
+        return onPrice(key, (x) => at(x) <= o.rsiLevel, (x) => o.rsiLevel - at(x), `RSI ${at(px).toFixed(1)}, needs ${o.rsiLevel} or less`,
+          (d) => `RSI ${(o.rsiLevel - d).toFixed(1)} or less`);
       }
       if (key === "macd") {
         const b = this.macd(h, o), t = h.close.length, [fast, slow, sig] = MACD_SETS[o.macdSet];
@@ -145,17 +195,22 @@ export class EntryWatch {
         return onPrice(key, (x) => {
           const m = at(x);
           return b.ok && b.state >= 0 && m.hist < 0 && -(m.hist - b.mean) / b.sd >= b.thr && m.hist < b.hist && m.line < b.line;
-        }, now);
+        }, (x) => -(at(x).hist - b.mean) / b.sd - b.thr, now, (d) => `gap z ${(-b.thr - d).toFixed(2)} or less`);
       }
       const prev = h.vix.slice(-o.vixDays);
       const ok = vix !== null && Number.isFinite(vix) && prev.length === o.vixDays && prev.every((v) => v !== null && Number.isFinite(v));
-      if (!ok) return { key, met: false, recent: recentAt(key), near: false, level: null, move: null, now: "no VIX data" };
-      const avg = (prev as number[]).reduce((s, v) => s + v, 0) / o.vixDays, chg = (vix / avg - 1) * 100, level = avg * (1 + o.vixRise / 100);
-      return { key, met: chg >= o.vixRise, recent: recentAt(key), near: chg < o.vixRise && chg >= 0.6 * o.vixRise, level, move: level / vix - 1,
+      const want = gated(px) ? gate!.need.vix : undefined, needs = want === undefined ? null : `a rise of +${(o.vixRise + want).toFixed(1)}% or more`;
+      if (!ok) return { key, met: false, strong: want === undefined ? null : false, needs, recent: recentAt(key), near: false, level: null, move: null, now: "no VIX data" };
+      // stronger reading: the rise needed is the level's plus the depth needed
+      const rise = o.vixRise + (want ?? 0);
+      const avg = (prev as number[]).reduce((s, v) => s + v, 0) / o.vixDays, chg = (vix / avg - 1) * 100, level = avg * (1 + rise / 100);
+      return { key, met: chg >= o.vixRise, strong: want === undefined ? null : chg >= rise, needs, recent: recentAt(key), near: chg < rise && chg >= 0.6 * rise, level, move: level / vix - 1,
         now: `VIX ${vix.toFixed(2)}${vixAt} is ${chg >= 0 ? "+" : "−"}${Math.abs(chg).toFixed(1)}% vs ${o.vixDays === 1 ? "the previous K line" : `its ${o.vixDays}-K-line average`}, needs +${o.vixRise}%` };
     });
     const met = conds.filter((x) => x.met).map((x) => x.key);
-    const fired = o.combine === "any" ? met : met.length && conds.every((x) => x.met || x.recent) ? chosen : [];
-    return { forming, price: px, conds, fired };
+    let fired = o.combine === "any" ? met : met.length && conds.every((x) => x.met || x.recent) ? chosen : [];
+    // stronger reading: a buy needs one of the conditions it fires on to read stronger than at the last buy
+    if (gate) fired = o.combine === "any" ? fired.filter((k) => conds.find((x) => x.key === k)!.strong) : conds.some((x) => x.strong) ? fired : [];
+    return { forming, price: px, conds, fired, gate: gate && { last: gate.last, quiet: gate.quiet } };
   }
 }

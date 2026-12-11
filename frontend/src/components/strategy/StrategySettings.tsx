@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -179,9 +179,11 @@ interface Props {
   fixedMoney?: boolean;
   /** shown in place of "Each buy" (the Benchmark's money box) */
   sizing?: ReactNode;
+  /** the stronger-reading option is shown elsewhere (StrongerCtl) */
+  strongerElsewhere?: boolean;
 }
 
-export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, fixedMoney, sizing }: Props) {
+export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, fixedMoney, sizing, strongerElsewhere }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
@@ -284,7 +286,20 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
           <Seg label="Entry price" value={o.entry} onChange={(v) => set({ entry: v })} options={[
             ["next_open", "Next open", "the open of the K line after the signal"], ["close", "Signal close"]]} />
         </Ctl>
+        {!strongerElsewhere && <StrongerCtl o={o} set={set} />}
       </div>
     </>
+  );
+}
+
+/** "After a buy, the next buy needs": the stronger-reading option (Live Charts shows it above the Back Test button). */
+export function StrongerCtl({ o, set }: { o: StrategyOptions; set: (p: Partial<StrategyOptions>) => void }) {
+  return (
+    <Ctl label="After a buy, the next buy needs" wide className="bt-stronger">
+      <Seg label="Stronger reading: after a buy, the next buy needs a stronger reading than the last buy" value={o.stronger} onChange={(v) => set({ stronger: v })} options={[
+        [null, "Any signal", "every signal buys, even one just like the last buy (several buys in a row as the price keeps falling)"],
+        ...STRONGER_SCALES.map((x): [number, string, string] => [x, x === 0.5 ? "A bit stronger" : x === 1 ? "Stronger" : "Much stronger",
+          `after a buy, a signal buys only if a condition it fires on reads stronger than at the last buy by at least: ${COND_KEYS.map((k) => strongerText(k, x)).join(", ")} (a condition that was not met at the last buy: that much past its level). Once ${STRONGER_QUIET} K lines in a row pass with no checked condition met, it resets and the next signal buys as usual`])]} />
+    </Ctl>
   );
 }

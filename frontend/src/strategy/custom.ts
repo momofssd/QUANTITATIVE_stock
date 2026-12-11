@@ -84,7 +84,26 @@ export interface StrategyOptions {
    *  this + the profit realized so far (losses take it down), and a buy that would tie up more than that in lots held,
    *  at cost (as capital_peak counts it), is skipped */
   budget?: number | null;
+  /** stronger reading: after a buy, the next buy needs a condition it fires on to read at least one step
+   *  (STRONGER_STEP x this) stronger than it did at the last buy; it resets (any signal buys again) once STRONGER_QUIET
+   *  K lines in a row have passed with no checked condition met
+   *  (null = off: every signal buys) */
+  stronger: number | null;
 }
+
+/** Stronger reading: one step per condition - BB: 0.5 ATR further below the band, RSI: 5 points lower, MACD: gap z 0.5
+ *  further past its threshold, VIX: a rise 10 percentage points larger. */
+export const STRONGER_STEP: Record<CondKey, number> = { bb: 0.5, rsi: 5, macd: 0.5, vix: 10 };
+/** stronger reading: K lines in a row with no checked condition met that reset it */
+export const STRONGER_QUIET = 10;
+/** the step sizes offered (times STRONGER_STEP) */
+export const STRONGER_SCALES = [0.5, 1, 2];
+/** "RSI 5 points lower" etc. for scale x */
+export const strongerText = (k: CondKey, x: number) => {
+  const v = STRONGER_STEP[k] * x, n = Number.isInteger(v) ? String(v) : v.toFixed(v * 10 % 1 ? 2 : 1);
+  return k === "bb" ? `${n} ATR further below the band` : k === "rsi" ? `RSI ${n} points lower`
+    : k === "macd" ? `MACD gap z ${n} lower` : `VIX rise ${n} points larger`;
+};
 
 /** Shares one buy gets at `price`. */
 export const qtyAt = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars">, price: number) =>
@@ -98,7 +117,7 @@ export const DEFAULT_STRATEGY: StrategyOptions = {
   vixRise: 30, vixDays: 7,
   macdSet: "7-21-5", macdPct: 95, target: 3.5, hold: null, entry: "close", stop: 6,
   maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false,
-  sizeByWin: true,
+  sizeByWin: true, stronger: 0.5,
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
@@ -223,6 +242,35 @@ export function macdRows(p: Prepared, o: Pick<StrategyOptions, "macdSet" | "macd
   return r;
 }
 
+/** How far past its entry level condition k reads at chart row i (> 0: met; NaN: no value), in the units of
+ *  STRONGER_STEP: BB - ATR below the band; RSI - points below the level; MACD - gap z past the threshold; VIX - % points
+ *  past the rise needed. */
+export function depthAt(p: Prepared, o: StrategyOptions, k: CondKey, i: number): number {
+  const c = p.chart;
+  if (k === "bb") return (p.lower[o.bbK][i] - (o.bbPrice === "low" ? c.low[i] : c.close[i])) / c.atr[i];
+  if (k === "rsi") return o.rsiLevel - p.rsi[i];
+  if (k === "macd") { const ad = macdRows(p, o).adaptive, d = p.start + i; return -ad.z[d] - ad.bearThr[d]; }
+  return p.vixChg[o.vixDays][i] - o.vixRise;
+}
+
+/** Stronger reading: each condition's reading (depthAt) at a K line, and whether any checked condition held on it. */
+export interface StrongerGate { depth: (k: CondKey, i: number) => number; active: (i: number) => boolean }
+export const strongerGate = (p: Prepared, o: StrategyOptions, s: Pick<Signals, "chosen" | "at">): StrongerGate => ({
+  depth: (k, i) => depthAt(p, o, k, i), active: (i) => s.chosen.some((k) => s.at[i][k]),
+});
+
+/** Stronger reading: the depth (depthAt) each condition must reach for a buy, the last buy having been on K line
+ *  `last` - its reading there (a condition not met there: its level) plus one step. quiet: K lines in a row with no
+ *  checked condition met just before the one judged; STRONGER_QUIET of them reset it. null: no gate (the option is off,
+ *  no buy yet, or reset). */
+export function strongerNeed(o: StrategyOptions, last: number | null, quiet: number, depth: (k: CondKey, i: number) => number): Record<CondKey, number> | null {
+  if (o.stronger == null || last === null || quiet >= STRONGER_QUIET) return null;
+  return Object.fromEntries(COND_KEYS.map((k) => {
+    const d = depth(k, last);
+    return [k, (Number.isFinite(d) ? Math.max(0, d) : 0) + STRONGER_STEP[k] * o.stronger!];
+  })) as Record<CondKey, number>;
+}
+
 export const condsHeld = (p: Prepared, o: StrategyOptions, i: number): CondKey[] => {
   const a = condsAt(p, o, i);
   return COND_KEYS.filter((k) => a[k]);
@@ -263,8 +311,8 @@ export interface StrategyResult {
   options: StrategyOptions;
   chosen: CondKey[];
   /** K lines where the entry rules fired; each is a buy unless the max shares held were already held then
-   *  (skipped). Take profit / stop / max hold / buy at only decide each sell and its return */
-  signals: number; skipped: number; buys: number; trades: StrategyTrade[];
+   *  (skipped), or not stronger than the last buy (weaker). Take profit / stop / max hold / buy at only decide each sell and its return */
+  signals: number; skipped: number; weaker: number; buys: number; trades: StrategyTrade[];
   /** the rules fired on the latest completed K line and "buy at" is the next open: that buy happens next */
   pending: { target: number | null; stop: number | null; stake?: Stake } | null;
   all: BtStats | null; halves: [BtStats | null, BtStats | null]; years: YearRow[];
@@ -303,7 +351,7 @@ export interface StrategyResult {
   range: { start: string; end: string; k: number; clipped: boolean; whole: boolean };
   verdict: { ok: boolean; label: string; text: string };
   /** the latest completed K line */
-  latest: { state: "qualified" | "closer" | "far"; date: string; conds: CondNow[]; target: number | null; stop: number | null };
+  latest: { state: "qualified" | "weaker" | "closer" | "far"; date: string; conds: CondNow[]; target: number | null; stop: number | null };
   counts: Record<CondKey, number>;
   /** the lowest RSI (14) in the range and its K line (null: none usable) - shows how close RSI came to the level */
   rsiLow: { value: number; date: string } | null;
@@ -548,15 +596,20 @@ export function signalsOf(p: Prepared, o: StrategyOptions): Signals {
 
 /** The buys of signals on rows lo..hi of chart `c` and their sells (up to c's last K line; pass a cut chart to end
  *  the simulation earlier). */
-export interface Book { trades: StrategyTrade[]; signals: number; skipped: number; pending: StrategyResult["pending"] }
+export interface Book {
+  trades: StrategyTrade[]; signals: number; skipped: number; pending: StrategyResult["pending"];
+  /** stronger reading: signals not bought because they were not stronger than the last buy, and their K lines */
+  weaker: number; weakRows: number[];
+}
 
 export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"], lo: number, hi: number,
-  stakeOf?: (i: number, fired: CondKey[]) => Stake | null): Book {
+  stakeOf?: (i: number, fired: CondKey[]) => Stake | null, gate?: StrongerGate): Book {
   const last = c.time.length - 1;
   const series: Series = { chart: c, horizon: o.hold ?? Infinity };
   // every K line where the rules fire is a buy (sized by the options), each with its own sell - overlapping positions allowed
   const trades: StrategyTrade[] = [];
-  let pending: StrategyResult["pending"] = null, signals = 0, skipped = 0;
+  let pending: StrategyResult["pending"] = null, signals = 0, skipped = 0, weaker = 0;
+  const weakRows: number[] = [];
   // lots held at a buy on K line e: bought earlier and not sold before it. A lot sold on the buy's own K line frees
   // its place for a buy at that close (the sell came first) but not for one at that open.
   const heldAt = (e: number) => trades.filter((t) => t.reason === "open" || (o.entry === "close" ? t.exit > e : t.exit >= e)).length;
@@ -594,14 +647,22 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     }
     group = []; first = null;
   };
+  // stronger reading: the last K line (before the one judged) on which a checked condition held
+  let active = -1;
+  const useGate = !!gate && o.stronger != null;
   for (let i = lo; i <= hi; i++) {
-    const fired = fires(i);
+    const fired = fires(i), quiet = i - active - 1;
+    if (useGate && gate!.active(i)) active = i;
     if (!fired.length) continue;
     signals++;
     const tp = o.target === null ? null : c.close[i] + o.target * c.atr[i], sl = o.stop === null ? null : c.close[i] - o.stop * c.atr[i];
     const e = o.entry === "next_open" ? i + 1 : i;
     if (sellAll && first && (o.entry === "close" ? first.exit <= e : first.exit < e)) settle();
     if (o.maxLots !== null && (sellAll ? group.length : heldAt(e)) >= o.maxLots) { skipped++; continue; }
+    // stronger reading: after a buy (until STRONGER_QUIET quiet K lines in a row), a condition it fires on must read a
+    // step past its reading at the last buy
+    const need = useGate && trades.length ? strongerNeed(o, trades[trades.length - 1].signal, quiet, gate!.depth) : null;
+    if (need && !fired.some((k) => gate!.depth(k, i) >= need[k])) { weaker++; weakRows.push(i); continue; }
     const stake = stakeOf?.(i, fired) ?? undefined;
     if (e > last) { pending = { target: tp, stop: sl, ...(stake ? { stake } : {}) }; continue; }
     const px = o.entry === "next_open" ? c.open[e] : c.close[i];
@@ -632,7 +693,7 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
   }
   if (sellAll) settle();
   if (fifo) trades.splice(0, trades.length, ...matched(trades));
-  return { trades, signals, skipped, pending };
+  return { trades, signals, skipped, pending, weaker, weakRows };
 }
 
 /** FIFO sells of `trades` (the k-th sell sells the k-th lot bought); FIFO, keep the profit: a sale of the oldest lot at
@@ -689,7 +750,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const series: Series = { chart: c, horizon: o.hold ?? Infinity };
   const { chosen, at, within, fires } = signalsOf(p, o);
   const counts = Object.fromEntries(COND_KEYS.map((k) => [k, at.filter((a, i) => i >= lo && i <= hi && c.usable[i] && a[k]).length])) as Record<CondKey, number>;
-  const { trades, signals, skipped, pending } = bookTrades(c, o, fires, lo, hi, o.sizeByWin ? winSizer(c, o, at, chosen) : undefined);
+  const { trades, signals, skipped, pending, weaker, weakRows } = bookTrades(c, o, fires, lo, hi, o.sizeByWin ? winSizer(c, o, at, chosen) : undefined, strongerGate(p, o, { chosen, at }));
   const wins = condWins(c, o, at, lo, hi);
   let rsiLow: StrategyResult["rsiLow"] = null;
   for (let i = lo; i <= hi; i++) if (c.usable[i] && (!rsiLow || p.rsi[i] < rsiLow.value)) rsiLow = { value: p.rsi[i], date: c.date[i] };
@@ -731,11 +792,12 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
       : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise : false;
     return { key: k, met: at[last][k], recent: within(k, last), near, now: condValue(p, o, k, last) };
   });
-  const firedNow = fires(last).length > 0;
+  // stronger reading: a signal on it that was not stronger than the last buy is no buy
+  const firedNow = fires(last).length > 0, weakNow = weakRows.includes(last);
   const score = condNow.reduce((s, q) => s + (q.met || (o.combine === "all" && q.recent) ? 1 : q.near ? 0.5 : 0), 0);
   const closer = o.combine === "any" ? condNow.some((q) => q.near) : chosen.length > 0 && score >= chosen.length - 1;
   const latest: StrategyResult["latest"] = {
-    state: firedNow ? "qualified" : closer ? "closer" : "far", date: c.date[last], conds: condNow,
+    state: weakNow ? "weaker" : firedNow ? "qualified" : closer ? "closer" : "far", date: c.date[last], conds: condNow,
     target: o.target === null ? null : c.close[last] + o.target * a, stop: o.stop === null ? null : c.close[last] - o.stop * a,
   };
 
@@ -749,7 +811,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const money = moneyOf(c, o, trades, lo, hi);
 
   const range = { start: c.date[lo], end: c.date[hi], k: hi - lo + 1, clipped: !!span && span.from < c.time[0], whole: !span };
-  return { options: o, chosen, signals, skipped, buys: signals - skipped, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped), latest, counts, rsiLow, wins };
+  return { options: o, chosen, signals, skipped, weaker, buys: signals - skipped - weaker, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped - weaker), latest, counts, rsiLow, wins };
 }
 
 function verdictOf(all: BtStats | null, halves: [BtStats | null, BtStats | null], o: StrategyOptions, nChosen: number,

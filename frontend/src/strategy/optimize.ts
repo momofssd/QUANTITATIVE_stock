@@ -23,7 +23,7 @@
  * check period; its result there is shown beside it. A history too short for that (e.g. intraday) is split 70 / 30. Each period is simulated as if it ended at its own last K line (lots still held then are valued at
  * that close), so the search cannot peek into the check period.
  */
-import { bookTrades, condWins, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { bookTrades, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
 /** take profits tried: always one (the search never leaves a lot without a take profit) */
@@ -143,17 +143,17 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   const c = p.chart, cSearch = cut(c, b), cCheck = cut(c, hi);
   let tried = 0;
 
-  const fireCache = new Map<string, ReturnType<typeof signalsOf>["fires"]>();
-  const firesOf = (x: StrategyOptions) => {
+  const fireCache = new Map<string, { fires: ReturnType<typeof signalsOf>["fires"]; gate: StrongerGate }>();
+  const sigOf = (x: StrategyOptions) => {
     const { target: _t, stop: _s, hold: _h, ...entry } = x;
     const k = JSON.stringify(entry);
     let f = fireCache.get(k);
-    if (!f) { f = signalsOf(p, x).fires; fireCache.set(k, f); }
+    if (!f) { const sg = signalsOf(p, x); f = { fires: sg.fires, gate: strongerGate(p, x, sg) }; fireCache.set(k, f); }
     return f;
   };
   const scoreIn = (bars: Bars, x: StrategyOptions, from: number, to: number): Score => {
     tried++;
-    const { trades } = bookTrades(bars, x, firesOf(x), from, to);
+    const sg = sigOf(x), { trades } = bookTrades(bars, x, sg.fires, from, to, undefined, sg.gate);
     const m = moneyOf(bars, x, trades, from, to);
     const bought = trades.filter((t) => t.entry <= to);
     const avg = bought.length ? bought.reduce((s, t) => s + t.net, 0) / bought.length : null;

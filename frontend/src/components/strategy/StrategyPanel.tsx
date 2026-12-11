@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_SHORT, positionAt, sizeText, type StrategyOptions, type StrategyResult,
+  COND_KEYS, COND_SHORT, positionAt, sizeText, STRONGER_QUIET, strongerText, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
 import { applyCandidate, sameSearched, WIN_MIN, type OptimalResult, type WinOptimal } from "../../strategy/optimize";
@@ -15,7 +15,7 @@ import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
 import { WinOptimalPanel } from "./WinOptimal";
-import { spanText, StrategySettings } from "./StrategySettings";
+import { spanText, StrategySettings, StrongerCtl } from "./StrategySettings";
 import { cls, Equity, pct, Seg, sp, StatsTable, Tile, usd } from "./ui";
 
 const REASON = { target: "Take profit", stop: "Cut loss", time: "Max hold", open: "Still held" } as const;
@@ -24,6 +24,7 @@ const LOG_ROWS = 50;
 
 const STATE = {
   qualified: { cls: "st-qualified", icon: "✓", text: "Qualified for entry" },
+  weaker: { cls: "st-closer", icon: "◐", text: `Signal, but no buy: not stronger than the last buy (no ${STRONGER_QUIET} quiet K lines in a row since)` },
   closer: { cls: "st-closer", icon: "▲", text: "Getting closer" },
   far: { cls: "st-steady", icon: "■", text: "Not qualified" },
 } as const;
@@ -120,6 +121,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
       <div className="card-title">
         <h2>Strategy backtest <small>your entry rules on {chart.symbol} · {chart.timeframe}{chart.extended ? " · extended hours" : ""} · counted in the chart's date range</small></h2>
       </div>
+      <div className="ss-stronger"><StrongerCtl o={o} set={(q) => s.setOpts({ ...o, ...q })} /></div>
       <div className="ss-actions">
         {res && matches && (
           <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show on chart</label>
@@ -153,7 +155,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Back Test to test the chart's symbol and interval.</div>
         )}
         <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null} wins={res?.wins ?? null}
-          vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} />
+          vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} strongerElsewhere />
       </div>
     </section>
   );
@@ -208,7 +210,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
 
             {a && a.trades > 0 && (
               <>
-                <div className="ml-section">{res.range.start} → {res.range.end} · {res.range.k.toLocaleString()} K lines · {res.buys.toLocaleString()} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` · ${res.skipped.toLocaleString()} signals skipped (already holding ${o.maxLots})` : ""}</div>
+                <div className="ml-section">{res.range.start} → {res.range.end} · {res.range.k.toLocaleString()} K lines · {res.buys.toLocaleString()} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` · ${res.skipped.toLocaleString()} signals skipped (already holding ${o.maxLots})` : ""}{res.weaker ? ` · ${res.weaker.toLocaleString()} not stronger than the last buy` : ""}</div>
                 <div className="bt-tiles">
                   <Tile label="Trades" value={a.trades} sub={`${a.clusters} separate episode${a.clusters === 1 ? "" : "s"}`} />
                   <Tile label={a.sales ? "Win rate, per sale" : "Win rate"}
@@ -301,7 +303,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
               <details className="bt-more">
                 <summary>All statistics</summary>
                 <StatsTable cols={cols} size={sizeText(o)} />
-                <p className="bt-summary">{res.signals.toLocaleString()} signals{res.skipped ? ` (${res.skipped} skipped: max lots held)` : ""} · {res.trades.filter((t) => t.reason !== "open").length} closed trades
+                <p className="bt-summary">{res.signals.toLocaleString()} signals{res.skipped ? ` (${res.skipped} skipped: max lots held)` : ""}{res.weaker ? ` (${res.weaker} not bought: not stronger than the last buy)` : ""} · {res.trades.filter((t) => t.reason !== "open").length} closed trades
                   {res.trades.some((t) => t.reason === "open") ? ` · ${res.trades.filter((t) => t.reason === "open").length} open` : ""}
                   {res.trades.some((t) => t.gap) ? ` · ${res.trades.filter((t) => t.gap).length} opened beyond the take profit / stop and were sold at that open` : ""}</p>
               </details>
@@ -340,6 +342,9 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           {o.maxLots !== null && <> Max lots held: {o.maxLots} - a signal while {o.maxLots} lot{o.maxLots === 1 ? " is" : "s are"} held is skipped
           (a lot sold on the buy's K line frees its place for a buy at that close, not at that open); with a limit, the exits
           therefore also decide which later signals are bought.</>}
+          {o.stronger !== null && <> Stronger reading: after a buy, a signal buys only if a condition it fires on reads
+          stronger than at the last buy by at least {COND_KEYS.map((k) => strongerText(k, o.stronger!)).join(", ")} (a condition not
+          met at the last buy: that much past its level); once {STRONGER_QUIET} K lines in a row pass with no checked condition met, the next signal buys as usual.</>}
           Returns are price changes from buy to sell, without trading costs. Random entry = the same exits from every K line. Overlapping trades are one episode for the 95%
           interval. Past results on one symbol, not a forecast; not investment advice.
         </p>
@@ -365,7 +370,7 @@ function SideSummary({ r }: { r: StrategyResult }) {
       </div>
       <div className="side-sum-grid">
         <Tile label="Trades" value={r.buys.toLocaleString()}
-          sub={`${(a?.trades ?? 0).toLocaleString()} sold · ${m.held} held${r.skipped ? ` · ${r.skipped} skipped` : ""}`} />
+          sub={`${(a?.trades ?? 0).toLocaleString()} sold · ${m.held} held${r.skipped + r.weaker ? ` · ${r.skipped + r.weaker} skipped` : ""}`} />
         <Tile label={w?.sales ? "Win rate, per sale" : "Win rate"} value={w && judged ? pct(w.win_rate, 0) : "—"}
           sub={!w ? "no buys" : w.sales ? `${w.sales.wins} of ${w.sales.n} sales`
             : `${w.judged.won} won · ${w.judged.lost} lost${w.judged.pending ? ` · ${w.judged.pending} too new` : ""}`} />
@@ -415,7 +420,7 @@ function Compare({ sel, ten, dates, timeframe }: { sel: StrategyResult; ten: Str
           <tr><th className="l" />{cols.map(([n, r]) => <th key={n}>{n}<small>{r.range.start} → {r.range.end}</small></th>)}</tr>
         </thead>
         <tbody>
-          {row("Buys", (r) => <>{r.buys.toLocaleString()}{r.skipped ? <small className="op-sub">{r.skipped} signals skipped (max held)</small> : null}</>)}
+          {row("Buys", (r) => <>{r.buys.toLocaleString()}{r.skipped ? <small className="op-sub">{r.skipped} signals skipped (max held)</small> : null}{r.weaker ? <small className="op-sub">{r.weaker} not stronger than the last buy</small> : null}</>)}
           {row("Sold (closed trades)", (_, s) => (s ? `${s.trades} (${s.clusters} episode${s.clusters === 1 ? "" : "s"})` : "0"))}
           {row(sel.options.sellOrder === "all" ? "Win rate, per sale (buys won)" : "Win rate", (rr) => { const s = rr.all; return s && (s.sales ? s.sales.n : s.judged.won + s.judged.lost) ? <>{pct(s.win_rate, 0)}{s.sales ? <small className="op-sub">{s.sales.wins} of {s.sales.n} sales · {pct(s.lot_win_rate, 0)} of buys</small> : <small className="op-sub">{s.judged.won} won · {s.judged.lost} lost</small>}</> : "—"; })}
           {row("Average return per trade", (_, s) => (s ? <b className={cls(s.avg)}>{sp(s.avg)}</b> : "—"))}
@@ -531,7 +536,7 @@ export function StrategyStrip({ res, dates, onOpen }: { res: StrategyResult; dat
           <span className="es-meta">{pend ? `also holding ${open.length} · ` : ""}open <b className={cls(d.pnl_open)}>{usd(d.pnl_open)}</b> ({sp(openAvg, 1)} avg)</span>
         )}
         <span className="es-meta">
-          {res.buys} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` (${res.skipped} skipped, max held)` : ""} · {d.sales ? <>{d.closed} sold in {d.sales.n} sale{d.sales.n === 1 ? "" : "s"}, {d.sales.n ? pct(d.sales.wins / d.sales.n, 0) : "—"} made money</> : <>{d.closed} sold, won {d.closed ? pct(d.wins / d.closed, 0) : "—"}</>} · profit, {sizeText(res.options)} each <b className={cls(d.pnl)}>{usd(d.pnl)}</b>
+          {res.buys} buy{res.buys === 1 ? "" : "s"}{res.skipped ? ` (${res.skipped} skipped, max held)` : ""}{res.weaker ? ` (${res.weaker} not stronger than the last buy)` : ""} · {d.sales ? <>{d.closed} sold in {d.sales.n} sale{d.sales.n === 1 ? "" : "s"}, {d.sales.n ? pct(d.sales.wins / d.sales.n, 0) : "—"} made money</> : <>{d.closed} sold, won {d.closed ? pct(d.wins / d.closed, 0) : "—"}</>} · profit, {sizeText(res.options)} each <b className={cls(d.pnl)}>{usd(d.pnl)}</b>
           {" "}· ROI on capital used <b className={cls(res.money.roi)}>{res.money.roi === null ? "—" : sp(res.money.roi, 1)}</b>
           {" "}vs buy &amp; hold {sp(d.hold, 1)} since {res.range.start}
         </span>

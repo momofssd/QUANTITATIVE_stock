@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, STRONGER_SCALES, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -49,6 +49,7 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
   if (typeof o.optWin !== "boolean") o.optWin = DEFAULT_STRATEGY.optWin;
   if (typeof o.sizeByWin !== "boolean") o.sizeByWin = DEFAULT_STRATEGY.sizeByWin;
+  if (o.stronger !== null && !STRONGER_SCALES.includes(o.stronger)) o.stronger = DEFAULT_STRATEGY.stronger;
   // Fibonacci is a chart drawing now (the chart toolbar), not part of the strategy: drop it from saved settings
   delete old.fib; delete old.fibSwing; delete old.fibTol;
   // settings saved by an older version: the Optimization's "best edge" ranking was removed
