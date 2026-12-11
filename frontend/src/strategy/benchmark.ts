@@ -12,17 +12,24 @@ import { runStrategy, spanRows, type Prepared, type Span, type StrategyOptions, 
  *  rank, shares rounded, at least 1), and `budget` + the profit it has realized so far is its max: a buy that would tie
  *  up more than that in lots held (at cost) is skipped. The lump sum and DCA keep `budget`. Cash not invested earns
  *  nothing. */
-export interface BenchMoney { budget: number; by: "dollars" | "shares"; buy: number; shares: number }
-export const BENCH_MONEY: BenchMoney = { budget: 10000, by: "dollars", buy: 100, shares: 10 };
-/** what the page accepts: a buy of $1 to $10M (in dollars: at most the budget), 1 to 10M whole shares, a budget of $1 to $1B */
-export const moneyOk = (m: BenchMoney) => (m.by === "dollars" || m.by === "shares")
+/** by "pct": each buy is `pct` % of the strategy's budget at that moment - the start + the profit realized so far (with
+ *  "sell everything" it changes only when everything is sold: $10,000 at 10% buys $1,000; once a sale takes the budget
+ *  to $11,000, $1,100). */
+export interface BenchMoney { budget: number; by: "dollars" | "shares" | "pct"; buy: number; shares: number; pct: number }
+export const BENCH_MONEY: BenchMoney = { budget: 10000, by: "dollars", buy: 100, shares: 10, pct: 10 };
+/** what the page accepts: a buy of $1 to $10M (in dollars: at most the budget), 1 to 10M whole shares, 0.1% to 100%
+ *  of the budget, a budget of $1 to $1B */
+export const moneyOk = (m: BenchMoney) => (m.by === "dollars" || m.by === "shares" || m.by === "pct")
   && m.buy >= 1 && m.buy <= 1e7 && Number.isInteger(m.shares) && m.shares >= 1 && m.shares <= 1e7
-  && m.budget >= 1 && m.budget <= 1e9 && (m.by === "shares" || m.budget >= m.buy);
+  && m.pct >= 0.1 && m.pct <= 100
+  && m.budget >= 1 && m.budget <= 1e9 && (m.by !== "dollars" || m.budget >= m.buy);
 /** the shares a buy of `n` shares gets at a win-rate share (as custom.ts bookTrades sizes it) */
 export const sharesAt = (n: number, frac: number) => Math.max(1, Math.round(n * frac));
 /** The strategy settings as the benchmark runs them: `buy` dollars or `shares` shares a buy, at most `budget` tied up (custom.ts bookTrades). */
-export const benchOpts = (o: StrategyOptions, m: BenchMoney): StrategyOptions =>
-  ({ ...o, sizeBy: m.by, dollars: m.buy, shares: m.shares, budget: m.budget });
+export const benchOpts = (o: StrategyOptions, m: BenchMoney): StrategyOptions => (m.by === "pct"
+  // the dollars: what a buy is at the start (the statistics' reference sizes)
+  ? { ...o, sizeBy: "dollars", dollars: (m.budget * m.pct) / 100, shares: m.shares, budget: m.budget, budgetPct: m.pct }
+  : { ...o, sizeBy: m.by, dollars: m.buy, shares: m.shares, budget: m.budget, budgetPct: null });
 
 /** One approach on the budget over the range: profit (value at the end - budget, held shares at the last close), that
  *  as a share of the budget, the average share of the budget invested (at cost), and the largest fall of the budget's value

@@ -405,6 +405,10 @@ function longest(r: StrategyResult): { bars: number; t: StrategyResult["trades"]
   return best;
 }
 
+/** profit in dollars and as a share of the average capital used, with what it is underneath */
+const onAvg = (profit: number, avg: number, sub: string) => (avg > 0
+  ? <><b className={cls(profit)}>{usd(profit)} ({sp(profit / avg, 1)})</b><small className="op-sub">{sub}</small></> : "—");
+
 function Compare({ sel, ten, dates, timeframe }: { sel: StrategyResult; ten: StrategyResult; dates: string[]; timeframe: string }) {
   const cols: [string, StrategyResult][] = [
     ["Selected date range", sel],
@@ -450,6 +454,10 @@ function Compare({ sel, ten, dates, timeframe }: { sel: StrategyResult; ten: Str
             on {r.money.shares_peak_date} · cost {usd(r.money.shares_peak_cost, false)}, avg {price(r.money.shares_peak_cost / r.money.shares_peak)}</small></> : "—"))}
           {row("Capital used: peak / average", (r) => `${usd(r.money.capital_peak, false)} / ${usd(r.money.capital_avg, false)}`)}
           {row("ROI on capital used (peak)", (r) => <b className={cls(r.money.roi)}>{r.money.roi === null ? "—" : sp(r.money.roi, 1)}</b>)}
+          {/* returns on the average capital used (the money tied up in lots, averaged over every K line of the range) */}
+          {row("Realized return (on average capital)", (r) => onAvg(r.money.realized, r.money.capital_avg, `sold · ÷ ${usd(r.money.capital_avg, false)} average capital`))}
+          {row("Unrealized return (on average capital)", (r) => onAvg(r.money.unrealized, r.money.capital_avg, `still held · ÷ ${usd(r.money.capital_avg, false)} average capital`))}
+          {row("Total return (on average capital)", (r) => onAvg(r.money.total, r.money.capital_avg, `sold + held · ÷ ${usd(r.money.capital_avg, false)} average capital`))}
           {row(`Buy & hold ${sizeText(sel.options)} instead`, (r) => <span className={cls(r.decisions.pnl_hold)}>{usd(r.decisions.pnl_hold)} ({sp(r.decisions.hold, 1)})</span>)}
           {row("Verdict", (r) => <span className={`sg-badge-v ${r.verdict.ok ? "ok" : ""}`}>{r.verdict.label}</span>)}
         </tbody>

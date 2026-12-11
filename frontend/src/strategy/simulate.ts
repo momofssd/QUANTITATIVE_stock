@@ -219,10 +219,11 @@ export function stats(r: Series, trades: TradeCore[], rows: number[], o: ExecOpt
     total: single ? eq - 1 : null, max_dd: single ? dd : null, clusters: cid + 1, avg_bars: mean(closed.map((t) => t.bars)), avg_r: mean(closed.map((t) => t.r_atr)),
     ci: bs.ci, p_le0: bs.p,
     base: base.length ? { n: base.length, avg: mean(base), hit: baseHit / base.length } : null,
-    hold: c.close[rows[rows.length - 1]] / c.close[rows[0]] - 1,
+    // buy & hold, as the chart's range change: bought at the close before the rows (the first row's close if none)
+    hold: c.close[rows[rows.length - 1]] / c.close[Math.max(0, rows[0] - 1)] - 1,
     pnl: closed.reduce((s, t) => s + t.pnl, 0), pnl_avg: mean(closed.map((t) => t.pnl)),
     pnl_best: closed.length ? Math.max(...closed.map((t) => t.pnl)) : 0, pnl_worst: closed.length ? Math.min(...closed.map((t) => t.pnl)) : 0,
-    pnl_hold: (c.close[rows[rows.length - 1]] - c.close[rows[0]]) * qty(c.close[rows[0]]),
+    pnl_hold: (c.close[rows[rows.length - 1]] - c.close[Math.max(0, rows[0] - 1)]) * qty(c.close[Math.max(0, rows[0] - 1)]),
     exposure: single && rows.length ? Math.min(1, inTrade / rows.length) : null,
     start: c.date[rows[0]], end: c.date[rows[rows.length - 1]],
   };

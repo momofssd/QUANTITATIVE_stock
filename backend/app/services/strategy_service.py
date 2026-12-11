@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import numpy as np
 import pandas as pd
@@ -33,6 +34,12 @@ REGULAR_CLOSE = pd.Timedelta(hours=16)
 VIX_LOOKBACKS = (1, 3, 5)      # K lines
 VIX_YAHOO = {"1Min": "1m", "5Min": "5m", "15Min": "15m", "30Min": "30m", "1Hour": "1h", "4Hour": "1h"}
 VIX_STALE = pd.Timedelta(days=4)   # an intraday VIX value older than this (a hole in Yahoo's data) is not used
+# a load is reused until the next K line completes (at most CACHE_MAX_AGE): pressing Back Test again, the hover on the
+# current K line and the Benchmark then cost Alpaca nothing (its free plan allows 200 requests a minute)
+CACHE_MAX_AGE = 10 * 60        # seconds
+CACHE_SIZE = 64                # loads kept (oldest dropped first)
+_cache: dict[tuple, tuple[float, dict]] = {}          # key -> (fresh until, epoch seconds; the response)
+_loading: dict[tuple, asyncio.Future] = {}            # key -> the load in progress (the same request waits for it)
 VIX_LABEL = {"1m": "1-minute", "5m": "5-minute", "15m": "15-minute", "30m": "30-minute", "1h": "hourly"}
 
 
@@ -101,10 +108,37 @@ def bar_end(index_utc: pd.DatetimeIndex, session: pd.Series, tf_min: int) -> pd.
 
 
 async def strategy_data(symbol: str, tf: str, extended: bool, limit: int = HISTORY_LIMIT) -> dict:
+    """The completed K lines (cached: the same request is answered from memory until the next K line completes)."""
     if tf not in TIMEFRAME_MINUTES:
         raise ApiError(400, f"Unknown interval '{tf}'.")
     if not 100 <= limit <= MAX_LIMIT:
         raise ApiError(400, f"limit must be 100-{MAX_LIMIT}.")
+    key = (symbol, tf, bool(extended), limit)
+    hit = _cache.get(key)
+    if hit is not None and time.time() < hit[0]:
+        return hit[1]
+    pending = _loading.get(key)
+    if pending is not None:                     # the same load is already running: share it
+        return await asyncio.shield(pending)
+    fut: asyncio.Future = asyncio.get_running_loop().create_future()
+    _loading[key] = fut
+    try:
+        out, fresh_until = await _strategy_data(symbol, tf, extended, limit)
+    except BaseException as exc:
+        fut.set_exception(exc)
+        fut.exception()                         # retrieved: no "never retrieved" warning when nobody waited
+        raise
+    finally:
+        _loading.pop(key, None)
+    _cache[key] = (fresh_until, out)
+    while len(_cache) > CACHE_SIZE:
+        _cache.pop(next(iter(_cache)))
+    fut.set_result(out)
+    return out
+
+
+async def _strategy_data(symbol: str, tf: str, extended: bool, limit: int) -> tuple[dict, float]:
+    """The response, and until when (epoch seconds) it stays current: the end of the K line still forming."""
     load = WARMUP + limit
     tf_min = TIMEFRAME_MINUTES[tf]
     intraday = tf_min < 1440
@@ -114,8 +148,14 @@ async def strategy_data(symbol: str, tf: str, extended: bool, limit: int = HISTO
     df, session, _ = await fetch_frame(symbol, tf, start, None, extended and intraday)
     if df.empty:
         raise ApiError(404, f"No {tf} bars for {symbol}.")
-    done = bar_end(df.index, session, tf_min) <= now_et()        # the forming K line is never used
+    ends = bar_end(df.index, session, tf_min)
+    now = now_et()
+    done = ends <= now        # the forming K line is never used
     dropped = int((~done).sum())
+    # current until the forming K line completes (none forming: until a new one may have started)
+    fresh_until = time.time() + CACHE_MAX_AGE
+    if dropped:
+        fresh_until = min(fresh_until, time.time() + max(1.0, (ends[~done].min() - now).total_seconds()))
     df, session = df[done], session[done]
     if df.empty:
         raise ApiError(404, f"No completed {tf} bars for {symbol} yet.")
@@ -143,4 +183,4 @@ async def strategy_data(symbol: str, tf: str, extended: bool, limit: int = HISTO
         "vix_source": vix_source,
         "vix_from": et[have[0]].strftime(fmt) if len(have) else None,
         "dropped_incomplete": dropped,
-    }
+    }, fresh_until

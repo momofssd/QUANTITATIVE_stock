@@ -84,6 +84,9 @@ export interface StrategyOptions {
    *  this + the profit realized so far (losses take it down), and a buy that would tie up more than that in lots held,
    *  at cost (as capital_peak counts it), is skipped */
   budget?: number | null;
+  /** with a budget: each buy is this % of the budget at that moment (the start + the profit realized so far; sized by
+   *  win rate: times the card's share) instead of `dollars` / `shares` (unset elsewhere) */
+  budgetPct?: number | null;
   /** stronger reading: after a buy, the next buy needs a condition it fires on to read at least one step
    *  (STRONGER_STEP x this) stronger than it did at the last buy; it resets (any signal buys again) once STRONGER_QUIET
    *  K lines in a row have passed with no checked condition met
@@ -317,7 +320,7 @@ export interface StrategyResult {
   pending: { target: number | null; stop: number | null; stake?: Stake } | null;
   all: BtStats | null; halves: [BtStats | null, BtStats | null]; years: YearRow[];
   /** money (each buy sized by the options): closed trades' profit summed at their sells vs holding what one buy
-   *  would get at the range's first close */
+   *  would get at the close before the range (the chart's range change) */
   equity: { time: number[]; strategy: number[]; hold: number[] };
   decisions: {
     /** positions still open at the latest K line */
@@ -666,11 +669,15 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     const stake = stakeOf?.(i, fired) ?? undefined;
     if (e > last) { pending = { target: tp, stop: sl, ...(stake ? { stake } : {}) }; continue; }
     const px = o.entry === "next_open" ? c.open[e] : c.close[i];
-    // sized by win rate: that share of the amount (shares: whole shares, at least 1)
-    const qty = !stake ? qtyAt(o, px) : o.sizeBy === "dollars" ? qtyAt(o, px) * stake.frac : Math.max(1, Math.round(o.shares * stake.frac));
-    // a max budget: skipped if this buy would tie up more than the budget is by then
+    // a max budget: the budget by then and the money tied up in lots held
     const m = cap === null ? null : moneyAt(e);
-    if (m && m.tied + qty * px > m.budget * (1 + 1e-9)) { skipped++; continue; }
+    // a % of the budget: that share of the budget by then (the start + the profit realized so far), in dollars
+    const pctOf = m && o.budgetPct ? (m.budget * o.budgetPct) / 100 / px : null;
+    // sized by win rate: that share of the amount (shares: whole shares, at least 1)
+    const base = pctOf ?? qtyAt(o, px);
+    const qty = !stake ? base : pctOf !== null || o.sizeBy === "dollars" ? base * stake.frac : Math.max(1, Math.round(o.shares * stake.frac));
+    // a max budget: skipped if this buy would tie up more than the budget is by then (or nothing is left of it)
+    if (m && (!(qty > 0) || m.tied + qty * px > m.budget * (1 + 1e-9))) { skipped++; continue; }
     const s = simulate(series, i, e, px, tp ?? Infinity, sl, o.entry === "close");
     // opened beyond a level: bought and sold at that open (no gain, no loss) - the decision still counts
     const sim = typeof s === "string" ? { exit: e, price: px, reason: (s === "gap_above" ? "target" : "stop") as ExitReason } : s;
@@ -774,15 +781,16 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   });
 
   // money over the range: each closed trade's profit booked at its sell (a trade still running at the range's end at
-  // its last K line) vs holding what one buy gets at the range's first close
+  // its last K line) vs holding what one buy gets at the close before the range (as the chart's range change)
   const equity = { time: [] as number[], strategy: [] as number[], hold: [] as number[] };
   const byExit = new Map<number, number>();
   for (const t of trades) if (t.reason !== "open") byExit.set(Math.min(t.exit, hi), (byExit.get(Math.min(t.exit, hi)) ?? 0) + t.pnl);
   let cum = 0;
-  const holdQ = q(c.close[lo]);
+  // buy & hold, as the chart's range change: bought at the close before the range (the first K line's if none loaded)
+  const base = c.close[Math.max(0, lo - 1)], holdQ = q(base);
   for (let i = lo; i <= hi; i++) {
     cum += byExit.get(i) ?? 0;
-    equity.time.push(c.time[i]); equity.strategy.push(cum); equity.hold.push((c.close[i] - c.close[lo]) * holdQ);
+    equity.time.push(c.time[i]); equity.strategy.push(cum); equity.hold.push((c.close[i] - base) * holdQ);
   }
 
   // latest completed K line: which conditions hold, which are close
@@ -804,8 +812,8 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const closed = trades.filter((t) => t.reason !== "open"), open = trades.filter((t) => t.reason === "open");
   const decisions: StrategyResult["decisions"] = {
     open, closed: closed.length, wins: closed.filter((t) => t.net > 0).length, sales: so.sellAll ? salesOf(closed) : null,
-    hold: c.close[hi] / c.close[lo] - 1,
-    pnl: closed.reduce((s, t) => s + t.pnl, 0), pnl_open: open.reduce((s, t) => s + t.pnl, 0), pnl_hold: (c.close[hi] - c.close[lo]) * holdQ,
+    hold: c.close[hi] / base - 1,
+    pnl: closed.reduce((s, t) => s + t.pnl, 0), pnl_open: open.reduce((s, t) => s + t.pnl, 0), pnl_hold: (c.close[hi] - base) * holdQ,
   };
 
   const money = moneyOf(c, o, trades, lo, hi);

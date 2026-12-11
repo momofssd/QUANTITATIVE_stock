@@ -69,3 +69,45 @@ def test_vix_now(client, monkeypatch):
     monkeypatch.setattr(strategy_route.yahoo, "fetch_vix_now",
                         lambda: (24.123456, pd.Timestamp("2026-12-11 15:38", tz="UTC")))
     assert client.get("/api/vix/now").json() == {"value": 24.1235, "time": "2026-12-11 10:38"}
+
+
+def test_a_load_is_reused_until_the_next_k_line(client, fake_alpaca):
+    q = {"timeframe": "1Day"}
+    a = client.get("/api/strategy/data/AAPL", params=q).json()
+    b = client.get("/api/strategy/data/AAPL", params=q).json()
+    assert a == b and len(fake_alpaca) == 1                                  # the second Back Test: no download
+    client.get("/api/strategy/data/AAPL", params={**q, "limit": 1000})
+    assert len(fake_alpaca) == 2                                             # another request is its own load
+    for k, (_, out) in list(strategy_service._cache.items()):
+        strategy_service._cache[k] = (0.0, out)                              # a K line has completed since
+    client.get("/api/strategy/data/AAPL", params=q)
+    assert len(fake_alpaca) == 3
+
+
+def test_alpaca_429_waits_and_retries(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from backend.app.alpaca_api import http
+    replies = [httpx.Response(429, headers={"X-RateLimit-Reset": "0"}), httpx.Response(429), httpx.Response(200, json={"ok": 1})]
+    waits = []
+
+    class Fake:
+        async def get(self, url, params=None, headers=None):
+            return replies.pop(0)
+
+    async def sleep(s):
+        waits.append(s)
+
+    monkeypatch.setattr(http, "client", lambda: Fake())
+    monkeypatch.setattr(http.asyncio, "sleep", sleep)
+    monkeypatch.setattr(http, "get_settings", lambda: type("S", (), {"configured": True, "api_key": "k", "secret_key": "s"})())
+    assert asyncio.run(http.get("https://x/y")) == {"ok": 1}
+    assert len(waits) == 2 and all(0.5 <= w <= http.RATE_WAIT_MAX for w in waits)
+    replies[:] = [httpx.Response(429)] * (http.RATE_RETRIES + 1)
+    try:
+        asyncio.run(http.get("https://x/y"))
+        raise AssertionError("no error")
+    except http.AlpacaError as e:
+        assert e.status == 429

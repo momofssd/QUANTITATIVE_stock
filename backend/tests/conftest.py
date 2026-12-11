@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.alpaca_api import feeds, trading
-from backend.app.services import bars_service, quote_service
+from backend.app.services import bars_service, quote_service, strategy_service
 from backend.app.yahoo_api import client as yahoo
 
 TF_MIN = bars_service.TIMEFRAME_MINUTES
@@ -77,6 +77,7 @@ def fake_alpaca(monkeypatch):
     monkeypatch.setattr(trading, "get_asset", get_asset)
     monkeypatch.setattr(trading, "list_assets", list_assets)
     quote_service._daily_cache.clear()
+    strategy_service._cache.clear()
     return calls
 
 

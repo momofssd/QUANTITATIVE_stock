@@ -44,6 +44,9 @@ with SPY and QQQ.
 
 Pick entry conditions, then test them on the chart's symbol and candle interval, up to the last 5,000 completed
 candles.
+The server keeps each download until the next candle completes (at most 10 minutes). Pressing Back Test again, the
+hover on the current candle and the Benchmark reuse it instead of asking Alpaca again. If Alpaca's limit (200 requests
+a minute on the free plan) is still reached, the server waits for the limit to reset and retries (up to 3 times).
 
 | Entry condition | Holds when |
 |---|---|
@@ -79,6 +82,11 @@ stronger, not bought), nothing from day 4 on → from day 14 any signal buys aga
 quiet candles so far and the reading each condition needs. With the default settings on 20 large US tickers (about 6
 years of daily candles), "Stronger" cut the buys from 1,833 to 826. The win rate went from 67% to 68% and profit on
 peak capital from 35% to 48% (better on 16 of 20 tickers), while dollar profit fell, since fewer buys were made.
+
+**Results table (selected range vs last 10 years).** Besides ROI on peak capital, it shows the realized, unrealized
+and total return on the **average capital used**: profit ÷ the money tied up in lots, averaged over every candle of
+the range (candles with nothing held count as $0). It is higher than ROI on peak capital whenever the money is not
+invested all the time.
 
 **Win rate on each card.** After a backtest, every checked condition's card shows its win rate. It counts each
 candle in the date range where that condition held, judged as if bought there (at your "Buy at" price; levels in
@@ -293,13 +301,15 @@ Runs your strategy on several tickers at once, to find the ones it works best on
   again.
 - **Strategy:** the strategy backtest's own entry conditions and exits, shared between the two pages. A change on
   either page, or an Optimization loading its pick, applies to both; the benchmark re-runs when its page is shown.
-- **Same budget:** set under "Each buy · max budget": a buy in Dollars ($100 by default) or Shares (10 by default),
+- **Same budget:** set under "Each buy · max budget": a buy in Dollars ($100 by default), Shares (10 by default) or % of budget (10% by default),
   and a $10,000 max budget; all saved. Your strategy buys that at each signal; with "Size by win rate" on (shared with
   Live Charts) each buy is 1.5 / 1 / 0.5 / 0.25 times it by its entry card's win-rate rank ($150 / $100 / $50 / $25,
   or 15 / 10 / 5 / 3 shares: whole shares, at least 1), each ticker ranking its cards on its own history. Your strategy's max budget moves with its trading: it starts at the
   amount you enter and grows by the profit it realizes (losses take it down). At each buy, a buy that would take the
   money tied up in lots held (at cost, as "Peak capital" counts it) past the budget at that moment is skipped. The
-  budget table shows where it ended ("budget $10,000 → $10,710"). The lump sum and weekly DCA keep the starting budget:
+  budget table shows where it ended ("budget $10,000 → $10,710"). **% of budget** sizes each buy as a share of that moving budget
+  at the moment of the buy (times the card's share with "Size by win rate"). For example, at 10% of $10,000 a buy is
+  $1,000; with "Everything" selling, once a sale takes the budget to $11,000 each buy is $1,100 (or less after a loss). The lump sum and weekly DCA keep the starting budget:
   the lump sum buys it at the range's first close, weekly DCA buys it ÷ the range's weeks at each week's first close. Cash
   not invested earns nothing. After the ticker
   tables, one budget table per date range shows, for each ticker, one row per approach: profit (and % of the budget),

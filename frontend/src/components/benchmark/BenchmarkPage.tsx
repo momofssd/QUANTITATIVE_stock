@@ -37,16 +37,17 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((done) => {
 /** money: the max budget (every approach gets it) and the strategy's dollars or shares a buy */
 interface Saved { tickers: string[]; interval: BenchInterval; range: BenchRange; money: BenchMoney }
 
-/** The saved money ({budget, by, buy, shares}; an older {budget, buy}: dollars; a version that saved a % a buy
- *  ({budget, pct}): that % of the budget in dollars). */
+/** The saved money ({budget, by, buy, shares, pct}; an older {budget, buy}: dollars; an older version that saved a %
+ *  a buy without `by` ({budget, pct}): that % of the budget in dollars). */
 function savedMoney(m: unknown): BenchMoney | null {
   if (!m || typeof m !== "object") return null;
   const { budget, by, buy, shares, pct } = m as Record<string, unknown>;
   if (typeof budget !== "number") return null;
   const out: BenchMoney = {
-    budget, by: by === "shares" ? "shares" : "dollars",
+    budget, by: by === "shares" || by === "pct" ? by : "dollars",
     buy: typeof buy === "number" ? buy : typeof pct === "number" ? Math.round(budget * pct) / 100 : BENCH_MONEY.buy,
     shares: typeof shares === "number" ? shares : BENCH_MONEY.shares,
+    pct: by === "pct" && typeof pct === "number" ? pct : BENCH_MONEY.pct,
   };
   return moneyOk(out) ? out : null;
 }
@@ -294,22 +295,25 @@ function Results({ title, rows, onOpen }: { title: string; rows: Row[]; onOpen: 
   );
 }
 
+const pctText = (v: number) => `${Number(v.toFixed(2))}%`;
+
 /** The Benchmark's money: dollars or shares a buy, and the max budget (every approach starts with it; the strategy's moves with its realized profit). */
 function MoneyBox({ money, sizeByWin, onChange }: { money: BenchMoney; sizeByWin: boolean; onChange: (m: BenchMoney) => void }) {
-  const shown = { buy: String(money.buy), shares: String(money.shares), budget: String(money.budget) };
+  const shown = { buy: String(money.buy), shares: String(money.shares), budget: String(money.budget), pct: String(money.pct) };
   const [text, setText] = useState(shown);
-  useEffect(() => { setText({ buy: String(money.buy), shares: String(money.shares), budget: String(money.budget) }); }, [money.buy, money.shares, money.budget]);
-  const dollars = money.by === "dollars";
-  const next = { buy: Number(text.buy), shares: Number(text.shares), budget: Number(text.budget) };
-  const err = dollars && !(next.buy >= 1) ? "A buy must be at least $1."
+  useEffect(() => { setText({ buy: String(money.buy), shares: String(money.shares), budget: String(money.budget), pct: String(money.pct) }); }, [money.buy, money.shares, money.budget, money.pct]);
+  const dollars = money.by === "dollars", pctBy = money.by === "pct";
+  const next = { buy: Number(text.buy), shares: Number(text.shares), budget: Number(text.budget), pct: Number(text.pct) };
+  const err = pctBy && !(next.pct >= 0.1 && next.pct <= 100) ? "A buy must be 0.1% to 100% of the budget."
+    : dollars && !(next.buy >= 1) ? "A buy must be at least $1."
     : dollars && next.buy > 1e7 ? "A buy can be at most $10,000,000."
-    : !dollars && !(Number.isInteger(next.shares) && next.shares >= 1) ? "A buy must be a whole number of shares, at least 1."
-    : !dollars && next.shares > 1e7 ? "A buy can be at most 10,000,000 shares."
+    : money.by === "shares" && !(Number.isInteger(next.shares) && next.shares >= 1) ? "A buy must be a whole number of shares, at least 1."
+    : money.by === "shares" && next.shares > 1e7 ? "A buy can be at most 10,000,000 shares."
     : !(next.budget >= 1) ? "The max budget must be at least $1."
     : dollars && !(next.budget >= next.buy) ? "The max budget must be at least one buy."
     : next.budget > 1e9 ? "The max budget can be at most $1,000,000,000." : null;
   const commit = (t: typeof text, by = money.by) => {
-    const m: BenchMoney = { by, buy: Math.round(Number(t.buy) * 100) / 100, shares: Number(t.shares), budget: Math.round(Number(t.budget) * 100) / 100 };
+    const m: BenchMoney = { by, buy: Math.round(Number(t.buy) * 100) / 100, shares: Number(t.shares), budget: Math.round(Number(t.budget) * 100) / 100, pct: Math.round(Number(t.pct) * 100) / 100 };
     if (moneyOk(m)) onChange(m);       // invalid: keep the last good money
   };
   const edit = (k: keyof typeof text, v: string) => { const t = { ...text, [k]: v }; setText(t); commit(t); };
@@ -318,8 +322,12 @@ function MoneyBox({ money, sizeByWin, onChange }: { money: BenchMoney; sizeByWin
     <div className="bm-money">
       <Seg label="Size each buy by" value={money.by} onChange={(v) => { setText(shown); commit(shown, v); }} options={[
         ["dollars", "Dollars", "the same dollar amount at every buy (fractional shares: amount / buy price)"],
-        ["shares", "Shares", "the same number of shares at every buy"]]} />
-      {dollars
+        ["shares", "Shares", "the same number of shares at every buy"],
+        ["pct", "% of budget", "a share of the strategy's budget at that moment: the start + the profit it has realized so far (minus losses). With 'Everything' selling it changes after each sale of everything: 10% of $10,000 is $1,000 a buy; once a sale takes the budget to $11,000, $1,100"]]} />
+      {pctBy
+        ? <label><input type="number" min={0.1} max={100} step={1} inputMode="decimal" value={text.pct} aria-label="% of the budget a buy"
+            className={err ? "bad" : undefined} onChange={(e) => edit("pct", e.target.value)} onBlur={() => setText(shown)} /><span>%</span> of the budget a buy</label>
+        : dollars
         ? <label><span>$</span><input type="number" min={1} step={50} inputMode="decimal" value={text.buy} aria-label="Dollars a buy"
             className={err ? "bad" : undefined} onChange={(e) => edit("buy", e.target.value)} onBlur={() => setText(shown)} /> a buy</label>
         : <label><input type="number" min={1} step={1} inputMode="numeric" value={text.shares} aria-label="Shares a buy"
@@ -327,7 +335,11 @@ function MoneyBox({ money, sizeByWin, onChange }: { money: BenchMoney; sizeByWin
       <label><span>$</span><input type="number" min={1} step={1000} inputMode="decimal" value={text.budget} aria-label="Max budget"
         className={err ? "bad" : undefined} onChange={(e) => edit("budget", e.target.value)} onBlur={() => setText(shown)} /> max budget</label>
       <small className={err ? "bm-money-n down" : "bm-money-n"}>
-        {err ?? <>{dollars
+        {err ?? <>{pctBy
+          ? <>Each buy is {sizeByWin ? <>{pctText(money.pct * 1.5)} / {pctText(money.pct)} / {pctText(money.pct * 0.5)} / {pctText(money.pct * 0.25)} (by its entry card's win-rate rank, best to worst)</> : pctText(money.pct)} of
+            the strategy's budget at that moment: {money0((money.budget * money.pct) / 100)}{sizeByWin ? " (at " + pctText(money.pct) + ")" : ""} at the start, then more or less as its realized profit (or loss) moves the budget
+            (with "Everything" selling, after each sale of everything).</>
+          : dollars
           ? sizeByWin
             ? <>Each buy is {money0(money.buy * 1.5)} / {money0(money.buy)} / {money0(money.buy * 0.5)} / {money0(money.buy * 0.25)} by its entry card's win-rate rank (best to worst).</>
             : <>Each buy is {money0(money.buy)}.</>
@@ -335,7 +347,7 @@ function MoneyBox({ money, sizeByWin, onChange }: { money: BenchMoney; sizeByWin
             ? <>Each buy is {sh(1.5)} / {sh(1)} / {sh(0.5)} / {sh(0.25)} shares by its entry card's win-rate rank (best to worst; whole shares, at least 1).</>
             : <>Each buy is {sh(1)} share{money.shares === 1 ? "" : "s"}.</>}
           {" "}Your strategy's max budget moves with its trading: it starts here and grows by the profit it realizes (losses take it down);
-          a buy that would take the money in lots held (at cost) past it is skipped{dollars ? "" : " (with shares, a buy costs more as the price rises)"}.
+          a buy that would take the money in lots held (at cost) past it is skipped{money.by === "shares" ? " (with shares, a buy costs more as the price rises)" : ""}.
           {" "}The lump sum and weekly DCA keep the starting budget: all of it at the first close, or the budget ÷ the range's weeks each week.</>}
       </small>
     </div>
@@ -505,7 +517,9 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
             <div className="ml-section bm-part">Your strategy vs lump sum vs weekly DCA · the same {money0(money.budget)} budget</div>
             {spans.map((r, q) => <BudgetTable key={`b-${r}`} title={spanLabel(r)} rows={rows(q)} />)}
             <p className="ml-note">
-              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. Budget {money0(money.budget)} for every approach: your strategy buys {money.by === "shares"
+              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. Budget {money0(money.budget)} for every approach: your strategy buys {money.by === "pct"
+                ? `${o.sizeByWin ? `${pctText(money.pct)} × its card's share (size by win rate: 1.5 / 1 / 0.5 / 0.25 times it by the card's rank, so ${pctText(money.pct * 1.5)} to ${pctText(money.pct * 0.25)})` : pctText(money.pct)} of its budget at that moment (the start + the profit realized so far, minus losses) at each signal`
+                : money.by === "shares"
                 ? o.sizeByWin
                   ? `${money.shares} shares × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, whole shares and at least 1, so ${sharesAt(money.shares, 1.5)} to ${sharesAt(money.shares, 0.25)}; each ticker ranks its own cards on its own history)`
                   : `${money.shares} share${money.shares === 1 ? "" : "s"} at each signal`
