@@ -110,3 +110,36 @@ export function fibDrawing(b: FibBars & { time: number[] }, mode: FibMode, swing
   }
   return { segments, markers };
 }
+
+/** A Fibonacci drawing the user made by clicking two points (time = a K line's time, price). */
+export interface FreeFib { kind: "retrace" | "extend"; t1: number; p1: number; t2: number; p2: number }
+
+/** Levels of a two-point drawing, % of the move from the first point to the second:
+ *   retracement  0% at the second point, 100% at the first: price = p2 - r x (p2 - p1)
+ *   extension    0% at the first point, 100% at the second, beyond it 127.2 / 161.8 / 200%: price = p1 - e x (p1 - p2) */
+export const FREE_RETRACE = [0, 23.6, 38.2, 50, 61.8, 78.6, 100];
+export const FREE_EXTEND = [0, 100, 127.2, 161.8, 200];
+
+/** The lines of a two-point drawing on K lines `time` (ascending): the move between the points (solid, thicker) and
+ *  each level from the earlier point to the latest K line, named on the price axis ("Fib 61.8%", "Ext 161.8%"). A
+ *  point between K lines (another interval) goes to the first K line at or after it. */
+export function freeFibSegments(f: FreeFib, time: number[]): ChartSegment[] {
+  const n = time.length;
+  if (!n) return [];
+  const snap = (t: number) => {
+    let lo = 0, hi = n - 1;
+    if (t >= time[hi]) return time[hi];
+    while (lo < hi) { const m = (lo + hi) >> 1; if (time[m] >= t) hi = m; else lo = m + 1; }
+    return time[lo];
+  };
+  const a = snap(f.t1), b = snap(f.t2), last = time[n - 1], col = FIB_COLORS[f.kind], up = f.kind === "retrace";
+  const out: ChartSegment[] = [];
+  if (a !== b) out.push(a < b ? { t1: a, p1: f.p1, t2: b, p2: f.p2, color: col, width: 2 } : { t1: b, p1: f.p2, t2: a, p2: f.p1, color: col, width: 2 });
+  const from = Math.min(a, b);
+  if (from >= last) return out;
+  for (const lv of up ? FREE_RETRACE : FREE_EXTEND) {
+    const at = up ? f.p2 - (lv / 100) * (f.p2 - f.p1) : f.p1 - (lv / 100) * (f.p1 - f.p2);
+    out.push({ t1: from, p1: at, t2: last, p2: at, color: col, dashed: lv === 0 || lv === 100, title: `${up ? "Fib" : "Ext"} ${lv}%` });
+  }
+  return out;
+}

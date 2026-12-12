@@ -198,6 +198,11 @@ button:disabled { cursor: not-allowed; }
 .seg.seg-grid, .strat-side .bt-ctl .seg.seg-grid { display: grid; gap: 1px; background: #d5d5d5; }
 .seg.seg-grid-end { grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(0, 1.5fr); }
 .seg.seg-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fib-draw { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); }
+.fib-draw-wrap { position: relative; }
+/* over the chart, so the chart does not move when a drawing starts */
+.fib-draw-hint { position: absolute; z-index: 6; top: 6px; left: 50%; transform: translateX(-50%); padding: 4px 10px; font-size: 12px;
+  color: #7a3e00; background: #fff4e5; border: 1px solid #f3d9b5; border-radius: 4px; pointer-events: none; white-space: nowrap; }
 .seg.seg-grid-start { grid-template-columns: minmax(0, 1.5fr) repeat(6, minmax(0, 1fr)); }
 .seg.seg-grid button, .strat-side .bt-ctl .seg.seg-grid button { border: 0; min-width: 0; padding: 0 2px; }
 .seg.seg-grid-end button:last-child, .strat-side .bt-ctl .seg.seg-grid-end button:last-child { grid-column: 8; grid-row: 1 / span 2; height: auto; }
@@ -776,8 +781,9 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 .bm-key { margin: 0 0 6px; font-size: 11.5px; color: var(--ink-3); }
 .bm-key b { color: var(--ink-2); }
 .bm-assets > b:not(.up):not(.down) { color: #222; }
-/* the strategy's yield beat buy & hold: the cell's background (also on the Total / Average rows) */
-.grid.bm-yield td.bm-win { background: #e2f0dc; }
+/* the strategy's return on the budget beat buy & hold: that line ("on budget") gets a green background as wide as its
+   text (not the cell or the column; also on the Total / Average rows) */
+.grid.bm-yield td.bm-win .op-sub.bm-budget { display: table; margin-left: auto; padding: 0 4px; background: #c9e8b8; border-radius: 3px; color: #1f4d17; font-weight: 600; }
 /* one font size for every line of a yield cell (values bold, labels gray) */
 .grid.sg-small.bm-yield td:not(.l), .grid.sg-small.bm-yield td:not(.l) * { font-size: 11px; line-height: 16px; }
 .bm-stale td { opacity: .55; }

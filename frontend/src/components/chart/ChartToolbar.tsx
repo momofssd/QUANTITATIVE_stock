@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { isIntraday, RANGE_BUTTONS, RANGE_TFS, TF_LABEL } from "../../config/timeframes";
 import type { ChartType } from "../../chart/ChartEngine";
-import { FIB_SWINGS, type FibMode, type FibSwing } from "../../chart/fibonacci";
+import { FIB_SWINGS, type FibMode, type FibSwing, type FreeFib } from "../../chart/fibonacci";
 import type { ChartSettings } from "../../hooks/useChartSettings";
 import type { Timeframe } from "../../types/api";
 import { IndicatorMenu } from "./IndicatorMenu";
@@ -20,7 +20,16 @@ const FIB_LABEL: Record<FibMode, [string, string]> = {
   both: ["Both", "The retracement and the extension swings together"],
 };
 
-export function ChartToolbar({ s, onDateError }: { s: ChartSettings; onDateError: (msg: string | null) => void }) {
+/** Fibonacci drawn by two clicks: the tool picked (null = none), pick / unpick one, the saved drawings of the symbol */
+export interface DrawControls {
+  mode: FreeFib["kind"] | null;
+  start: (k: FreeFib["kind"]) => void;
+  count: number;
+  undo: () => void;
+  clear: () => void;
+}
+
+export function ChartToolbar({ s, onDateError, draw }: { s: ChartSettings; onDateError: (msg: string | null) => void; draw?: DrawControls }) {
   const [from, setFrom] = useState(s.from);
   const [to, setTo] = useState(s.to);
   useEffect(() => {
@@ -82,6 +91,22 @@ export function ChartToolbar({ s, onDateError }: { s: ChartSettings; onDateError
           </select>
         )}
       </label>
+
+      {draw && (
+        <div className="fib-draw" role="group" aria-label="Draw Fibonacci">
+          <span>Draw Fib</span>
+          <div className="seg seg-sm">
+            <button className={draw.mode === "retrace" ? "on" : ""} onClick={() => draw.start("retrace")}
+              title="Draw a Fibonacci retracement: click two points on the chart - the first is 100%, the second 0% (23.6 / 38.2 / 50 / 61.8 / 78.6% between)">Retracement</button>
+            <button className={draw.mode === "extend" ? "on" : ""} onClick={() => draw.start("extend")}
+              title="Draw a Fibonacci extension: click two points on the chart - the first is 0%, the second 100%, and 127.2 / 161.8 / 200% beyond it">Extension</button>
+          </div>
+          {draw.count > 0 && <>
+            <button className="link" onClick={draw.undo} title="Remove the last drawing">Undo</button>
+            <button className="link" onClick={draw.clear} title={`Remove all ${draw.count} drawing${draw.count === 1 ? "" : "s"} of this symbol`}>Clear ({draw.count})</button>
+          </>}
+        </div>
+      )}
 
       <label className="check" title="Include pre-market and after-hours bars on intraday charts" style={{ opacity: intraday ? 1 : 0.5 }}>
         <input type="checkbox" checked={s.extended} disabled={!intraday} onChange={(e) => s.actions.setExtended(e.target.checked)} />

@@ -2,6 +2,7 @@
  * Hosts the ChartEngine: creates it on mount, feeds it data/type/indicator changes, and exposes
  * applyTick() to the parent through a ref so live trades bypass React re-renders.
  */
+import type { FreeFib } from "../../chart/fibonacci";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { ChartEngine, type ChartMarker, type TipLine, type ChartType, type MacdZ, type ChartSegment } from "../../chart/ChartEngine";
 import type { LegendModel, RangeChange } from "../../chart/legend";
@@ -26,7 +27,7 @@ interface Props {
   onRange?: (r: RangeChange | null) => void;
   /** strategy backtest marks on the K lines */
   markers?: ChartMarker[];
-  /** lines on the price pane (the strategy's Fibonacci swing and levels) */
+  /** lines on the price pane (the Fibonacci drawings' swings and levels) */
   segments?: ChartSegment[];
   /** strategy marks on the MACD pane */
   macdMarkers?: ChartMarker[];
@@ -34,13 +35,17 @@ interface Props {
   macdZ?: MacdZ | null;
   /** the tooltip over the last (current) K line: how close the entry conditions are */
   nowTip?: ((bars: BarColumns, symbol: string) => TipLine[] | null) | null;
+  /** drawing a Fibonacci by two clicks (null = not drawing): the first point placed, then the drawing */
+  drawMode?: FreeFib["kind"] | null;
+  onDrawStart?: () => void;
+  onDraw?: (f: FreeFib) => void;
 }
 
 const NO_MARKERS: ChartMarker[] = [];
 const NO_SEGMENTS: ChartSegment[] = [];
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
-  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS, macdZ = null, segments, nowTip = null }, ref,
+  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS, macdZ = null, segments, nowTip = null, drawMode = null, onDrawStart, onDraw }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
   const rsiEl = useRef<HTMLDivElement>(null);
@@ -50,13 +55,16 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   needOlder.current = onNeedOlder;
   const rangeCb = useRef(onRange);
   rangeCb.current = onRange;
+  const drawCb = useRef({ onDrawStart, onDraw });
+  drawCb.current = { onDrawStart, onDraw };
   const [legend, setLegend] = useState<LegendModel | null>(null);
 
   // Create first so the effects below can use it (effects run in declaration order).
   useEffect(() => {
     engine.current = new ChartEngine(
       { main: mainEl.current!, rsi: rsiEl.current!, macd: macdEl.current! },
-      { onLegend: setLegend, onNeedOlder: () => needOlder.current(), onRange: (r) => rangeCb.current?.(r) },
+      { onLegend: setLegend, onNeedOlder: () => needOlder.current(), onRange: (r) => rangeCb.current?.(r),
+        onDrawStart: () => drawCb.current.onDrawStart?.(), onDraw: (f) => drawCb.current.onDraw?.(f) },
     );
     return () => {
       engine.current?.dispose();
@@ -77,6 +85,7 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   useEffect(() => engine.current?.setSegments(segments ?? NO_SEGMENTS), [segments]);
 
   useEffect(() => engine.current?.setNowTip(nowTip), [nowTip]);
+  useEffect(() => engine.current?.setDrawMode(drawMode), [drawMode]);
 
   const fit = () => engine.current?.fitView();
   const zoom = (f: number) => engine.current?.zoom(f);

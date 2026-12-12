@@ -236,7 +236,7 @@ function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
                           : <>
                             <small className="op-sub">{s.buys} buy{s.buys === 1 ? "" : "s"}</small>
                             <small className="op-sub">on avg used <b className={cls(s.yield)}>{sp(s.yield, 1)}</b></small>
-                            <small className="op-sub">on budget <span className={`bm-b ${cls(Math.round(s.profit))}`}>{sp(s.profit / (s.assets - s.profit), 1)}</span></small>
+                            <small className="op-sub bm-budget">on budget <span className={`bm-b ${cls(Math.round(s.profit))}`}>{sp(s.profit / (s.assets - s.profit), 1)}</span></small>
                           </>}
                         <small className="op-sub">B&amp;H <span className={cls(s.hold)}>{sp(s.hold, 1)}</span>{s.clipped ? ` · from ${s.start}` : ""}</small>
                         <span className="bm-assets" title={`total assets at ${s.end}: ${money0(s.cash)} cash + ${money0(s.holding)} in shares held (at the last close) = ${money0(s.assets)}: the max budget + the period's total profit (${usd(s.profit)}) · return on the max budget ${sp(s.profit / (s.assets - s.profit), 1)}`}>
@@ -268,7 +268,7 @@ function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
                         : <>
                           <small className="op-sub">{t.buys} buys</small>
                           <small className="op-sub">on avg used <b className={cls(t.yield)}>{sp(t.yield, 1)}</b></small>
-                          <small className="op-sub">on budget <span className={`bm-b ${cls(Math.round(t.profit))}`}>{sp(t.profit / t.budget, 1)}</span></small>
+                          <small className="op-sub bm-budget">on budget <span className={`bm-b ${cls(Math.round(t.profit))}`}>{sp(t.profit / t.budget, 1)}</span></small>
                         </>}
                       <small className="op-sub">B&amp;H <span className={cls(t.hold)}>{sp(t.hold, 1)}</span>{t.n < symbols.length ? ` · ${t.n} of ${symbols.length} tickers` : ""}</small>
                       <span className="bm-assets" title={`return on the max budget: ${usd(t.profit)} / ${money0(t.budget)} = ${sp(t.profit / t.budget, 1)}`}>
@@ -288,7 +288,7 @@ function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
                     return (
                       <td key={x} className={b > h ? "bm-win" : undefined} title={`the total's yield ${sp(t.yield, 1)} ÷ ${yrs} years = ${sp(y, 1)} a year · buy & hold ${sp(t.hold, 1)} ÷ ${yrs} = ${sp(h, 1)} a year · return on the max budget ${sp(t.profit / t.budget, 1)} ÷ ${yrs} = ${sp(b, 1)} a year`}>
                         <small className="op-sub">on avg used <b className={cls(y)}>{sp(y, 1)}</b> / yr</small>
-                        <small className="op-sub">on budget <span className={`bm-b ${cls(b)}`}>{sp(b, 1)}</span> / yr</small>
+                        <small className="op-sub bm-budget">on budget <span className={`bm-b ${cls(b)}`}>{sp(b, 1)}</span> / yr</small>
                         <small className="op-sub">B&amp;H <span className={cls(h)}>{sp(h, 1)}</span> / yr</small>
                       </td>
                     );
@@ -559,7 +559,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
         {run && shown.length > 0 && (
           <>
             <div className="ml-section bm-part">Tickers compared by % yield · total return on the average capital used · {ranges.join(" · ")}</div>
-            <p className="bm-key">In each cell, top to bottom: buys · <b>on avg used</b> = the yield: profit ÷ the average money used  · <b>on budget</b> = the return on the assets: profit ÷ the max budget (green cell = above buy &amp; hold) · <b>B&amp;H</b> = buy &amp; hold&apos;s return · <b>assets</b> at
+            <p className="bm-key">In each cell, top to bottom: buys · <b>on avg used</b> = the yield: profit ÷ the average money used  · <b>on budget</b> = the return on the assets: profit ÷ the max budget (green = above buy &amp; hold) · <b>B&amp;H</b> = buy &amp; hold&apos;s return · <b>assets</b> at
               the end = cash + shares held</p>
             <YieldTable periods={ranges} rowsOf={rowsOf} sortFirst="1Y" onOpen={onOpen} />
             <div className="ml-section bm-part">Each year · {periodLabel(calendar[0])} – {calendar[calendar.length - 1]}</div>
@@ -575,7 +575,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
               {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. The yield is the strategy's total profit (sold + still held, at the range's
               last close) ÷ its average capital used: the money tied up in lots (at cost), averaged over every K line of the range, with K lines holding nothing
               counted as $0 - so it compares tickers by how well the money worked, not by dollars. Below each: the buys, and buy &amp; hold over the same period; then the account at the period's end, starting from the
-              max budget: total assets = cash + the shares held (at the last close); a green cell marks a return on the assets (profit ÷ the
+              max budget: total assets = cash + the shares held (at the last close); a green "on budget" marks a return on the assets (profit ÷ the
               max budget) above buy &amp; hold's return. Each year is tested on its own: only that year's signals, from January 1 (the current
               year: so far), lots still held valued at the year's last close; its buy &amp; hold runs from the previous year's last close, like the chart's annual returns.
               Your strategy buys {o.sizeByWin

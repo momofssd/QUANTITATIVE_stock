@@ -50,8 +50,10 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (typeof o.optWin !== "boolean") o.optWin = DEFAULT_STRATEGY.optWin;
   if (typeof o.sizeByWin !== "boolean") o.sizeByWin = DEFAULT_STRATEGY.sizeByWin;
   if (o.stronger !== null && !STRONGER_SCALES.includes(o.stronger)) o.stronger = DEFAULT_STRATEGY.stronger;
-  // Fibonacci is a chart drawing now (the chart toolbar), not part of the strategy: drop it from saved settings
-  delete old.fib; delete old.fibSwing; delete old.fibTol;
+  // settings saved by an older version: its Fibonacci options (fib, fibSwing, fibTol) and the Fibonacci extension
+  // card (conds.fib, fibAtr, fibLevel) were removed
+  for (const k of ["fib", "fibSwing", "fibTol", "fibAtr", "fibLevel"]) delete old[k];
+  delete oldConds.fib;
   // settings saved by an older version: the Optimization's "best edge" ranking was removed
   delete old.optRank;
   // settings saved by an older version: the ML winner look-alike card was removed

@@ -5,6 +5,7 @@
  * React owns layout and state; this class owns the canvases. It never touches React state directly:
  * it reports back through callbacks (legend model, "need older bars").
  */
+import { freeFibSegments, type FreeFib } from "./fibonacci";
 import {
   type AutoscaleInfo,
   createChart,
@@ -58,6 +59,8 @@ export interface ChartMarker {
 /** A tooltip line: text, text to show in bold, or text marked as nearly there. */
 export type TipLine = string | { text: string; strong: true } | { text: string; near: true };
 type AnySeries = ISeriesApi<SeriesType>;
+/** a drawing's point goes to the K line's high / low when the click is this close to it, px */
+const SNAP_PX = 8;
 type PointKind = "price" | "vol" | "macdHist" | string;
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Point = any; // series data items differ per series type; built by point()
@@ -67,6 +70,10 @@ export interface ChartEngineCallbacks {
   onNeedOlder: () => void;
   /** Gain / loss over the selected range (on new data and on every live tick). */
   onRange?: (r: RangeChange | null) => void;
+  /** Drawing a Fibonacci (setDrawMode): the first point was placed */
+  onDrawStart?: () => void;
+  /** ... and the second: the drawing */
+  onDraw?: (f: FreeFib) => void;
 }
 
 export interface SetDataOptions {
@@ -142,6 +149,12 @@ export class ChartEngine {
   private readonly tipEl: HTMLDivElement;
   /** where the mouse is on the price pane (null = not over it), for the tooltip */
   private tipAt: { id: string | null; time?: number; x: number; y: number } | null = null;
+  /** drawing a Fibonacci by two clicks: what, its first point, the preview's series and where the mouse is */
+  private drawKind: FreeFib["kind"] | null = null;
+  private drawStart: { t: number; p: number } | null = null;
+  private previewPool: AnySeries[] = [];
+  private previewAt: { t: number; p: number } | null = null;
+  private previewRaf = 0;
   /** what the tooltip shows now */
   private tipShown = "";
   /** the tooltip over the last (current) K line: its lines for the K lines on the chart (null = none) */
@@ -256,9 +269,84 @@ export class ChartEngine {
     if (getComputedStyle(els.main).position === "static") els.main.style.position = "relative";
     els.main.appendChild(this.tipEl);
     this.main.subscribeCrosshairMove((param: MouseEventParams) => this.showTip(param));
+    // drawing points come from the page's click events: the library drops a quick second click a few px away (neither
+    // a click nor a double-click). A drag (panning the chart) is not a click.
+    let down: [number, number] | null = null;
+    els.main.addEventListener("mousedown", (e) => { down = [e.clientX, e.clientY]; }, true);   // capture: before the library
+    els.main.addEventListener("click", (e) => {
+      if (!this.drawKind || !down || Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 5) return;
+      const r = els.main.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      if (x < 0 || x > r.width - this.main.priceScale("right").width()) return;   // the price axis
+      const logical = this.main.timeScale().coordinateToLogical(x);
+      if (logical === null) return;
+      this.drawClick({ point: { x, y }, logical } as unknown as MouseEventParams);
+    }, true);
+  }
+
+  /** Draw a Fibonacci by two clicks on the price pane (null = stop). The lines follow the mouse after the first. */
+  setDrawMode(kind: FreeFib["kind"] | null): void {
+    this.drawKind = kind;
+    this.drawStart = null;
+    this.paintPreview([]);
+  }
+
+  /** Where a click / the mouse is: the K line under it (left of the first / right of the last: that one) and the price,
+   *  pulled to the K line's high or low within SNAP_PX. */
+  private pointAt(param: MouseEventParams): { t: number; p: number } | null {
+    const d = this.data, pt = param.point;
+    if (!d?.time.length || !pt || !this.priceSeries) return null;
+    const lg = param.logical as number | undefined;
+    const i = param.time !== undefined ? this.timeIndex.get(param.time as number) : lg === undefined ? undefined : Math.min(d.time.length - 1, Math.max(0, Math.round(lg)));
+    const p = this.priceSeries.coordinateToPrice(pt.y);
+    if (i === undefined || p === null) return null;
+    let best = p as number, gap = SNAP_PX;
+    for (const v of [d.high[i], d.low[i]]) {
+      const y = v === null || v === undefined ? null : this.priceSeries.priceToCoordinate(v);
+      if (y !== null && Math.abs(y - pt.y) <= gap) { gap = Math.abs(y - pt.y); best = v as number; }
+    }
+    return { t: d.time[i], p: best };
+  }
+
+  private drawClick(param: MouseEventParams): void {
+    const at = this.pointAt(param);
+    if (!at || !this.drawKind) return;
+    if (!this.drawStart) { this.drawStart = at; this.cb.onDrawStart?.(); return; }
+    const f: FreeFib = { kind: this.drawKind, t1: this.drawStart.t, p1: this.drawStart.p, t2: at.t, p2: at.p };
+    this.setDrawMode(null);
+    this.cb.onDraw?.(f);
+  }
+
+  /** The drawing under way, to where the mouse is (once a frame). */
+  private previewTo(param: MouseEventParams): void {
+    if (!this.drawKind || !this.drawStart) return;
+    this.previewAt = this.pointAt(param);
+    if (this.previewRaf) return;
+    this.previewRaf = requestAnimationFrame(() => {
+      this.previewRaf = 0;
+      const s = this.drawStart, at = this.previewAt, d = this.data;
+      if (!this.drawKind || !s || !at || !d) return;
+      this.paintPreview(freeFibSegments({ kind: this.drawKind, t1: s.t, p1: s.p, t2: at.t, p2: at.p }, d.time));
+    });
+  }
+
+  /** Lines drawn on a reused set of series (no new series on every mouse move). */
+  private paintPreview(segs: ChartSegment[]): void {
+    try {
+      const ok = segs.filter((g) => this.timeIndex.has(g.t1) && this.timeIndex.has(g.t2) && g.t1 < g.t2);
+      while (this.previewPool.length < ok.length) {
+        this.previewPool.push(this.main.addLineSeries({ priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null }));
+      }
+      this.previewPool.forEach((s, k) => {
+        const g = ok[k];
+        if (!g) { s.setData([]); s.applyOptions({ lastValueVisible: false, title: "" }); return; }
+        s.applyOptions({ color: g.color, lineWidth: g.width ?? 1, lineStyle: g.dashed ? 2 : 0, lastValueVisible: !!g.title, title: g.title ?? "" });
+        s.setData([{ time: g.t1 as Time, value: g.p1 }, { time: g.t2 as Time, value: g.p2 }]);
+      });
+    } catch (e) { console.error("chart drawing:", e); }
   }
 
   private showTip(param: MouseEventParams): void {
+    this.previewTo(param);
     this.tipAt = param.point ? {
       id: typeof param.hoveredObjectId === "string" ? param.hoveredObjectId : null,
       time: param.time as number | undefined, x: param.point.x, y: param.point.y,

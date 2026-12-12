@@ -39,6 +39,15 @@ with SPY and QQQ.
   - Each swing is drawn as a solid line with labelled swing points. Its 0% / 100% ends and levels run to the latest
     candle and are named on the price axis (Fib … purple, Ext … orange). A line or point both swings share is drawn
     once, with both names.
+- Draw your own Fibonacci (toolbar: Draw Fib · Retracement / Extension): click two points on the chart. A preview
+  follows the mouse after the first click; a point goes to the candle's high or low when you click within 8 px of it.
+  - Retracement: the first point is 100%, the second 0%, with 23.6 / 38.2 / 50 / 61.8 / 78.6% between (draw low →
+    high for a pullback in an up-move).
+  - Extension: the first point is 0%, the second 100%, with 127.2 / 161.8 / 200% beyond the second (draw high → low
+    for targets below a down-move).
+  - The lines run from the earlier point to the latest candle, named on the price axis (Fib … purple, Ext … orange).
+    Drawings are saved per symbol (this browser) and stay on every interval and range. Undo removes the last one,
+    Clear all of the symbol's; Esc cancels a drawing under way. They are drawings only; the strategy does not use them (it has no Fibonacci condition).
 
 ### Strategy backtest (below the chart)
 

@@ -1,5 +1,7 @@
 /** The "Chart" card: title + the selected range's gain / loss + status note, toolbar, chart. */
-import { forwardRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useMemo, useState, type ReactNode } from "react";
+import { freeFibSegments, type FreeFib } from "../../chart/fibonacci";
+import { useFibDrawings } from "../../hooks/useFibDrawings";
 import type { ChartMarker, ChartSegment, MacdZ, TipLine } from "../../chart/ChartEngine";
 import type { RangeChange } from "../../chart/legend";
 import { feedName } from "../../config/feeds";
@@ -76,6 +78,23 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
 ) {
   const p = bars?.payload.params;
   const [range, setRange] = useState<RangeChange | null>(null);
+  // Fibonacci drawn by two clicks: what is being drawn (null = nothing), whether its first point is placed, and the
+  // saved drawings of this symbol
+  const [drawMode, setDrawMode] = useState<FreeFib["kind"] | null>(null);
+  const [drawHalf, setDrawHalf] = useState(false);
+  const drawings = useFibDrawings(bars?.payload.symbol);
+  const startDraw = (k: FreeFib["kind"] | null) => { setDrawHalf(false); setDrawMode((m) => (m === k ? null : k)); };
+  useEffect(() => {
+    if (!drawMode) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { setDrawMode(null); setDrawHalf(false); } };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [drawMode]);
+  const time = bars?.payload.columns.time;
+  const segments = useMemo(() => {
+    const own = time?.length ? drawings.list.flatMap((f) => freeFibSegments(f, time)) : [];
+    return own.length ? [...(marks?.segments ?? []), ...own] : marks?.segments;
+  }, [drawings.list, time, marks?.segments]);
   return (
     <section className="card chart-card">
       <div className="card-title">
@@ -84,16 +103,26 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
           <span className="note">{busyNote ?? chartNote(bars)}</span>
         </div>
       </div>
-      <ChartToolbar s={settings} onDateError={onDateError} />
+      <ChartToolbar s={settings} onDateError={onDateError}
+        draw={{ mode: drawMode, start: startDraw, count: drawings.list.length, undo: drawings.undo, clear: drawings.clear }} />
       {marks?.status}
-      <PriceChart
-        ref={ref} bars={bars} chartType={settings.chartType} enabled={settings.enabledSet} overlay={overlay}
-        rsiLabel={`RSI (${p?.rsi ?? settings.params.rsi})`}
-        macdLabel={marks?.macdZ ? marks.macdNote ?? "MACD gap z-score"
-          : `MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
-        onNeedOlder={onNeedOlder} onRange={setRange}
-        markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ} segments={marks?.segments} nowTip={marks?.nowTip}
-      />
+      <div className="fib-draw-wrap">
+        {drawMode && (
+          <div className="fib-draw-hint">
+            {drawHalf ? `Click the second point (${drawMode === "retrace" ? "0%" : "100%"}).` : `Click the first point (${drawMode === "retrace" ? "100%" : "0%"}) on the chart.`}
+            {" "}It goes to a candle's high or low when you click near one. Esc cancels.
+          </div>
+        )}
+        <PriceChart
+          ref={ref} bars={bars} chartType={settings.chartType} enabled={settings.enabledSet} overlay={overlay}
+          rsiLabel={`RSI (${p?.rsi ?? settings.params.rsi})`}
+          macdLabel={marks?.macdZ ? marks.macdNote ?? "MACD gap z-score"
+            : `MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
+          onNeedOlder={onNeedOlder} onRange={setRange}
+          markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ} segments={segments} nowTip={marks?.nowTip}
+          drawMode={drawMode} onDrawStart={() => setDrawHalf(true)} onDraw={(f) => { setDrawMode(null); setDrawHalf(false); drawings.add(f); }}
+        />
+      </div>
       <AnnualReturns rows={annual.rows} loading={annual.loading} active={yearShown(settings)}
         onPick={(y, ytd) => { onDateError(null); settings.actions.setCustomRange(`${y}-01-01`, ytd ? "" : `${y}-12-31`); }} />
     </section>

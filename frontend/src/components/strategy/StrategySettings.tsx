@@ -191,7 +191,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
     <>
       <div className="cs-head">
         <span>Entry conditions</span>
-        <button className="link" onClick={() => set({ conds: { bb: true, rsi: true, macd: true, vix: true } })}>Turn all on</button>
+        <button className="link" onClick={() => set({ conds: Object.fromEntries(COND_KEYS.map((k) => [k, true])) as Record<CondKey, boolean> })}>Turn all on</button>
         <button className="link" onClick={() => setOpts(DEFAULT_STRATEGY)} title="the default entry conditions and exits">Reset</button>
         {headExtra}
       </div>
