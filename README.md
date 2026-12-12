@@ -63,6 +63,17 @@ a minute on the free plan) is still reached, the server waits for the limit to r
 | RSI reaches the level | RSI (14) on the close is at or below 15 / 20 / 25 / 30 / 35 / 40 |
 | MACD bearish gap | buy into bearish momentum when the MACD gap is relatively large. Choose the MACD (5, 13, 4 · 7, 21, 5 · 8, 21, 5 · 12, 26, 9) and the percentile (80 / 85 / 90 / 95). The gap is the histogram, standardised as a z-score against the mean and standard deviation of the 252 candles before the current one (never the current one); an entry needs the signal line above the MACD line (histogram below 0) with the z-score at or beyond that percentile of those candles' bearish z-scores, and the histogram and MACD line still falling. One buy per bearish stretch; it ends when the MACD line crosses back above the signal line. While the condition is shown, the MACD pane draws the z-score (bars), the entry threshold (dotted) and the entries (arrows) |
 | VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 / 7 candles (default +30% above the 7-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
+| Off the high | how far the close is below the highest high of the last 250 candles (about a year of daily candles), in %, reaches the 70th / 75th / 80th / 85th / 90th percentile (default 85th) of that distance on every earlier candle of the loaded history. Each candle is judged only by the candles before it (at least 252 of them), so a deep drop means deep for this ticker by its own past. The card shows the latest candle's distance and the % it needs. On by default |
+
+How Off the high tested (2026-12-11: 61 tickers - index and sector ETFs and large stocks - with 15 years of daily
+candles, each history split into two halves). Compared with random entries, over the next 20 candles it was better in
+the first half (P80: +0.20 ATR, P90: +0.28) and about the same in the second (+0.01 to +0.04); over 60 candles better
+in both halves (+0.03 to +0.14). Added to the four other cards at their defaults (Stronger reading on), the Back
+Test's ROI went from 81% / 91% to 82% / 111% at P80 and 84% / 116% at P70 (first half / second half). An earlier
+version with a fixed % (10-40% below the high) tested better at 30% (+0.32 / +0.25 ATR over 20 candles) but was
+replaced by the percentile on request. A down streak and a selling climax card were built and tested at the same time
+and removed: the streak was better than random only over the next 5 candles and lowered ROI, the climax did worse
+than random.
 
 Combine them as "all must be met" (optionally within the last N candles) or "any one is enough".
 
@@ -82,6 +93,7 @@ next buy needs a condition it fires on to read stronger than it did at the last 
 | RSI | 5 points lower |
 | MACD gap | z-score 0.5 further past its threshold |
 | VIX jumps | a rise 10 percentage points larger (e.g. +40% instead of +30%) |
+| Off the high | 5% further below the high |
 
 "A bit stronger" is half a step and "Much stronger" two steps. A condition that wasn't met at the last buy needs to be
 one step past its own level. **Reset:** once 10 candles in a row pass with none of the checked conditions met, the
@@ -203,8 +215,9 @@ The **Optimization** button searches the entry conditions and the exits together
 capital used: total profit (sold + still held) ÷ the most money tied up at once. Ties go to the higher total profit.
 
 - **What it searches:**
-  - which conditions are on (any of the 15 sets) and how they combine (any one, or all within 1 / 3 / 5 / 10 candles);
-  - each condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles;
+  - which conditions are on (any of the 31 sets of the 5 cards) and how they combine (any one, or all within 1 / 3 / 5 / 10 candles);
+  - each condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles,
+    off-the-high percentile;
   - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–6 ATR)
     × max hold (5 / 10 / 20 / 40 candles or indefinite), 910 exits - in **Regular** mode.
   - **Long-term** mode (the Regular / Long-term switch next to the Optimization button): no take profit and max hold

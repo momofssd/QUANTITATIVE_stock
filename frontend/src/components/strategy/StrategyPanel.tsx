@@ -154,7 +154,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         {p && !matches && (
           <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Back Test to test the chart's symbol and interval.</div>
         )}
-        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null} wins={res?.wins ?? null}
+        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null} offHighNow={res?.offHighNow ?? null} wins={res?.wins ?? null}
           vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} strongerElsewhere />
       </div>
     </section>

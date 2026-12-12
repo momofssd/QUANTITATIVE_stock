@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, DEFAULT_STRATEGY, HIGH_LOOKBACK, OFF_HIGH_PCTS, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -24,6 +24,7 @@ const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   rsi: "RSI (14) on the close at or below the level",
   macd: (o) => `buy into bearish momentum when the MACD gap is relatively large: MACD (${MACD_SETS[o.macdSet].join(", ")}) signal line above the MACD line by a large standardised gap: the gap's z-score (vs the mean and standard deviation of the 252 K lines before this one) at or beyond the ${o.macdPct}th percentile of those K lines' bearish z-scores, with the histogram and MACD line still falling. One buy per bearish stretch (it ends when the MACD line crosses back above the signal line)`,
   vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
+  dd: (o) => `a deep discount by this ticker's own past: how far the close is below the highest high of the last ${HIGH_LOOKBACK} K lines (about a year of daily K lines) reaches the ${o.offHighPct}th percentile of that distance on every earlier K line of the loaded history (each K line judged only by the K lines before it)`,
 };
 
 function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Partial<StrategyOptions>) => void }) {
@@ -47,6 +48,15 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
         <small>Level</small>
         <Seg label="RSI level" value={o.rsiLevel} onChange={(v) => set({ rsiLevel: v })}
           options={RSI_LEVELS.map((l) => [l, `≤ ${l}`] as [number, string])} />
+      </span>
+    </span>
+  );
+  if (k === "dd") return (
+    <span className="cs-params cs-params-rows">
+      <span className="cs-prow">
+        <small>Percentile</small>
+        <Seg label="Below the high: percentile of the history" value={o.offHighPct} onChange={(v) => set({ offHighPct: v })}
+          options={OFF_HIGH_PCTS.map((q) => [q, `P${q}`, `the close's distance below the ${HIGH_LOOKBACK}-K-line high must reach the ${q}th percentile of that distance on every earlier K line (deeper than ${q}% of them)`] as [number, string, string])} />
       </span>
     </span>
   );
@@ -170,6 +180,8 @@ interface Props {
   counts?: Record<CondKey, number> | null;
   /** the lowest RSI (14) in the backtest's date range */
   rsiLow?: { value: number; date: string } | null;
+  /** off the high at the date range's last K line: its reading and the % it needed */
+  offHighNow?: { value: number; need: number; date: string } | null;
   /** each condition's K lines judged as entries (the win rate shown on checked cards) */
   wins?: Record<CondKey, CondWins> | null;
   vix?: VixNote | null;
@@ -183,7 +195,7 @@ interface Props {
   strongerElsewhere?: boolean;
 }
 
-export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, fixedMoney, sizing, strongerElsewhere }: Props) {
+export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, offHighNow, wins, vix, headExtra, fixedMoney, sizing, strongerElsewhere }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
@@ -230,6 +242,10 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
             ))}
             {wins && o.conds[k] && <><WinRate w={wins[k]} /><AvgReturn w={wins[k]} /><AvgPullback w={wins[k]} /></>}
             <CondParam k={k} o={o} set={set} />
+            {k === "dd" && offHighNow && (
+              <small className="cs-note">{offHighNow.date}: <b>{offHighNow.value.toFixed(1)}%</b> below the high · {Number.isFinite(offHighNow.need)
+                ? <>needs <b>{offHighNow.need.toFixed(1)}%</b> (P{o.offHighPct} of the K lines before)</> : "not enough history yet"}</small>
+            )}
             {k === "rsi" && rsiLow && (
               <small className="cs-note">RSI (14) on the close; lowest in the date range: <b>{rsiLow.value.toFixed(1)}</b> on {rsiLow.date}
                 {rsiLow.value > o.rsiLevel ? ` - never at or below ${o.rsiLevel}` : ""}</small>

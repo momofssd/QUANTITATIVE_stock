@@ -4,7 +4,9 @@ import { price } from "../../lib/format";
 import { COND_SHORT, STRONGER_QUIET, type StrategyOptions } from "../../strategy/custom";
 import type { CondWatch, Watch } from "../../strategy/nowcast";
 
-const NAME: Record<CondWatch["key"], string> = { bb: "Bollinger band", rsi: "RSI", macd: "MACD gap", vix: "VIX jumps" };
+const NAME: Record<CondWatch["key"], string> = {
+  bb: "Bollinger band", rsi: "RSI", macd: "MACD gap", vix: "VIX jumps", dd: "Off the high",
+};
 const pct = (v: number) => `${Math.abs(v * 100).toFixed(2)}%`;
 
 function condLine(x: CondWatch, w: Watch, o: StrategyOptions): TipLine {

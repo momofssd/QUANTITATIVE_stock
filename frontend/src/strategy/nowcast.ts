@@ -5,7 +5,7 @@
  * K line itself from the chart (moved by the live ticks).
  */
 import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr, lowerBand, macdOf, MACD_SETS, percentileOf, rsi, type StrategyInput } from "./indicators";
-import { bookTrades, COND_KEYS, condsAt, prepare, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
+import { bookTrades, COND_KEYS, condsAt, HIGH_LOOKBACK, OFF_HIGH_MIN, offHighOf, prepare, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
 
 /** The K lines on the chart (oldest first; the last one is the current one). */
 export interface ChartBars { time: number[]; open: number[]; high: number[]; low: number[]; close: number[] }
@@ -52,6 +52,9 @@ type Bar = { open: number; high: number; low: number; close: number };
 /** What comes before the current K line. */
 interface History {
   close: number[]; vix: (number | null)[];
+  /** the highest high of the HIGH_LOOKBACK - 1 K lines before, and the off-the-high readings (custom.ts offHighOf) of
+   *  every K line before with a full window, sorted */
+  highMax: number; offSorted: number[];
   /** ATR 14 of the K line before (atr) and what the current one's ATR is from its true range */
   atr: number; atrOf: (tr: number) => number;
   macd: Map<string, { hist: number; line: number; mean: number; sd: number; thr: number; state: number; ok: boolean }>;
@@ -101,7 +104,9 @@ export class EntryWatch {
     for (let i = first; i < first + extra; i++) { close.push(c.close[i]); high.push(c.high[i]); low.push(c.low[i]); vix.push(null); }
     const a = atr(high, low, close), prev = a[a.length - 1] ?? NaN;
     // as indicators.ts atr: Wilder's average of the true range (14)
-    const h: History = { close, vix, atr: prev, atrOf: (tr) => (prev * 13 + tr) / 14, macd: new Map() };
+    const h: History = { close, vix, atr: prev, atrOf: (tr) => (prev * 13 + tr) / 14, macd: new Map(),
+      highMax: high.slice(-(HIGH_LOOKBACK - 1)).reduce((m, v) => Math.max(m, v), -Infinity),
+      offSorted: offHighOf(high, close).slice(HIGH_LOOKBACK - 1).filter(Number.isFinite).sort((x, y) => x - y) };
     this.hist = { key, h };
     return h;
   }
@@ -196,6 +201,15 @@ export class EntryWatch {
           const m = at(x);
           return b.ok && b.state >= 0 && m.hist < 0 && -(m.hist - b.mean) / b.sd >= b.thr && m.hist < b.hist && m.line < b.line;
         }, (x) => -(at(x).hist - b.mean) / b.sd - b.thr, now, (d) => `gap z ${(-b.thr - d).toFixed(2)} or less`);
+      }
+      if (key === "dd") {
+        const top = Math.max(h.highMax, bar.high), at = (x: number) => (1 - x / Math.max(top, x)) * 100;
+        // the threshold: the percentile of every earlier K line's reading (this one not included)
+        const thr = h.offSorted.length >= OFF_HIGH_MIN ? percentileOf(h.offSorted, o.offHighPct) : NaN;
+        return onPrice(key, (x) => at(x) >= thr, (x) => at(x) - thr,
+          `${at(px).toFixed(1)}% below the ${HIGH_LOOKBACK}-K-line high ${top.toFixed(2)}, ${Number.isFinite(thr)
+            ? `needs ${thr.toFixed(1)}% (P${o.offHighPct} of the K lines before)` : "not enough history"}`,
+          (d) => `${(thr + d).toFixed(1)}% or more below the high`);
       }
       const prev = h.vix.slice(-o.vixDays);
       const ok = vix !== null && Number.isFinite(vix) && prev.length === o.vixDays && prev.every((v) => v !== null && Number.isFinite(v));

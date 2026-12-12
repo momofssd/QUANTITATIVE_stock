@@ -20,7 +20,8 @@ export const exitText = (o: StrategyOptions) => `${tpText(o.target)} · ${stopTe
 export function entryText(o: StrategyOptions): string {
   const parts = COND_KEYS.filter((k) => o.conds[k]).map((k) => (
     k === "bb" ? `BB ${o.bbK} SD (${o.bbPrice})` : k === "rsi" ? `RSI ≤ ${o.rsiLevel}`
-      : k === "macd" ? `MACD ${macdSetLabel(o.macdSet)} P${o.macdPct}` : `VIX +${o.vixRise}% vs ${o.vixDays} K`));
+      : k === "macd" ? `MACD ${macdSetLabel(o.macdSet)} P${o.macdPct}` : k === "vix" ? `VIX +${o.vixRise}% vs ${o.vixDays} K`
+      : `off the high P${o.offHighPct}`));
   if (parts.length < 2) return parts[0] ?? "none";
   return o.combine === "any" ? parts.join(" or ") : `all ${o.window === 1 ? "on one K line" : `within ${o.window} K`}: ${parts.join(" + ")}`;
 }

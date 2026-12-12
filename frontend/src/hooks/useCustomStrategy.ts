@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, STRONGER_SCALES, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, DEFAULT_STRATEGY, MACD_PCTS, OFF_HIGH_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, STRONGER_SCALES, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -45,6 +45,13 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   for (const k of ["rsiStay", "rsiStayTop"]) delete old[k];
   if (!RSI_LEVELS.includes(o.rsiLevel)) o.rsiLevel = DEFAULT_STRATEGY.rsiLevel;
   if (!VIX_DAYS.includes(o.vixDays)) o.vixDays = DEFAULT_STRATEGY.vixDays;
+  // the off-the-high card (settings saved before it: off, at its default); the down streak and selling climax cards
+  // (2026-12-11) were removed
+  for (const k of ["streakN", "climaxVol"]) delete old[k];
+  delete oldConds.streak; delete oldConds.climax;
+  // the off-the-high card's fixed % (offHigh) was replaced by a percentile of the history (offHighPct)
+  delete old.offHigh;
+  if (!OFF_HIGH_PCTS.includes(o.offHighPct)) o.offHighPct = DEFAULT_STRATEGY.offHighPct;
   if (!["own", "fifo", "all", "cost", "profit", "fifo_cost"].includes(o.sellOrder)) o.sellOrder = DEFAULT_STRATEGY.sellOrder;
   if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
   if (typeof o.optWin !== "boolean") o.optWin = DEFAULT_STRATEGY.optWin;

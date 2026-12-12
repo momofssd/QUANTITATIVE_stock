@@ -325,6 +325,13 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 .strat-side .cs-prow > small { width: auto; font-size: 10px; }
 .strat-side .cs-cond .seg { display: flex; align-self: stretch; }
 .strat-side .cs-cond .seg button { flex: 1 1 0; min-width: 0; height: 21px; padding: 0 2px; font-size: 10.5px; }
+/* a card alone on the last row (an odd number of cards) spans both columns: stats on the left, levels on the right,
+   so it is about half as tall */
+.strat-side .cs-cond:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: start; }
+.strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > * { grid-column: 1 / -1; }
+.strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > .cs-win { grid-column: 1; margin: 0; }
+.strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > .cs-params { grid-column: 2; grid-row: 2 / span 3; margin: 0; }
 .strat-side .cs-mode .seg, .strat-side .bt-ctl .seg { max-width: 100%; }
 /* exits: two columns; the long button rows (take profit, max hold, stop, which lot a sell sells) take both */
 .strat-side .bt-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row dense; align-items: end; gap: 6px 10px; padding: 7px 9px; margin-bottom: 0; }

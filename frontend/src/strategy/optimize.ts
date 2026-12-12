@@ -4,9 +4,9 @@
  *
  * Kept as the user set them: buy at, the size of each buy, max lots held and the selling
  * order. Searched:
- *   entry  which conditions are on (any of the 15 non-empty sets) and how they combine (any one / all within
+ *   entry  which conditions are on (any of the 31 non-empty sets of the 5) and how they combine (any one / all within
  *          1, 3, 5 or 10 K lines); each condition's levels - Bollinger width x price, RSI level, MACD set x percentile,
- *          VIX rise x K lines
+ *          VIX rise x K lines, off-the-high percentile
  *   exit   regular (o.optLong off): take profit OPT_TARGETS x ATR (always one) x stop OPT_STOPS x ATR (or none) x max
  *          hold OPT_HOLDS (or indefinite). Long term (o.optLong on): no take profit and max hold indefinite, x stop
  *          OPT_STOPS (none = a lot is never sold, held to the end). The user's rule: no take profit only in long term.
@@ -23,7 +23,7 @@
  * check period; its result there is shown beside it. A history too short for that (e.g. intraday) is split 70 / 30. Each period is simulated as if it ended at its own last K line (lots still held then are valued at
  * that close), so the search cannot peek into the check period.
  */
-import { bookTrades, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { OFF_HIGH_PCTS, bookTrades, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
 /** take profits tried: always one (the search never leaves a lot without a take profit) */
@@ -94,7 +94,7 @@ export const exitsGrid = (long: boolean): Exit[] => (long
   : OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold })))));
 
 /** The settings the optimization searches (everything else is kept as set). */
-const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "target", "stop", "hold"] as const;
+const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "offHighPct", "target", "stop", "hold"] as const;
 type Searched = Pick<StrategyOptions, (typeof SEARCHED)[number]>;
 export const searchedOf = (o: StrategyOptions): Searched =>
   Object.fromEntries(SEARCHED.map((k) => [k, o[k]])) as Searched;
@@ -110,6 +110,7 @@ export const LEVELS: Record<CondKey, Partial<StrategyOptions>[]> = {
   rsi: RSI_LEVELS.map((rsiLevel) => ({ rsiLevel })),
   macd: MACD_SET_KEYS.flatMap((macdSet) => MACD_PCTS.map((macdPct) => ({ macdSet, macdPct }))),
   vix: [10, 15, 20, 30].flatMap((vixRise) => VIX_DAYS.map((vixDays) => ({ vixRise, vixDays }))),
+  dd: OFF_HIGH_PCTS.map((offHighPct) => ({ offHighPct })),
 };
 
 /** Score of each candidate among `xs`: its percentile rank by ROI (0 worst .. 1 best; ties broken by total profit);
