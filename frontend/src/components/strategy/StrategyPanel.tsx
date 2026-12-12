@@ -405,6 +405,11 @@ function longest(r: StrategyResult): { bars: number; t: StrategyResult["trades"]
   return best;
 }
 
+/** "Buy & hold N x each buy": N = the max lots held, or HOLD_N without a limit */
+const HOLD_N = 10;
+const holdN = (o: StrategyOptions) => o.maxLots ?? HOLD_N;
+const scaled = (o: StrategyOptions) => ({ ...o, dollars: o.dollars * holdN(o), shares: o.shares * holdN(o) });
+
 /** profit in dollars and as a share of the average capital used, with what it is underneath */
 const onAvg = (profit: number, avg: number, sub: string) => (avg > 0
   ? <><b className={cls(profit)}>{usd(profit)} ({sp(profit / avg, 1)})</b><small className="op-sub">{sub}</small></> : "—");
@@ -459,6 +464,9 @@ function Compare({ sel, ten, dates, timeframe }: { sel: StrategyResult; ten: Str
           {row("Unrealized return (on average capital)", (r) => onAvg(r.money.unrealized, r.money.capital_avg, `still held · ÷ ${usd(r.money.capital_avg, false)} average capital`))}
           {row("Total return (on average capital)", (r) => onAvg(r.money.total, r.money.capital_avg, `sold + held · ÷ ${usd(r.money.capital_avg, false)} average capital`))}
           {row(`Buy & hold ${sizeText(sel.options)} instead`, (r) => <span className={cls(r.decisions.pnl_hold)}>{usd(r.decisions.pnl_hold)} ({sp(r.decisions.hold, 1)})</span>)}
+          {/* buy & hold as much as the strategy may hold: max lots held x each buy (10 x without a limit) */}
+          {row(`Buy & hold ${holdN(sel.options)} × ${sizeText(sel.options)} instead (${sizeText(scaled(sel.options))})`, (r) => <><span className={cls(r.decisions.pnl_hold)}>{usd(r.decisions.pnl_hold * holdN(r.options))} ({sp(r.decisions.hold, 1)})</span>
+            <small className="op-sub">{r.options.maxLots !== null ? `${holdN(r.options)} = your max lots held` : `${HOLD_N} × each buy (no max lots held)`}</small></>)}
           {row("Verdict", (r) => <span className={`sg-badge-v ${r.verdict.ok ? "ok" : ""}`}>{r.verdict.label}</span>)}
         </tbody>
       </table>

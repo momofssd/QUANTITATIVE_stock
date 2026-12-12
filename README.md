@@ -288,46 +288,56 @@ All of this runs in the browser. The server only supplies the candles, so a back
 
 ### Backtest Benchmark
 
-Runs your strategy on several tickers at once, to find the ones it works best on.
+Runs your strategy on several tickers at once, to find the ones it fits best. Tickers are compared by a % yield, not
+by dollars.
 
 - **Tickers:** type a ticker and press Enter to add it to the list (up to 20); the × on a ticker removes it, as does Backspace in the empty box. **Run benchmark**, or Enter on the empty box, tests the list.
-- **Date ranges,** each ending at the ticker's latest completed candle: always year to date, 3, 5 and 10 years on
-  daily candles (year to date, 1 and 2 years on 4-hour / 1-hour), plus the range you pick under "Also show" (3M, 6M,
-  YTD, 1Y, 3Y or 5Y) when it isn't one of those.
-- **Interval:** 1 day by default, or 4 hours or 1 hour. On 4-hour and 1-hour candles the longest range is the last
-  2 years, and the range you pick goes up to 1Y. That's because Alpaca sends
-  intraday history in small pieces: 10 years of one ticker would use the free plan's whole 200-requests-a-minute
-  limit. Intraday tickers load one at a time, and if Alpaca's limit is reached the page waits 30 seconds and tries
-  again.
+- **Date ranges,** each ending at the ticker's latest completed candle: 3M, 6M, 1Y, 3Y, 5Y and 10Y on daily candles;
+  3M, 6M, 1Y and 2Y on 4-hour / 1-hour candles. Alpaca sends intraday history in small pieces, and 10 years of one
+  ticker would use the free plan's whole 200-requests-a-minute limit. Intraday tickers load one at a time, and if
+  Alpaca's limit is reached the page waits 30 seconds and tries again.
+- **Interval:** 1 day by default, or 4 hours or 1 hour.
 - **Strategy:** the strategy backtest's own entry conditions and exits, shared between the two pages. A change on
   either page, or an Optimization loading its pick, applies to both; the benchmark re-runs when its page is shown.
-- **Same budget:** set under "Each buy · max budget": a buy in Dollars ($100 by default), Shares (10 by default) or % of budget (10% by default),
-  and a $10,000 max budget; all saved. Your strategy buys that at each signal; with "Size by win rate" on (shared with
-  Live Charts) each buy is 1.5 / 1 / 0.5 / 0.25 times it by its entry card's win-rate rank ($150 / $100 / $50 / $25,
-  or 15 / 10 / 5 / 3 shares: whole shares, at least 1), each ticker ranking its cards on its own history. Your strategy's max budget moves with its trading: it starts at the
-  amount you enter and grows by the profit it realizes (losses take it down). At each buy, a buy that would take the
-  money tied up in lots held (at cost, as "Peak capital" counts it) past the budget at that moment is skipped. The
-  budget table shows where it ended ("budget $10,000 → $10,710"). **% of budget** sizes each buy as a share of that moving budget
-  at the moment of the buy (times the card's share with "Size by win rate"). For example, at 10% of $10,000 a buy is
-  $1,000; with "Everything" selling, once a sale takes the budget to $11,000 each buy is $1,100 (or less after a loss). The lump sum and weekly DCA keep the starting budget:
-  the lump sum buys it at the range's first close, weekly DCA buys it ÷ the range's weeks at each week's first close. Cash
-  not invested earns nothing. After the ticker
-  tables, one budget table per date range shows, for each ticker, one row per approach: profit (and % of the budget),
-  split into realized (sold) and unrealized (still held, at the last close; the lump sum and DCA never sell), the
-  average holding (average dollars invested, and as a share of the budget), max drawdown (the largest fall of the
-  budget's value), the holding at the range's end (what it cost and what it is worth), its average cost (vs the last
-  close), and which approach made the most.
-  The Benchmark's buy amount and budget are its own (no "Max lots held" control there); the Live Charts backtest keeps
-  its own "Each buy" setting.
-- **Results:** one table per date range, one row per ticker. Each row shows buys, win rate, average return per trade,
-  total profit (sold + held), peak capital, ROI on capital, most shares held, average candles held, edge over random
-  entries, buy & hold, and the verdict.
-- **Reading the tables:** click a column to sort; the best value in each column is highlighted. Click a ticker to
-  open it in Live Charts.
-- **Size of each buy:** with a fixed number of shares, profit grows with the share price. Compare tickers by ROI,
-  win rate and average return, or set the size of each buy to dollars.
+- **Money:** "Each buy · max budget": dollars a buy ($100 by default) and a max budget ($1,000 by default), both
+  saved. With "Size by win rate" on (shared with Live Charts), each buy is 1.5 / 1 / 0.5 / 0.25 times the amount by its
+  entry card's win-rate rank, each ticker ranking its cards on its own history. The max budget starts at the amount
+  you enter and moves with the profit the strategy realizes (losses take it down). A buy that would take the money
+  tied up in lots held (at cost) past the budget at that moment is skipped.
+- **Yield table:** one row per ticker, one column per range. Each cell is the **total return on the average capital
+  used**: total profit (sold + still held, at the range's last close) ÷ the money tied up in lots, averaged over every
+  candle of the range (candles holding nothing count as $0). Below it: the number of buys and buy & hold over the
+  same range. Hover a cell for its dates and the sold / held parts. Click a range to sort by it (1Y by default); the best
+  ticker in each range is highlighted. Click a ticker to open it in Live Charts.
+- **Beats buy & hold:** a green cell means the return on the assets ("on budget": profit ÷ the max budget) beat buy &
+  hold's return over the same period (also on the Total and Average / year rows).
+- **Each year:** a second table with the same yield per calendar year: the last 10 years on daily candles, the current
+  year so far (YTD) first, then back to the oldest on the right; on intraday candles the current year and the 2 before it. Each year is tested on its own:
+  only that year's signals, lots still held valued at the year's last close. Its buy & hold runs from the previous
+  year's last close, like the chart's annual returns. A year with money invested only briefly can show a large % (the
+  average capital is small).
+- **Assets:** under each yield, the account at the period's end, starting from the max budget: total assets, then
+  the cash and the shares still held (at the last close). Total assets = the max budget + the period's total profit;
+  each cell lists, one per line and in one font size: buys, "on avg used" (the yield), "on budget" (profit ÷ the max
+  budget: what the whole allocation made, idle cash included), buy & hold, the assets, cash · held;
+  it is green above the budget (a profit), red below it. Every negative % on the page is red.
+- **Total:** below the tickers in both tables, all the tickers as one account, each with its own max budget (e.g.
+  3 × $1,000), laid out like a ticker: the total yield (all the profit / all the average capital used), the buys, buy &
+  hold of the same tickers with equal money in each, then the total assets = cash + held;.
+- **Average / year:** only for the ranges that span years (3Y, 5Y, 10Y; intraday 2Y): the total's yield and its buy &
+  hold, and the return on the max budget, divided by the years (simple, not compounded).
+- **Assets over time:** below the tables, pick a range (3M … 10Y): the top chart is all the tickers' total assets
+  together (from N × the max budget, dashed), the bottom one each ticker's (from its budget). A point = the budget +
+  the profit of the lots sold so far + the lots held at that K line's close, so the last one equals the table's
+  assets. Beside each, dashed, buy & hold of the whole max budget (bought at the close before the range, as the
+  tables' B&H %). Hover (or focus and use the arrow keys) for every line's value at a date, strategy and buy & hold;
+  colors follow the ticker's place in the list (the 9th on in gray). Linear / Log: on a log scale equal % moves are the
+  same height, so both lines stay readable when buy & hold runs far above the strategy over years.
+- **More statistics** (collapsed): one table per range with buys, win rate, average return per trade, the yield, the
+  average and peak capital, ROI on peak capital, average candles held, edge over random entries, buy & hold and the
+  verdict.
 - **Where it runs:** each ticker's history is downloaded once (`/api/strategy/data?limit=...`). The tests run in the browser, in a Web Worker, so
-  changing a setting or the range updates the tables at once.
+  changing a setting updates the tables at once.
 
 ### Portfolio Strategy
 

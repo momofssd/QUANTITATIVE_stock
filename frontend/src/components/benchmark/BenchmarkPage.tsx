@@ -1,22 +1,22 @@
 /**
  * Backtest Benchmark page: the user's strategy - the Live Charts backtest's own settings, shared (a change on either
- * page, or the optimization loading its pick, applies to both) - on several tickers at once, to see which ones it works best on. Each ticker is tested over two date
- * ranges ending at its latest completed K line: the range picked here (3M ... 5Y) and a long range (10 years daily,
- * 2 years at 4 hours / 1 hour - see strategy/benchmark.ts), at 1 day, 4 hours or 1 hour.
- *   data     /api/strategy/data per ticker (the long range of K lines, 3 at a time), cached per interval while the page lives
- *   compute  in a Web Worker (benchWorker.ts), one ticker per message; settings and range changes re-run from the
- *            cached data (debounced), results stream in
+ * page, or the optimization loading its pick, applies to both) - on several tickers at once, to see which ones it fits
+ * best. Each ticker is tested over 3M, 6M, 1Y, 3Y, 5Y and 10Y ending at its latest completed K line (1 hour / 4 hours:
+ * 3M, 6M, 1Y, 2Y - see strategy/benchmark.ts) and compared by a % yield: total return on the average capital used.
+ *   data     /api/strategy/data per ticker (the longest range of K lines, 3 at a time), cached per interval while the page lives
+ *   compute  in a Web Worker (benchWorker.ts), one ticker per message; settings changes re-run from the cached data
+ *            (debounced), results stream in
  * Tickers are typed one at a time (Enter adds one; Enter on an empty box runs the benchmark).
- * Tickers, interval and range are kept in localStorage (the strategy settings with the Live Charts backtest's).
+ * Tickers, interval and money are kept in localStorage (the strategy settings with the Live Charts backtest's).
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { price } from "../../lib/format";
 import { api, ApiError, isAbort } from "../../services/api";
-import { BENCH_INTERVALS, BENCH_MONEY, BENCH_RANGES, loadLimit, moneyOk, sharesAt, longYears, rangesFor, benchSpans, spanLabel, type BenchInterval, type BenchRange, type BenchSpan, type Approach, type BenchStats, type BenchMoney } from "../../strategy/benchmark";
+import { BENCH_INTERVALS, BENCH_MONEY, loadLimit, moneyOk, longYears, periodLabel, rangesFor, spanLabel, yearsFor, type BenchInterval, type BenchPeriod, type BenchStats, type BenchMoney } from "../../strategy/benchmark";
 import type { BenchJob, BenchReply } from "../../strategy/benchWorker";
 import { COND_KEYS, prepare, STRONGER_QUIET, strongerText, type Prepared, type StrategyOptions } from "../../strategy/custom";
 import { WIN_WITHIN } from "../../strategy/simulate";
 import { StrategySettings } from "../strategy/StrategySettings";
+import { AssetChart } from "./AssetChart";
 import { cls, Ctl, pct, Seg, sp, usd } from "../strategy/ui";
 
 const STORE = "qm.bench.v1";
@@ -34,26 +34,25 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((done) => {
   signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true });
 });
 
-/** money: the max budget (every approach gets it) and the strategy's dollars or shares a buy */
-interface Saved { tickers: string[]; interval: BenchInterval; range: BenchRange; money: BenchMoney }
+/** money: dollars a buy and the max budget */
+interface Saved { tickers: string[]; interval: BenchInterval; money: BenchMoney }
 
-/** The saved money ({budget, by, buy, shares, pct}; an older {budget, buy}: dollars; an older version that saved a %
- *  a buy without `by` ({budget, pct}): that % of the budget in dollars). */
+/** The saved money ({budget, buy}; a version that saved {by: "pct", pct}: that % of the budget in dollars; one that
+ *  saved shares a buy: the default dollars). */
 function savedMoney(m: unknown): BenchMoney | null {
   if (!m || typeof m !== "object") return null;
-  const { budget, by, buy, shares, pct } = m as Record<string, unknown>;
+  const { budget, by, buy, pct } = m as Record<string, unknown>;
   if (typeof budget !== "number") return null;
   const out: BenchMoney = {
-    budget, by: by === "shares" || by === "pct" ? by : "dollars",
-    buy: typeof buy === "number" ? buy : typeof pct === "number" ? Math.round(budget * pct) / 100 : BENCH_MONEY.buy,
-    shares: typeof shares === "number" ? shares : BENCH_MONEY.shares,
-    pct: by === "pct" && typeof pct === "number" ? pct : BENCH_MONEY.pct,
+    budget,
+    buy: (by === "pct" || typeof buy !== "number") && typeof pct === "number" ? Math.round(budget * pct) / 100
+      : by !== "shares" && typeof buy === "number" ? buy : BENCH_MONEY.buy,
   };
   return moneyOk(out) ? out : null;
 }
 
 function loadSaved(): Saved {
-  const fresh: Saved = { tickers: DEFAULT_TICKERS, interval: "1Day", range: "1Y", money: BENCH_MONEY };
+  const fresh: Saved = { tickers: DEFAULT_TICKERS, interval: "1Day", money: BENCH_MONEY };
   try {
     const s = JSON.parse(localStorage.getItem(STORE) ?? "null") as Partial<Saved> | null;
     if (!s || typeof s !== "object") return fresh;
@@ -61,7 +60,6 @@ function loadSaved(): Saved {
       tickers: Array.isArray(s.tickers) ? splitTickers(s.tickers.join(" ")).symbols
         : typeof s.tickers === "string" ? splitTickers(s.tickers).symbols : fresh.tickers,     // a string: saved by an older version
       interval: BENCH_INTERVALS.some(([k]) => k === s.interval) ? s.interval! : fresh.interval,
-      range: BENCH_RANGES.includes(s.range!) ? s.range! : fresh.range,     // a range too long for the interval: see `range` below
       money: savedMoney(s.money) ?? fresh.money,
     };
   } catch {
@@ -126,7 +124,7 @@ function TickerBox({ tickers, onChange, onRun }: { tickers: string[]; onChange: 
 
 type Load = { state: "loading"; note?: string } | { state: "ok"; p: Prepared } | { state: "error"; error: string };
 /** one ticker's results: stats per range of `spans` */
-interface Result { sig: string; p: Prepared; spans: BenchSpan[]; stats?: BenchStats[]; error?: string }
+interface Result { sig: string; p: Prepared; spans: BenchPeriod[]; stats?: BenchStats[]; error?: string }
 
 /** A column of the results tables. better: which way is better (the best value is highlighted). */
 interface Col {
@@ -135,7 +133,12 @@ interface Col {
   cell: (s: BenchStats) => ReactNode;
 }
 
+const yieldCell = (s: BenchStats) => (s.yield === null ? "—"
+  : <><b className={cls(s.yield)}>{sp(s.yield, 1)}</b><small className="op-sub"><span className={cls(s.yieldSold)}>{sp(s.yieldSold ?? 0, 1)}</span> sold · <span className={cls(s.yieldHeld)}>{sp(s.yieldHeld ?? 0, 1)}</span> held</small></>);
+
 const COLS: Col[] = [
+  { key: "yield", label: "Total return on avg capital", better: "high", value: (s) => s.yield, cell: yieldCell,
+    title: "total profit (sold + held at the range's last close) / the average capital used (the money tied up in lots, averaged over every K line of the range)" },
   { key: "buys", label: "Buys", title: "buys in the range (sold · still held at its end)", value: (s) => s.buys,
     cell: (s) => <>{s.buys.toLocaleString()}<small className="op-sub">{s.sold} sold · {s.held} held</small></> },
   { key: "win", label: "Win rate", better: "high", value: (s) => s.winRate,
@@ -143,14 +146,10 @@ const COLS: Col[] = [
     cell: (s) => <>{s.winRate === null ? "—" : pct(s.winRate, 0)}<small className="op-sub">{s.won} won · {s.lost} lost</small></> },
   { key: "avg", label: "Avg return / trade", better: "high", title: "average return of the sold trades", value: (s) => s.avg,
     cell: (s) => <b className={cls(s.avg)}>{sp(s.avg)}</b> },
-  { key: "profit", label: "Total profit", better: "high", title: "sold + still held (valued at the range's last close)", value: (s) => s.profit,
-    cell: (s) => <><b className={cls(s.profit)}>{usd(s.profit)}</b><small className="op-sub">{usd(s.realized)} sold · {usd(s.unrealized)} held</small></> },
-  { key: "capital", label: "Peak capital", title: "the most money tied up in lots at once", value: (s) => s.capital,
-    cell: (s) => usd(s.capital, false) },
+  { key: "capital", label: "Avg / peak capital", title: "the money tied up in lots: averaged over the range (what the yield is on) / the most at once", value: (s) => s.avgCapital,
+    cell: (s) => <>{usd(s.avgCapital, false)}<small className="op-sub">peak {usd(s.capital, false)}</small></> },
   { key: "roi", label: "ROI on capital", better: "high", title: "total profit / peak capital", value: (s) => s.roi,
     cell: (s) => <b className={cls(s.roi)}>{s.roi === null ? "—" : sp(s.roi, 1)}</b> },
-  { key: "shares", label: "Max held", title: "the most shares held at once", value: (s) => s.sharesPeak,
-    cell: (s) => (s.sharesPeak > 0 ? s.sharesPeak.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "—") },
   { key: "bars", label: "Avg K lines held", title: "average K lines a sold trade was held", value: (s) => s.avgBars,
     cell: (s) => (s.avgBars === null ? "—" : s.avgBars.toFixed(1)) },
   { key: "edge", label: "Edge vs random", better: "high", title: "average return per trade minus entering at any K line with the same exits", value: (s) => s.edge,
@@ -161,68 +160,143 @@ const COLS: Col[] = [
 
 interface Row { symbol: string; load: Load | undefined; s: BenchStats | null; error?: string; current: boolean }
 
-const APPROACHES: [keyof Omit<BenchStats["budget"], "weeks" | "close" | "budget">, string][] = [["strategy", "Your strategy"], ["lump", "Lump sum, day 1"], ["dca", "Weekly DCA"]];
 const money0 = (v: number) => usd(v, false);
 
-/** Each ticker: the strategy, a lump sum and weekly DCA on the same budget, one row each - profit (and % of the
- *  budget), split into realized and unrealized, the average dollars invested (and share of the budget), the largest
- *  fall of the budget's value, and what is held at the range's end (its cost and value) with its average cost. */
-function BudgetTable({ title, rows }: { title: string; rows: Row[] }) {
-  const done = rows.filter((r) => r.s);
-  if (!done.length) return null;
-  const wins = Object.fromEntries(APPROACHES.map(([k]) => [k, 0])) as Record<string, number>;
-  const bestOf = (b: BenchStats["budget"]) => APPROACHES.reduce((a, [k]) => (b[k].profit > b[a].profit ? k : a), APPROACHES[0][0]);
-  for (const r of done) wins[bestOf(r.s!.budget)]++;
-  const BUDGET = done[0].s!.budget.budget;
-  const cells = (a: Approach, best: boolean, close: number) => (
-    <>
-      <td className={best ? "bm-best" : undefined}><b className={cls(a.profit)}>{usd(a.profit)}</b><small className="op-sub">{sp(a.ret, 1)} of {money0(BUDGET)}</small></td>
-      <td><span className={cls(a.realized)}>{Math.abs(a.realized) < 0.005 ? "—" : usd(a.realized)}</span></td>
-      <td><span className={cls(a.unrealized)}>{Math.abs(a.unrealized) < 0.005 ? "—" : usd(a.unrealized)}</span></td>
-      <td>{money0(a.avgHeld)}<small className="op-sub">{pct(a.inMarket, 0)} of the budget</small></td>
-      <td className="down">{a.maxDD > 0 ? `−${pct(a.maxDD, 1)}` : "0%"}</td>
-      <td>{a.heldCost > 0 ? <>{money0(a.heldCost)}<small className="op-sub">worth {money0(a.heldValue)}</small></> : "—"}</td>
-      <td>{a.avgCost === null ? "—" : <>{price(a.avgCost)}<small className="op-sub">{sp(close / a.avgCost - 1, 1)} vs last close</small></>}</td>
-    </>
-  );
+/** $12,345 -> "$12.3k", $1,234,567 -> "$1.23M", $1,034 -> "$1,034" (compact, for the yield tables) */
+const kUsd = (v: number) => {
+  const a = Math.abs(v), sign = v < 0 ? "−" : "";
+  return a >= 1e6 ? `${sign}$${(a / 1e6).toFixed(2)}M` : a >= 1e4 ? `${sign}$${(a / 1e3).toFixed(1)}k` : `${sign}$${Math.round(a).toLocaleString("en-US")}`;
+};
+
+/** the ranges that span years: their Average / year row divides by these */
+const YEARS_IN: Record<string, number> = { "2Y": 2, "3Y": 3, "5Y": 5, "10Y": 10 };
+
+/** the return on the assets (profit / the max budget) beat buy & hold over the same period */
+const beats = (s: BenchStats) => s.buys > 0 && s.profit / (s.assets - s.profit) > s.hold;
+
+/** The tickers by the % yield the strategy made on them (total return on the average capital used), one column per
+ *  period (ranges ending now, or calendar years); click a column to sort. A cell is green when its return on the
+ *  assets (profit / the max budget) beat buy & hold over the same period. */
+function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
+  periods: BenchPeriod[]; rowsOf: (x: BenchPeriod) => Row[]; sortFirst: BenchPeriod; onOpen: (s: string) => void;
+}) {
+  const [sort, setSort] = useState<BenchPeriod>(sortFirst);
+  const all = new Map(periods.map((x) => [x, rowsOf(x)]));
+  const symbols = rowsOf(periods[0]).map((r) => r.symbol);
+  const at = (x: BenchPeriod, sym: string) => all.get(x)!.find((r) => r.symbol === sym)!;
+  const key = (sym: string) => (periods.includes(sort) ? at(sort, sym).s?.yield ?? null : null);
+  const sorted = [...symbols].sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (x === null || y === null) return x === null ? (y === null ? 0 : 1) : -1;     // no value last
+    return y - x;
+  });
+  /** all the tickers together in period x, as one account (each with its own max budget): the yield is the total
+   *  profit / the total average capital used; buy & hold the average of theirs (equal money in each); null = none yet */
+  const totalOf = (x: BenchPeriod) => {
+    const ss = symbols.map((sym) => at(x, sym).s).filter((s): s is BenchStats => !!s);
+    if (!ss.length) return null;
+    const sum = (f: (s: BenchStats) => number) => ss.reduce((a, s) => a + f(s), 0);
+    const profit = sum((s) => s.profit), avgCapital = sum((s) => s.avgCapital), assets = sum((s) => s.assets);
+    return {
+      n: ss.length, profit, avgCapital, assets, budget: assets - profit, cash: sum((s) => s.cash), held: sum((s) => s.holding),
+      buys: sum((s) => s.buys), yield: avgCapital > 0 ? profit / avgCapital : null, hold: sum((s) => s.hold) / ss.length,
+    };
+  };
   return (
     <div className="bm-results">
-      <div className="ml-section">{title} · the same {money0(BUDGET)} budget · most profit: {APPROACHES.map(([k, l]) => `${l} ${wins[k]}`).join(" · ")}</div>
       <div className="table-scroll">
-        <table className="grid sg-small bm-table bm-budget">
+        <table className="grid sg-small bm-table bm-yield">
           <thead>
             <tr>
               <th className="l">Ticker</th>
-              <th className="l">Approach</th>
-              <th title={`value at the range's end - ${money0(BUDGET)} (held shares at the last close); below: as a share of the budget`}>Profit</th>
-              <th title="profit of the shares sold by the range's end (a partial take profit: the part sold); the lump sum and weekly DCA never sell">Realized</th>
-              <th title="the shares still held at the range's end: their value at the last close minus what they cost">Unrealized</th>
-              <th title="the average dollars invested (at cost) over the range; below: as a share of the budget">Avg holding</th>
-              <th title="largest fall of the budget's value (cash + holdings) from a high">Max drawdown</th>
-              <th title="what the shares held at the range's end cost; below: their value at the last close">Holding now</th>
-              <th title="what the shares held at the range's end cost, per share; below: the last close vs it">Avg cost</th>
+              {periods.map((x) => (
+                <th key={x} title={`${typeof x === "number" ? `${x}${periodLabel(x) !== String(x) ? " so far" : ""}` : spanLabel(x)}: total return on the average capital used`}>
+                  <button className="link bm-sort" onClick={() => setSort(x)}>{periodLabel(x)}{sort === x ? " ▼" : ""}</button>
+                </th>
+              ))}
             </tr>
           </thead>
-          {done.map((r) => {
-            const b = r.s!.budget, best = bestOf(b);
-            return (
-              <tbody key={r.symbol} className={`bm-group${!r.current ? " bm-stale" : ""}`}>
-                {APPROACHES.map(([k, l], q) => (
-                  <tr key={k}>
-                    {q === 0 && (
-                      <td className="l" rowSpan={APPROACHES.length}>
-                        <b>{r.symbol}</b><small className="op-sub">{b.weeks} weeks · last close {price(b.close)}</small>
+          <tbody>
+            {sorted.map((sym) => {
+              const first = at(periods[0], sym);
+              return (
+                <tr key={sym} className={first.s && !first.current ? "bm-stale" : ""}>
+                  <td className="l"><button className="link bm-sym" onClick={() => onOpen(sym)} title={`Open ${sym} in Live Charts`}>{sym}</button></td>
+                  {periods.map((x) => {
+                    const row = at(x, sym), s = row.s;
+                    if (!s) {
+                      return <td key={x} className="bm-msg">{row.load?.state === "error" ? <span className="down" title={row.load.error}>error</span>
+                        : row.error ? <span className="down" title={row.error}>error</span> : <span className="spinner spinner-sm bm-spin" />}</td>;
+                    }
+                    const win = beats(s);
+                    return (
+                      <td key={x} className={win ? "bm-win" : undefined}
+                        title={`${s.start} → ${s.end} · total return ${s.yield === null ? "—" : sp(s.yield, 1)} on ${money0(s.avgCapital)} average capital (sold ${sp(s.yieldSold ?? 0, 1)}, held ${sp(s.yieldHeld ?? 0, 1)}) · buy & hold ${sp(s.hold, 1)}${s.yield === null ? "" : win ? " · beat buy & hold" : " · did not beat buy & hold"}`}>
+                        {s.yield === null ? <span className="op-sub">no buys</span>
+                          : <>
+                            <small className="op-sub">{s.buys} buy{s.buys === 1 ? "" : "s"}</small>
+                            <small className="op-sub">on avg used <b className={cls(s.yield)}>{sp(s.yield, 1)}</b></small>
+                            <small className="op-sub">on budget <span className={`bm-b ${cls(Math.round(s.profit))}`}>{sp(s.profit / (s.assets - s.profit), 1)}</span></small>
+                          </>}
+                        <small className="op-sub">B&amp;H <span className={cls(s.hold)}>{sp(s.hold, 1)}</span>{s.clipped ? ` · from ${s.start}` : ""}</small>
+                        <span className="bm-assets" title={`total assets at ${s.end}: ${money0(s.cash)} cash + ${money0(s.holding)} in shares held (at the last close) = ${money0(s.assets)}: the max budget + the period's total profit (${usd(s.profit)}) · return on the max budget ${sp(s.profit / (s.assets - s.profit), 1)}`}>
+                          <b className={cls(Math.round(s.profit))}>{kUsd(s.assets)}</b> assets
+                          <small className="op-sub">{kUsd(s.cash)} cash · {kUsd(s.holding)} held</small></span>
                       </td>
-                    )}
-                    <td className="l">{l}
-                      <small className="op-sub">{k === "dca" ? `${money0(b.budget / b.weeks)} a week × ${b.weeks} weeks` : k === "lump" ? `${money0(b.budget)} at the first close` : `your entries · budget ${money0(b.budget)} → ${money0(b.budget + b.strategy.realized)} with the profit realized`}</small>
-                      {k === best && <small className="op-sub up">most profit</small>}</td>
-                    {cells(b[k], k === best, b.close)}
-                  </tr>
-                ))}
-              </tbody>
-            );
-          })}
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+          {symbols.length > 1 && (
+            <tfoot>
+              <tr className="bm-total">
+                <td className="l" title="every ticker starts with its own max budget; the total is all of them together as one account">
+                  <b>Total</b>{(() => {
+                    const s = periods.map((x) => symbols.map((sym) => at(x, sym).s).find(Boolean)).find(Boolean);
+                    return s ? <small className="op-sub">{symbols.length} × {kUsd(s.assets - s.profit)}</small> : null;
+                  })()}
+                </td>
+                {periods.map((x) => {
+                  const t = totalOf(x);
+                  if (!t) return <td key={x}>—</td>;
+                  const win = t.buys > 0 && t.profit / t.budget > t.hold;
+                  return (
+                    <td key={x} className={`bm-tcell${win ? " bm-win" : ""}`} title={`all ${t.n} tickers together: total profit ${usd(t.profit)} on ${money0(t.avgCapital)} average capital used = ${t.yield === null ? "—" : sp(t.yield, 1)} · buy & hold of the same tickers (equal money in each) ${sp(t.hold, 1)} · at the period's end ${money0(t.cash)} cash + ${money0(t.held)} in shares held = ${money0(t.assets)}, from ${money0(t.budget)} (${t.n} × the max budget)`}>
+                      {t.yield === null ? <span className="op-sub">no buys</span>
+                        : <>
+                          <small className="op-sub">{t.buys} buys</small>
+                          <small className="op-sub">on avg used <b className={cls(t.yield)}>{sp(t.yield, 1)}</b></small>
+                          <small className="op-sub">on budget <span className={`bm-b ${cls(Math.round(t.profit))}`}>{sp(t.profit / t.budget, 1)}</span></small>
+                        </>}
+                      <small className="op-sub">B&amp;H <span className={cls(t.hold)}>{sp(t.hold, 1)}</span>{t.n < symbols.length ? ` · ${t.n} of ${symbols.length} tickers` : ""}</small>
+                      <span className="bm-assets" title={`return on the max budget: ${usd(t.profit)} / ${money0(t.budget)} = ${sp(t.profit / t.budget, 1)}`}>
+                        <b className={cls(Math.round(t.profit))}>{kUsd(t.assets)}</b> assets
+                        <small className="op-sub">{kUsd(t.cash)} cash · {kUsd(t.held)} held</small></span>
+                    </td>
+                  );
+                })}
+              </tr>
+              {periods.some((x) => YEARS_IN[String(x)]) && (
+                <tr className="bm-avg">
+                  <td className="l" title="the total's yield, buy & hold and return on the max budget divided by the range's years (3Y, 5Y, 10Y)"><b>Average / year</b></td>
+                  {periods.map((x) => {
+                    const yrs = YEARS_IN[String(x)], t = yrs ? totalOf(x) : null;
+                    if (!yrs || !t || t.yield === null) return <td key={x} />;
+                    const y = t.yield / yrs, h = t.hold / yrs, b = t.profit / t.budget / yrs;
+                    return (
+                      <td key={x} className={b > h ? "bm-win" : undefined} title={`the total's yield ${sp(t.yield, 1)} ÷ ${yrs} years = ${sp(y, 1)} a year · buy & hold ${sp(t.hold, 1)} ÷ ${yrs} = ${sp(h, 1)} a year · return on the max budget ${sp(t.profit / t.budget, 1)} ÷ ${yrs} = ${sp(b, 1)} a year`}>
+                        <small className="op-sub">on avg used <b className={cls(y)}>{sp(y, 1)}</b> / yr</small>
+                        <small className="op-sub">on budget <span className={`bm-b ${cls(b)}`}>{sp(b, 1)}</span> / yr</small>
+                        <small className="op-sub">B&amp;H <span className={cls(h)}>{sp(h, 1)}</span> / yr</small>
+                      </td>
+                    );
+                  })}
+                </tr>
+              )}
+            </tfoot>
+          )}
         </table>
       </div>
     </div>
@@ -230,7 +304,7 @@ function BudgetTable({ title, rows }: { title: string; rows: Row[] }) {
 }
 
 function Results({ title, rows, onOpen }: { title: string; rows: Row[]; onOpen: (s: string) => void }) {
-  const [sort, setSort] = useState<{ key: string; desc: boolean }>({ key: "roi", desc: true });
+  const [sort, setSort] = useState<{ key: string; desc: boolean }>({ key: "yield", desc: true });
   const col = COLS.find((c) => c.key === sort.key) ?? COLS[0];
   const val = (r: Row) => (r.s ? col.value(r.s) : null);
   const sorted = [...rows].sort((a, b) => {
@@ -295,60 +369,34 @@ function Results({ title, rows, onOpen }: { title: string; rows: Row[]; onOpen: 
   );
 }
 
-const pctText = (v: number) => `${Number(v.toFixed(2))}%`;
-
-/** The Benchmark's money: dollars or shares a buy, and the max budget (every approach starts with it; the strategy's moves with its realized profit). */
+/** The Benchmark's money: dollars a buy and the max budget (it moves with the strategy's realized profit). */
 function MoneyBox({ money, sizeByWin, onChange }: { money: BenchMoney; sizeByWin: boolean; onChange: (m: BenchMoney) => void }) {
-  const shown = { buy: String(money.buy), shares: String(money.shares), budget: String(money.budget), pct: String(money.pct) };
+  const shown = { buy: String(money.buy), budget: String(money.budget) };
   const [text, setText] = useState(shown);
-  useEffect(() => { setText({ buy: String(money.buy), shares: String(money.shares), budget: String(money.budget), pct: String(money.pct) }); }, [money.buy, money.shares, money.budget, money.pct]);
-  const dollars = money.by === "dollars", pctBy = money.by === "pct";
-  const next = { buy: Number(text.buy), shares: Number(text.shares), budget: Number(text.budget), pct: Number(text.pct) };
-  const err = pctBy && !(next.pct >= 0.1 && next.pct <= 100) ? "A buy must be 0.1% to 100% of the budget."
-    : dollars && !(next.buy >= 1) ? "A buy must be at least $1."
-    : dollars && next.buy > 1e7 ? "A buy can be at most $10,000,000."
-    : money.by === "shares" && !(Number.isInteger(next.shares) && next.shares >= 1) ? "A buy must be a whole number of shares, at least 1."
-    : money.by === "shares" && next.shares > 1e7 ? "A buy can be at most 10,000,000 shares."
+  useEffect(() => { setText({ buy: String(money.buy), budget: String(money.budget) }); }, [money.buy, money.budget]);
+  const next = { buy: Number(text.buy), budget: Number(text.budget) };
+  const err = !(next.buy >= 1) ? "A buy must be at least $1."
+    : next.buy > 1e7 ? "A buy can be at most $10,000,000."
     : !(next.budget >= 1) ? "The max budget must be at least $1."
-    : dollars && !(next.budget >= next.buy) ? "The max budget must be at least one buy."
+    : !(next.budget >= next.buy) ? "The max budget must be at least one buy."
     : next.budget > 1e9 ? "The max budget can be at most $1,000,000,000." : null;
-  const commit = (t: typeof text, by = money.by) => {
-    const m: BenchMoney = { by, buy: Math.round(Number(t.buy) * 100) / 100, shares: Number(t.shares), budget: Math.round(Number(t.budget) * 100) / 100, pct: Math.round(Number(t.pct) * 100) / 100 };
+  const edit = (k: keyof typeof text, v: string) => {
+    const t = { ...text, [k]: v };
+    setText(t);
+    const m: BenchMoney = { buy: Math.round(Number(t.buy) * 100) / 100, budget: Math.round(Number(t.budget) * 100) / 100 };
     if (moneyOk(m)) onChange(m);       // invalid: keep the last good money
   };
-  const edit = (k: keyof typeof text, v: string) => { const t = { ...text, [k]: v }; setText(t); commit(t); };
-  const sh = (f: number) => sharesAt(money.shares, f).toLocaleString("en-US");
   return (
     <div className="bm-money">
-      <Seg label="Size each buy by" value={money.by} onChange={(v) => { setText(shown); commit(shown, v); }} options={[
-        ["dollars", "Dollars", "the same dollar amount at every buy (fractional shares: amount / buy price)"],
-        ["shares", "Shares", "the same number of shares at every buy"],
-        ["pct", "% of budget", "a share of the strategy's budget at that moment: the start + the profit it has realized so far (minus losses). With 'Everything' selling it changes after each sale of everything: 10% of $10,000 is $1,000 a buy; once a sale takes the budget to $11,000, $1,100"]]} />
-      {pctBy
-        ? <label><input type="number" min={0.1} max={100} step={1} inputMode="decimal" value={text.pct} aria-label="% of the budget a buy"
-            className={err ? "bad" : undefined} onChange={(e) => edit("pct", e.target.value)} onBlur={() => setText(shown)} /><span>%</span> of the budget a buy</label>
-        : dollars
-        ? <label><span>$</span><input type="number" min={1} step={50} inputMode="decimal" value={text.buy} aria-label="Dollars a buy"
-            className={err ? "bad" : undefined} onChange={(e) => edit("buy", e.target.value)} onBlur={() => setText(shown)} /> a buy</label>
-        : <label><input type="number" min={1} step={1} inputMode="numeric" value={text.shares} aria-label="Shares a buy"
-            className={err ? "bad" : undefined} onChange={(e) => edit("shares", e.target.value)} onBlur={() => setText(shown)} /> shares a buy</label>}
+      <label><span>$</span><input type="number" min={1} step={50} inputMode="decimal" value={text.buy} aria-label="Dollars a buy"
+        className={err ? "bad" : undefined} onChange={(e) => edit("buy", e.target.value)} onBlur={() => setText(shown)} /> a buy</label>
       <label><span>$</span><input type="number" min={1} step={1000} inputMode="decimal" value={text.budget} aria-label="Max budget"
         className={err ? "bad" : undefined} onChange={(e) => edit("budget", e.target.value)} onBlur={() => setText(shown)} /> max budget</label>
       <small className={err ? "bm-money-n down" : "bm-money-n"}>
-        {err ?? <>{pctBy
-          ? <>Each buy is {sizeByWin ? <>{pctText(money.pct * 1.5)} / {pctText(money.pct)} / {pctText(money.pct * 0.5)} / {pctText(money.pct * 0.25)} (by its entry card's win-rate rank, best to worst)</> : pctText(money.pct)} of
-            the strategy's budget at that moment: {money0((money.budget * money.pct) / 100)}{sizeByWin ? " (at " + pctText(money.pct) + ")" : ""} at the start, then more or less as its realized profit (or loss) moves the budget
-            (with "Everything" selling, after each sale of everything).</>
-          : dollars
-          ? sizeByWin
-            ? <>Each buy is {money0(money.buy * 1.5)} / {money0(money.buy)} / {money0(money.buy * 0.5)} / {money0(money.buy * 0.25)} by its entry card's win-rate rank (best to worst).</>
-            : <>Each buy is {money0(money.buy)}.</>
-          : sizeByWin
-            ? <>Each buy is {sh(1.5)} / {sh(1)} / {sh(0.5)} / {sh(0.25)} shares by its entry card's win-rate rank (best to worst; whole shares, at least 1).</>
-            : <>Each buy is {sh(1)} share{money.shares === 1 ? "" : "s"}.</>}
-          {" "}Your strategy's max budget moves with its trading: it starts here and grows by the profit it realizes (losses take it down);
-          a buy that would take the money in lots held (at cost) past it is skipped{money.by === "shares" ? " (with shares, a buy costs more as the price rises)" : ""}.
-          {" "}The lump sum and weekly DCA keep the starting budget: all of it at the first close, or the budget ÷ the range's weeks each week.</>}
+        {err ?? <>{sizeByWin
+          ? <>Each buy is {money0(money.buy * 1.5)} / {money0(money.buy)} / {money0(money.buy * 0.5)} / {money0(money.buy * 0.25)} by its entry card's win-rate rank (best to worst).</>
+          : <>Each buy is {money0(money.buy)}.</>}
+          {" "}The max budget starts here and moves with the profit the strategy realizes (losses take it down); a buy that would take the money in lots held (at cost) past it is skipped.</>}
       </small>
     </div>
   );
@@ -426,13 +474,15 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
   // compute in a worker: every ticker whose history is loaded and whose result is missing or out of date
   // the picked range, or the longest offered if it is longer than the run's interval allows (3Y / 5Y on 1H / 4H)
   const runTf = run?.interval ?? saved.interval, years = longYears(runTf);
-  const range = rangesFor(runTf).includes(saved.range) ? saved.range : "1Y";
-  const spans = benchSpans(runTf, range);
+  // the ranges ending now, then the calendar years (the current one so far)
+  // calendar: the newest year (YTD) first, the oldest last
+  const ranges = rangesFor(runTf), calendar = [...yearsFor(runTf)].sort((a, b) => b - a);
+  const spans: BenchPeriod[] = [...ranges, ...calendar];
   const money = saved.money;
   const sig = JSON.stringify([opts, spans, money]);
   const [results, setResults] = useState<Record<string, Result>>({});
   // jobs sent and not answered yet, by id: the ticker and the history it was given
-  const worker = useRef<{ w: Worker; sig: string; spans: BenchSpan[]; jobs: Map<number, { symbol: string; p: Prepared }> } | null>(null);
+  const worker = useRef<{ w: Worker; sig: string; spans: BenchPeriod[]; jobs: Map<number, { symbol: string; p: Prepared }> } | null>(null);
   const jobId = useRef(0);
   useEffect(() => {
     if (!run || !active) return;      // settings changed on Live Charts: re-run when this page is shown
@@ -474,10 +524,10 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
   const shown = (run?.symbols ?? []).filter((s) => saved.tickers.includes(s));
   const added = saved.tickers.filter((s) => run && !run.symbols.includes(s));
   // the rows of the q-th range; results of other ranges (an older run) are shown only where the range is the same
-  const rows = (q: number): Row[] => shown.map((symbol) => {
+  const rowsOf = (x: BenchPeriod): Row[] => shown.map((symbol) => {
     const load = loads[symbol], r = results[symbol];
     const fresh = !!r && load?.state === "ok" && r.p === load.p;
-    const at = fresh && r.stats ? r.spans.indexOf(spans[q]) : -1;
+    const at = fresh && r.stats ? r.spans.indexOf(x) : -1;
     return { symbol, load, s: at >= 0 ? r.stats![at] : null, error: fresh ? r.error : undefined, current: fresh && r.sig === sig };
   });
   const o = opts;
@@ -487,7 +537,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
   return (
     <section className="card ml-card bt-page bm-page" id="benchmark">
       <div className="card-title">
-        <h2>Backtest Benchmark <small>your strategy on several tickers · year to date, 3, 5 and 10 years (intraday: YTD, 1 and 2 years) plus the range you pick · which tickers it works best on</small></h2>
+        <h2>Backtest Benchmark <small>your strategy on several tickers · which tickers it fits best, by % yield over 3M, 6M, 1Y, 3Y, 5Y and 10Y (intraday: up to 2Y)</small></h2>
       </div>
       <div className="ml-body">
         <div className="bm-controls">
@@ -495,10 +545,6 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
           <Ctl label="Interval">
             <Seg label="Interval" value={saved.interval} onChange={(v) => { set({ interval: v }); if (run) start(v); }}
               options={BENCH_INTERVALS.map(([k, t]) => [k, t] as [BenchInterval, string])} />
-          </Ctl>
-          <Ctl label={`Also show · always ${benchSpans(saved.interval, "YTD").map((r) => (typeof r === "number" ? `${r}Y` : r)).join(", ")}`}>
-            <Seg label="Range" value={rangesFor(saved.interval).includes(saved.range) ? saved.range : "1Y"} onChange={(v) => set({ range: v })}
-              options={rangesFor(saved.interval).map((r) => [r, r, r === "YTD" ? "since January 1" : `the last ${r.replace("M", " months").replace("Y", " years")}`] as [BenchRange, string, string])} />
           </Ctl>
           <button className="btn btn-primary bm-run" onClick={() => start()} disabled={!saved.tickers.length}>
             {loading ? <><span className="spinner spinner-sm" /> Loading…</> : "Run benchmark"}
@@ -512,24 +558,32 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
 
         {run && shown.length > 0 && (
           <>
-            <div className="ml-section bm-part">Tickers compared · {spans.map(spanLabel).join(" · ")}</div>
-            {spans.map((r, q) => <Results key={`r-${r}`} title={spanLabel(r)} rows={rows(q)} onOpen={onOpen} />)}
-            <div className="ml-section bm-part">Your strategy vs lump sum vs weekly DCA · the same {money0(money.budget)} budget</div>
-            {spans.map((r, q) => <BudgetTable key={`b-${r}`} title={spanLabel(r)} rows={rows(q)} />)}
+            <div className="ml-section bm-part">Tickers compared by % yield · total return on the average capital used · {ranges.join(" · ")}</div>
+            <p className="bm-key">In each cell, top to bottom: buys · <b>on avg used</b> = the yield: profit ÷ the average money used  · <b>on budget</b> = the return on the assets: profit ÷ the max budget (green cell = above buy &amp; hold) · <b>B&amp;H</b> = buy &amp; hold&apos;s return · <b>assets</b> at
+              the end = cash + shares held</p>
+            <YieldTable periods={ranges} rowsOf={rowsOf} sortFirst="1Y" onOpen={onOpen} />
+            <div className="ml-section bm-part">Each year · {periodLabel(calendar[0])} – {calendar[calendar.length - 1]}</div>
+            <YieldTable periods={calendar} rowsOf={rowsOf} sortFirst={calendar[1] ?? calendar[0]} onOpen={onOpen} />
+            <div className="ml-section bm-part">Assets over time</div>
+            <AssetChart ranges={ranges} tickers={shown} intraday={runTf !== "1Day"}
+              statsOf={(sym, r) => rowsOf(r).find((x) => x.symbol === sym)?.s ?? null} />
+            <details className="bt-more">
+              <summary>More statistics per range (buys, win rate, average return, capital, edge vs random)</summary>
+              {ranges.map((r) => <Results key={`r-${r}`} title={spanLabel(r)} rows={rowsOf(r)} onOpen={onOpen} />)}
+            </details>
             <p className="ml-note">
-              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. Budget {money0(money.budget)} for every approach: your strategy buys {money.by === "pct"
-                ? `${o.sizeByWin ? `${pctText(money.pct)} × its card's share (size by win rate: 1.5 / 1 / 0.5 / 0.25 times it by the card's rank, so ${pctText(money.pct * 1.5)} to ${pctText(money.pct * 0.25)})` : pctText(money.pct)} of its budget at that moment (the start + the profit realized so far, minus losses) at each signal`
-                : money.by === "shares"
-                ? o.sizeByWin
-                  ? `${money.shares} shares × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, whole shares and at least 1, so ${sharesAt(money.shares, 1.5)} to ${sharesAt(money.shares, 0.25)}; each ticker ranks its own cards on its own history)`
-                  : `${money.shares} share${money.shares === 1 ? "" : "s"} at each signal`
-                : o.sizeByWin
-                  ? `${money0(money.buy)} × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, so ${money0(money.buy * 1.5)} to ${money0(money.buy * 0.25)}; each ticker ranks its own cards on its own history)`
-                  : `${money0(money.buy)} at each signal`}
-              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.maxLots !== null ? `, and so is one while ${o.maxLots} lots are held (your max lots held)` : ""}{o.stronger !== null ? `, and so is one after a buy (until ${STRONGER_QUIET} K lines in a row with no checked condition met) unless a condition it fires on reads stronger than at the last buy (${COND_KEYS.filter((k) => o.conds[k]).map((k) => strongerText(k, o.stronger!)).join(", ")})` : ""};
-              the lump sum buys {money0(money.budget)} at the range's first close, weekly DCA buys {money0(money.budget)} / the range's weeks at each week's first close; cash not invested earns nothing.
+              {run.interval === "1Day" ? "Daily" : run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines, regular hours. The yield is the strategy's total profit (sold + still held, at the range's
+              last close) ÷ its average capital used: the money tied up in lots (at cost), averaged over every K line of the range, with K lines holding nothing
+              counted as $0 - so it compares tickers by how well the money worked, not by dollars. Below each: the buys, and buy &amp; hold over the same period; then the account at the period's end, starting from the
+              max budget: total assets = cash + the shares held (at the last close); a green cell marks a return on the assets (profit ÷ the
+              max budget) above buy &amp; hold's return. Each year is tested on its own: only that year's signals, from January 1 (the current
+              year: so far), lots still held valued at the year's last close; its buy &amp; hold runs from the previous year's last close, like the chart's annual returns.
+              Your strategy buys {o.sizeByWin
+                ? `${money0(money.buy)} × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, so ${money0(money.buy * 1.5)} to ${money0(money.buy * 0.25)}; each ticker ranks its own cards on its own history)`
+                : `${money0(money.buy)} at each signal`}
+              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.maxLots !== null ? `, and so is one while ${o.maxLots} lots are held (your max lots held)` : ""}{o.stronger !== null ? `, and so is one after a buy (until ${STRONGER_QUIET} K lines in a row with no checked condition met) unless a condition it fires on reads stronger than at the last buy (${COND_KEYS.filter((k) => o.conds[k]).map((k) => strongerText(k, o.stronger!)).join(", ")})` : ""}.
               {" "}A buy is won if sold at a profit, lost if sold at a loss; a lot still held is won if it is above its buy price at the close of its {WIN_WITHIN}th K line, lost if not (not counted before that). Click a column to sort,
-              a ticker to open it in Live Charts; the best value of a column is highlighted.
+              a ticker to open it in Live Charts; in More statistics, the best value of a column is highlighted.
               {intraday && ` On ${run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines the long range is ${years} years: Alpaca sends intraday history in small pieces, and 10 years of one ticker would use the free plan's whole request limit for a minute.`}
               {intraday && o.conds.vix && " Yahoo keeps about 2 years of hourly VIX: older K lines can't meet the VIX jumps condition."}
               {" "}Without trading costs; past results, not advice.

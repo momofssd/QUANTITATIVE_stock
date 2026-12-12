@@ -84,9 +84,6 @@ export interface StrategyOptions {
    *  this + the profit realized so far (losses take it down), and a buy that would tie up more than that in lots held,
    *  at cost (as capital_peak counts it), is skipped */
   budget?: number | null;
-  /** with a budget: each buy is this % of the budget at that moment (the start + the profit realized so far; sized by
-   *  win rate: times the card's share) instead of `dollars` / `shares` (unset elsewhere) */
-  budgetPct?: number | null;
   /** stronger reading: after a buy, the next buy needs a condition it fires on to read at least one step
    *  (STRONGER_STEP x this) stronger than it did at the last buy; it resets (any signal buys again) once STRONGER_QUIET
    *  K lines in a row have passed with no checked condition met
@@ -671,11 +668,8 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     const px = o.entry === "next_open" ? c.open[e] : c.close[i];
     // a max budget: the budget by then and the money tied up in lots held
     const m = cap === null ? null : moneyAt(e);
-    // a % of the budget: that share of the budget by then (the start + the profit realized so far), in dollars
-    const pctOf = m && o.budgetPct ? (m.budget * o.budgetPct) / 100 / px : null;
     // sized by win rate: that share of the amount (shares: whole shares, at least 1)
-    const base = pctOf ?? qtyAt(o, px);
-    const qty = !stake ? base : pctOf !== null || o.sizeBy === "dollars" ? base * stake.frac : Math.max(1, Math.round(o.shares * stake.frac));
+    const qty = !stake ? qtyAt(o, px) : o.sizeBy === "dollars" ? qtyAt(o, px) * stake.frac : Math.max(1, Math.round(o.shares * stake.frac));
     // a max budget: skipped if this buy would tie up more than the budget is by then (or nothing is left of it)
     if (m && (!(qty > 0) || m.tied + qty * px > m.budget * (1 + 1e-9))) { skipped++; continue; }
     const s = simulate(series, i, e, px, tp ?? Infinity, sl, o.entry === "close");
