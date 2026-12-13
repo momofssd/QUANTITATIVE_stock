@@ -12,7 +12,7 @@
  */
 import type { ChartMarker, MacdZ, TipLine } from "../../chart/ChartEngine";
 import { price } from "../../lib/format";
-import { COND_LABEL, COND_SHORT, condsAt, condValue, macdRows, macdSetLabel, qtyAt, sizeText, type Prepared, type Stake, type StrategyOptions, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
+import { COND_LABEL, COND_SHORT, condsAt, condValue, entryWords, rulesOf, ruleWindow, macdRows, macdSetLabel, qtyAt, sizeText, type Prepared, type Stake, type StrategyOptions, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
 const COLORS = { buy: "#368727", win: "#368727", loss: "#c8102e", open: "#b7791f" };
 /** " · TP 123.45" (nothing when there is no take profit) */
@@ -86,11 +86,12 @@ function pendingAmount(o: StrategyOptions, pend: NonNullable<StrategyResult["pen
 function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], trades: StrategyTrade[]): TipLine[] {
   const o = res.options, c = p.chart;
   const lines: TipLine[] = [`Buy · ${c.date[i]} · close ${price(c.close[i])}`];
-  lines.push(o.combine === "all" ? `Entry: all checked conditions${o.window > 1 ? ` within ${o.window} K lines` : ""}` : "Entry: any checked condition");
+  const rules = rulesOf(o);
+  lines.push(`Entry: ${entryWords(o)}`);
   const now = condsAt(p, o, i), missed: string[] = [];
   for (const k of res.chosen) {
     const earlier = !now[k] && fired.includes(k);       // "all" with a window: it held on an earlier K line of the window
-    if (now[k] || earlier) lines.push(`✓ ${COND_LABEL[k]}: ${condValue(p, o, k, i)}${earlier ? ` (held within the last ${o.window} K lines)` : ""}`);
+    if (now[k] || earlier) lines.push(`✓ ${COND_LABEL[k]}: ${condValue(p, o, k, i)}${earlier ? ` (held within the last ${rules ? ruleWindow(rules, k) : o.window} K lines)` : ""}`);
     else missed.push(COND_SHORT[k]);
   }
   if (missed.length) lines.push(`✗ Not met: ${missed.join(" · ")}`);

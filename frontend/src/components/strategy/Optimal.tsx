@@ -3,7 +3,7 @@
  * the PICK_YEARS full years before the chart's end year (pickRange). Apply loads a combination into the backtest.
  */
 import { useState } from "react";
-import { COND_KEYS, convSetLabel, macdSetLabel, type StrategyOptions } from "../../strategy/custom";
+import { COND_KEYS, convSetLabel, macdSetLabel, rulesOf, type CondKey, type StrategyOptions } from "../../strategy/custom";
 import {
   exitsGrid, MIN_BUYS, OPT_HOLDS, pickText, sameSearched, searchedOf, STAGE_KEEP, LONG_KEEP,
   type Candidate, type OptimalResult, type Score,
@@ -16,13 +16,20 @@ const tpText = (t: number | null) => (t === null ? "no take profit" : `take prof
 export const exitText = (o: StrategyOptions) => `${tpText(o.target)} · ${stopText(o.stop)} · ${holdText(o.hold)}`;
 
 /** "BB 2.5 SD (close) or RSI ≤ 20" / "all within 3 K: ..." */
+/** one card's level in words: "BB 2.5 SD (close)" / "RSI ≤ 30" / ... */
+export const levelText = (o: StrategyOptions, k: CondKey) => (
+  k === "bb" ? `BB ${o.bbK} SD (${o.bbPrice})` : k === "rsi" ? `RSI ≤ ${o.rsiLevel}`
+    : k === "macd" ? `MACD ${macdSetLabel(o.macdSet)} P${o.macdPct}` : k === "conv" ? `early MA transition EMA ${convSetLabel(o.convSet)} score ≥ ${o.convMin}${o.convTrend === "off" ? "" : ` > SMA ${o.convTrend === "both" ? "50 & 200" : o.convTrend}`}`
+      : `VIX +${o.vixRise}% vs ${o.vixDays} K`);
+/** the settings a card's signal depends on */
+export const LEVEL_KEYS = ["bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "convW"] as const;
+
 export function entryText(o: StrategyOptions): string {
-  const parts = COND_KEYS.filter((k) => o.conds[k]).map((k) => (
-    k === "bb" ? `BB ${o.bbK} SD (${o.bbPrice})` : k === "rsi" ? `RSI ≤ ${o.rsiLevel}`
-      : k === "macd" ? `MACD ${macdSetLabel(o.macdSet)} P${o.macdPct}` : k === "conv" ? `early MA transition EMA ${convSetLabel(o.convSet)} score ≥ ${o.convMin}${o.convTrend === "off" ? "" : ` > SMA ${o.convTrend === "both" ? "50 & 200" : o.convTrend}`}`
-      : `VIX +${o.vixRise}% vs ${o.vixDays} K`));
+  const parts = COND_KEYS.filter((k) => o.conds[k]).map((k) => levelText(o, k));
+  const rules = rulesOf(o);
+  if (rules && rules.length > 1) return `${parts.join(", ")} · ${rules.length} combination rules (any one)`;
   if (parts.length < 2) return parts[0] ?? "none";
-  return o.combine === "any" ? parts.join(" or ") : `all ${o.window === 1 ? "on one K line" : `within ${o.window} K`}: ${parts.join(" + ")}`;
+  return rules ? `all ${rules[0].window === 1 ? "on one K line" : `within ${rules[0].window} K`}: ${parts.join(" + ")}` : o.combine === "any" ? parts.join(" or ") : `all ${o.window === 1 ? "on one K line" : `within ${o.window} K`}: ${parts.join(" + ")}`;
 }
 
 function Cells({ s }: { s: Score }) {

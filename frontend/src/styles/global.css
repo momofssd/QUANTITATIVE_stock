@@ -335,7 +335,8 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 .strat-side .cs-cond:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); column-gap: 10px; row-gap: 2px; align-items: start; }
 .strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > * { grid-column: 1 / -1; }
-.strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > .cs-win { grid-column: auto / span 2; margin: 0; }
+.strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > .cs-win { grid-column: auto / span 3; margin: 0; }
+.strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > .cs-win.cs-dip { grid-column: 1 / -1; grid-template-columns: 58px repeat(3, 76px); justify-content: start; }
 .strat-side .cs-cond:last-child:nth-child(odd):has(> .cs-win) > .cs-params { margin: 2px 0 0; }
 /* (checked or not) */
 .strat-side .cs-cond:last-child:nth-child(odd) > .cs-params-rows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3px 10px; }
@@ -678,6 +679,7 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 .cs-cond.on { opacity: 1; border-color: var(--green); background: var(--green-tint); box-shadow: inset 3px 0 0 var(--green); }
 .cs-cond-h { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
 .cs-cond-h b { color: var(--ink); }
+.cs-num { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--ink); color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
 .cs-count { margin-left: auto; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cs-cond .seg { align-self: flex-start; }
 .cs-cond .seg button { height: 26px; }
@@ -848,3 +850,9 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 
 .bm-msg { color: var(--ink-3); }
 .bm-spin { border-color: #ccc; border-top-color: var(--green); vertical-align: -2px; }
+
+/* a card's pullback: P25 / avg / P75 in three columns under their labels, the worst below */
+.cs-win.cs-dip, .strat-side .cs-win.cs-dip { display: grid; grid-template-columns: auto repeat(3, minmax(0, 1fr)); gap: 0 8px; align-items: end; }
+.cs-dip .cs-dip-l { grid-row: span 2; align-self: end; }
+.cs-dip .cs-dip-2 { grid-column: 1 / -1; }
+.cs-win.cs-dip > b, .strat-side .cs-win.cs-dip > b { font-size: 13px; }

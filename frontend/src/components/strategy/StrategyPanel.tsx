@@ -7,13 +7,14 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_SHORT, positionAt, sizeText, STRONGER_QUIET, strongerText, type StrategyOptions, type StrategyResult,
+  COND_KEYS, COND_SHORT, DEFAULT_STRATEGY, positionAt, rulesOf, sizeText, STRONGER_QUIET, strongerText, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
-import { applyCandidate, sameSearched, WIN_MIN, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
+import { applyCandidate, COMBO_MIN, COMBO_QUALIFY, sameSearched, WIN_MIN, type ComboOptimal, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
+import { ComboOptimalPanel } from "./ComboOptimal";
 import { RoiOptimalPanel } from "./RoiOptimal";
 import { WinOptimalPanel } from "./WinOptimal";
 import { spanText, StrategySettings, StrongerCtl } from "./StrategySettings";
@@ -55,7 +56,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
   // from (history, the entry settings and the range)
   // (before: the settings when the search started - the best combination is loaded into the backtest when it ends,
   // and Undo brings these back)
-  const [opt, setOpt] = useState<{ r: OptimalResult | WinOptimal | RoiOptimal | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
+  const [opt, setOpt] = useState<{ r: OptimalResult | WinOptimal | RoiOptimal | ComboOptimal | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
   const optsNow = useRef(o);
   optsNow.current = o;
   const [searching, setSearching] = useState<number | null>(null);    // share done while the search runs
@@ -71,24 +72,27 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
     setWantOpt(true); onRun();                       // load the chart's symbol / interval first, then search
   };
   // every exit of the grid: in a Web Worker so the page stays responsive; pressing the button again cancels
-  const startOptimal = () => {
+  // start: the settings searched from (default: the current ones); undo: what Undo puts back (a goal switch: the
+  // settings before it reset them)
+  const startOptimal = (start: StrategyOptions = o, undo: StrategyOptions = start) => {
     if (!p) return;
     const w = new Worker(new URL("../../strategy/optimizeWorker.ts", import.meta.url), { type: "module" });
     worker.current = w;
     setSearching(0); setOptError(null);
-    const prep = p, at = sig, before = o;
+    const prep = p, at = searchSig(start, s.span), before = start;
     w.onmessage = (e: MessageEvent<OptimizeReply>) => {
       const m = e.data;
       if (m.type === "progress") { setSearching(m.done); return; }
       w.terminate(); worker.current = null; setSearching(null);
       if (m.type === "done") {
-        setOpt({ r: m.result, prep, sig: at, before });
+        setOpt({ r: m.result, prep, sig: at, before: undo });
         // load the best entry and exit into the backtest (its results and the chart's marks follow) - unless the
         // settings were changed while it searched
         const r = m.result;
         // win rate / avg return: the levels found (no card turned on or off); otherwise the best ranked
         // combination
-        const best = !r ? null : "kind" in r ? (r.kind === "roi" ? r.o : r.cards.some((q) => q.best) ? r.o : null)
+        // best combo: every qualified combination, as combination rules
+        const best = !r ? null : "kind" in r ? (r.kind === "roi" ? r.o : r.kind === "combo" ? r.o : r.cards.some((q) => q.best) ? r.o : null)
           : r.ranked[0] && r.ranked[0].score >= 0 ? r.ranked[0].o : null;
         if (best && sameSearched(optsNow.current, before) && searchSig(optsNow.current, null) === searchSig(before, null)) {
           s.setOpts(applyCandidate(optsNow.current, best));
@@ -96,7 +100,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
       } else setOptError(`Optimization failed: ${m.error}`);
     };
     w.onerror = (e) => { w.terminate(); worker.current = null; setSearching(null); setOptError(`Optimization failed: ${e.message}`); };
-    w.postMessage({ p, o, span: s.span } satisfies OptimizeJob);
+    w.postMessage({ p, o: start, span: s.span } satisfies OptimizeJob);
   };
   useEffect(() => () => worker.current?.terminate(), []);
   // (the page stays where it is when the search ends: the results appear below, under Strategy backtest results)
@@ -109,6 +113,17 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
     setWantOpt(false);
     if (p && matches && !s.error) startOptimal();
   }, [wantOpt, s.loading, p, matches, s.error]);
+  // a goal switch: back to the default cards, card levels and max hold (what the goals change - take profit, stop,
+  // money and the rest kept), the previous result dropped, and the new goal searched from there, so its result
+  // replaces the previous goal's instead of building on it
+  const goal = o.optCombo ? "combo" : o.optRoi ? "roi" : o.optWin ? "win" : o.optLong ? "long" : "regular";
+  const switchGoal = (v: string) => {
+    if (v === goal) return;
+    stopOptimal(); setWantOpt(false); setOpt(null);
+    const next = applyCandidate({ ...o, optCombo: v === "combo", optRoi: v === "roi", optWin: v === "win", optLong: v === "long" }, DEFAULT_STRATEGY);
+    s.setOpts(next);
+    if (p && matches) startOptimal(next, o);
+  };
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
   const a = res?.all ?? null;
   const edge = a?.base ? a.avg - a.base.avg : null;
@@ -128,14 +143,16 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         {res && matches && (
           <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show on chart</label>
         )}
-        <Seg label="Optimization goal" value={o.optRoi ? "roi" : o.optWin ? "win" : o.optLong ? "long" : "regular"}
-          onChange={(v) => s.setOpts({ ...o, optRoi: v === "roi", optWin: v === "win", optLong: v === "long" })} options={[
+        <Seg label="Optimization goal" value={goal}
+          onChange={(v) => switchGoal(v)} options={[
           ["regular", "Max profit", "Optimization tunes the checked cards' levels and the max hold for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
           ["long", "Long-term", "Optimization tunes the checked cards' levels, max hold indefinite (a lot is sold only by your take profit or stop, or held), for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
           ["win", "Win rate", `Optimization finds each entry card's best level by its win rate over the 7 full years before this year (one below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; exits are kept as set`],
-          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return over the 7 full years before this year (at least 5 K lines). No card is turned on or off; the combine and exits are kept"]]} />
+          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return over the 7 full years before this year (at least 5 K lines). No card is turned on or off; the combine and exits are kept"],
+          ["combo", "Best combo", `Optimization finds every combination of entry cards whose win rate (as on the cards) is ${Math.round(COMBO_QUALIFY * 100)}% or more over the whole history before this year (at least ${COMBO_MIN} K lines judged): one card alone, or 2 to 4 met together (same K line or within 3 / 5 / 10 K). They are applied together - a buy when any one fires. Levels and exits kept - this goal does turn cards on and off`]]} />
         <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
           title={searching !== null || wantOpt ? "Cancel the search"
+            : o.optCombo ? `Best combo: every combination of entry cards (one alone, or 2 to 4 met together) whose card win rate is ${Math.round(COMBO_QUALIFY * 100)}%+ over the whole history before this year, applied together (any one buys); levels and exits kept`
             : o.optRoi ? "Avg return: each card's best level by the card's own Avg return over the 7 full years before this year; cards on / off, combine and exits kept"
             : o.optWin ? `Win rate: each card's best level by its win rate over the 7 full years before this year; cards on / off and exits kept`
             : o.optLong ? "Long term: tune the checked cards' levels, max hold indefinite, for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"
@@ -151,9 +168,11 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         {res && p && nOn > 0 && matches && <SideSummary r={res} />}
         {optError && <div className="ml-check warn">{optError}</div>}
         {s.error && <div className="ml-check warn">{s.error}</div>}
-        {nOn === 0 && <div className="ml-check warn">Select at least one condition.</div>}
+        {nOn === 0 && <div className="ml-check warn">{o.optCombo && opt?.r && "kind" in opt.r && opt.r.kind === "combo" && !opt.r.rules.length
+          ? `Best combo: no card or combination reached ${Math.round(COMBO_QUALIFY * 100)}% on ${chart.symbol}, so no card is checked (no buys). Check cards yourself, or Undo in the results below.`
+          : "Select at least one condition."}</div>}
         {!p && !s.loading && nOn > 0 && (
-          <p className="bt-summary">Press <b>Back Test</b> to test {o.combine === "all" && nOn > 1 ? "all selected conditions together" : nOn > 1 ? "any of the selected conditions" : "this condition"} on {chart.symbol}'s {chart.timeframe} history. After that, every option below updates the result instantly.</p>
+          <p className="bt-summary">Press <b>Back Test</b> to test {rulesOf(o) ? `${o.rules!.length} combination rule${o.rules!.length === 1 ? "" : "s"}` : o.combine === "all" && nOn > 1 ? "all selected conditions together" : nOn > 1 ? "any of the selected conditions" : "this condition"} on {chart.symbol}'s {chart.timeframe} history. After that, every option below updates the result instantly.</p>
         )}
         {p && !matches && (
           <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Back Test to test the chart's symbol and interval.</div>
@@ -177,7 +196,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
       <div className="ml-body">
         {opt && p && opt.prep === p && (
           <div>
-            {opt.r && "kind" in opt.r && opt.r.kind === "roi" ? (
+            {opt.r && "kind" in opt.r && opt.r.kind === "combo" ? (
+              <ComboOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
+                before={opt.before} onClose={() => setOpt(null)} />
+            ) : opt.r && "kind" in opt.r && opt.r.kind === "roi" ? (
               <RoiOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
                 before={opt.before} onClose={() => setOpt(null)} />
             ) : opt.r && "kind" in opt.r ? (
@@ -209,7 +231,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
               <b>Latest completed K line ({res.latest.date}): {STATE[res.latest.state].text}.</b>{" "}
               {res.latest.conds.map((q) => (
                 <span key={q.key} className={`cs-now${q.met ? " ok" : q.near ? " near" : ""}`}>
-                  {q.met ? "✓" : q.recent && o.combine === "all" ? "◐" : "✗"} {COND_SHORT[q.key]} <small>({q.now})</small>
+                  {q.met ? "✓" : q.recent && (o.combine === "all" || rulesOf(o)) ? "◐" : "✗"} {COND_SHORT[q.key]} <small>({q.now})</small>
                 </span>
               ))}
               {res.pending && <> · buy at the next open; target {res.pending.target === null ? "none" : price(res.pending.target)}{res.pending.stop !== null ? `, stop ${price(res.pending.stop)}` : ""}.</>}

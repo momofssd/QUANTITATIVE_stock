@@ -5,7 +5,7 @@
  * K line itself from the chart (moved by the live ticks).
  */
 import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr, ema, lowerBand, macdOf, MACD_SETS, percentileOf, rsi, sma, type StrategyInput } from "./indicators";
-import { bookTrades, COND_KEYS, condsAt, CONV_COMP_RECENT, CONV_SETS, convBuys, convComp, convCompThr, convRead, convScore, convState, convText, prepare, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
+import { bookTrades, COND_KEYS, condsAt, CONV_COMP_RECENT, CONV_SETS, convBuys, convComp, convCompThr, convRead, convScore, convState, convText, prepare, ruleWindow, rulesFire, rulesOf, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
 
 /** The K lines on the chart (oldest first; the last one is the current one). */
 export interface ChartBars { time: number[]; open: number[]; high: number[]; low: number[]; close: number[]; volume?: number[] }
@@ -145,15 +145,19 @@ export class EntryWatch {
   }
 
   private judge(h: History, bar: Bar, vix: number | null, vixAt: string, o: StrategyOptions, forming: boolean, gate: Gate | null): Watch {
-    const px = bar.close, chosen = COND_KEYS.filter((k) => o.conds[k]);
+    const rules = rulesOf(o), px = bar.close;
+    const chosen = COND_KEYS.filter((k) => (rules ? rules.some((r) => r.cards.includes(k)) : o.conds[k]));
+    // "all" / combination rules: a card's reading alone counts (whether it buys is up to the window or rules, as in the backtest)
+    const each = o.combine === "all" || !!rules;
     // stronger reading: after a buy, until it resets
     const gated = (_x: number) => !!gate;
-    const recentAt = (k: CondKey) => {
-      if (o.combine !== "all") return false;
+    /** card k held on one of the w - 1 K lines before the current one */
+    const earlier = (k: CondKey, w: number) => {
       const rows = this.prep.chart.time, n = forming ? rows.length : rows.length - 1;       // the rows before the current one
-      for (let j = Math.max(0, n - Math.max(1, o.window) + 1); j < n; j++) if (condsAt(this.prep, o, j)[k]) return true;
+      for (let j = Math.max(0, n - w + 1); j < n; j++) if (condsAt(this.prep, o, j)[k]) return true;
       return false;
     };
+    const recentAt = (k: CondKey) => (rules ? earlier(k, ruleWindow(rules, k)) : o.combine === "all" && earlier(k, Math.max(1, o.window)));
     const prevClose = h.close[h.close.length - 1];
     /** the K line's ATR if it closed at x (its high / low stretched to x) */
     const atrAt = (x: number) => h.atrOf(Math.max(Math.max(bar.high, x) - Math.min(bar.low, x), Math.abs(Math.max(bar.high, x) - prevClose), Math.abs(Math.min(bar.low, x) - prevClose)));
@@ -162,7 +166,7 @@ export class EntryWatch {
     const onPrice = (key: CondKey, met: (x: number) => boolean, depth: (x: number) => number, now: string, needs: (d: number) => string): CondWatch => {
       const want = gate?.need[key];
       // ("all conditions": the reading alone - its being met on this K line is up to the window, as in the backtest)
-      const buys = want === undefined ? met : (x: number) => (!gated(x) ? met(x) : (o.combine === "all" || met(x)) && depth(x) >= want);
+      const buys = want === undefined ? met : (x: number) => (!gated(x) ? met(x) : (each || met(x)) && depth(x) >= want);
       const is = buys(px), on = want !== undefined && gated(px);
       let yes = is ? px : px * 0.5, no = is ? px * 1.5 : px, level: number | null = null;
       if (buys(yes) && !buys(no)) {
@@ -228,9 +232,11 @@ export class EntryWatch {
         now: `VIX ${vix.toFixed(2)}${vixAt} is ${chg >= 0 ? "+" : "−"}${Math.abs(chg).toFixed(1)}% vs ${o.vixDays === 1 ? "the previous K line" : `its ${o.vixDays}-K-line average`}, needs +${o.vixRise}%` };
     });
     const met = conds.filter((x) => x.met).map((x) => x.key);
-    let fired = o.combine === "any" ? met : met.length && conds.every((x) => x.met || x.recent) ? chosen : [];
+    const cw = (k: CondKey) => conds.find((x) => x.key === k)!;
+    let fired = rules ? rulesFire(rules, (k) => cw(k).met, (k, w) => cw(k).met || earlier(k, w))
+      : o.combine === "any" ? met : met.length && conds.every((x) => x.met || x.recent) ? chosen : [];
     // stronger reading: a buy needs one of the conditions it fires on to read stronger than at the last buy
-    if (gate) fired = o.combine === "any" ? fired.filter((k) => conds.find((x) => x.key === k)!.strong) : conds.some((x) => x.strong) ? fired : [];
+    if (gate) fired = o.combine === "any" && !rules ? fired.filter((k) => cw(k).strong) : fired.some((k) => cw(k).strong) ? fired : [];
     return { forming, price: px, conds, fired, gate: gate && { last: gate.last, quiet: gate.quiet } };
   }
 }

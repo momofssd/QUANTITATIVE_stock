@@ -23,8 +23,8 @@
  * all of it before that year if shorter. Lots still held at its end are valued at its last close. No period is held back (the user's choice): the pick is chosen on these K
  * lines, so it always looks at least as good as yours on them.
  */
-import { bookTrades, runStrategy, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
-import type { Bars } from "./simulate";
+import { bookTrades, condsAt, lineJudge, rulesFire, ruleText, type ComboRule, type LineVerdict, runStrategy, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { type Bars } from "./simulate";
 
 /** max holds tried (max profit); the take profit and the stop are never tuned */
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
@@ -84,7 +84,7 @@ export const exitsGrid = (o: StrategyOptions, long: boolean): Exit[] => (long
   : OPT_HOLDS.map((hold) => ({ target: o.target, stop: o.stop, hold })));
 
 /** The settings the optimization searches (everything else is kept as set). */
-const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "hold"] as const;
+const SEARCHED = ["conds", "combine", "window", "rules", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "hold"] as const;
 type Searched = Pick<StrategyOptions, (typeof SEARCHED)[number]>;
 export const searchedOf = (o: StrategyOptions): Searched =>
   Object.fromEntries(SEARCHED.map((k) => [k, o[k]])) as Searched;
@@ -326,4 +326,130 @@ export function optimizeRoi(p: Prepared, o: StrategyOptions, span: Span | null, 
   let x: StrategyOptions = o;
   for (const q of cards) if (q.best) x = { ...x, ...q.best.lv };
   return { kind: "roi", o: x, cards, tried, range: { start: c.date[lo], end: c.date[hi], k: hi - lo + 1 }, short: per.short, ms: performance.now() - t0 };
+}
+
+/** Best combo goal: the windows tried for 2 or more cards ("all met within N K lines"; 1 = the same K line). */
+export const COMBO_WINDOWS = [1, 3, 5, 10];
+/** a combination needs at least this many K lines judged (won + lost) to rank - fewer: too few to trust a win rate */
+export const COMBO_MIN = 20;
+/** a combination qualifies (joins the rules applied) at this win rate or more, with COMBO_MIN judged */
+export const COMBO_QUALIFY = 0.85;
+/** One combination of entry cards and how it did. */
+export interface ComboRow {
+  cards: CondKey[]; window: number;
+  /** the settings: this combination as the only combination rule (your own settings: as set) */
+  o: StrategyOptions;
+  /** K lines where it fires (lines), judged by the cards' win rule: won, lost, open (too recent to tell) */
+  lines: number; won: number; lost: number; open: number;
+  /** won / (won + lost); null: none judged */
+  rate: number | null;
+  /** average return of those K lines as lots with your exits, sold or still held (at the period's last close) - as the
+   *  cards' Avg return */
+  avg: number | null;
+}
+export interface ComboOptimal {
+  kind: "combo";
+  /** the settings found: every qualified combination as a combination rule (a buy when any one fires); levels, exits
+   *  and everything else as set. No combination qualified: no card checked (no buys). */
+  o: StrategyOptions;
+  /** every combination tried, best first (fewer than COMBO_MIN judged: last); best: the first if it has COMBO_MIN */
+  rows: ComboRow[]; best: ComboRow | null;
+  /** the rows that qualify (COMBO_QUALIFY or more, COMBO_MIN judged), best first; rules: them as combination rules
+   *  (a card set qualified at several windows: its longest; one the other rules cover - it adds no K line - left out);
+   *  combined: the rules together, judged the same way */
+  qualified: ComboRow[]; rules: ComboRule[]; combined: ComboRow | null;
+  /** your settings, judged the same way */
+  current: ComboRow;
+  tried: number;
+  /** the whole loaded history up to the last K line before the chart's end year (that year left out) */
+  range: Period;
+  ms: number;
+}
+/** "RSI alone" / "RSI + MACD, same K line" / "BB + RSI + VIX, within 5 K" */
+export const comboText = (cards: CondKey[], window: number) => ruleText({ cards, window });
+
+/** Every set of 1 to maxCards of the cards (in COND_KEYS order). */
+function subsets(maxCards: number): CondKey[][] {
+  const out: CondKey[][] = [];
+  const rec = (from: number, cur: CondKey[]) => {
+    if (cur.length) out.push(cur);
+    if (cur.length === maxCards) return;
+    for (let j = from; j < COND_KEYS.length; j++) rec(j + 1, [...cur, COND_KEYS[j]]);
+  };
+  rec(0, []);
+  return out.sort((a, z) => a.length - z.length);
+}
+
+/**
+ * Best combo goal (option optCombo): which entry cards to use - one card alone, or 2 to 4 cards met together (on the
+ * same K line or within 3 / 5 / 10 K lines: one of them on the K line, every one on it or one of the window - 1 before)
+ * - judged as the cards' own win rate is (custom.ts lineJudge / condWins: every K line where it fires, as if bought
+ * there with your exits: won if +WIN_REACH ATR came within WIN_SHORT K lines, the take profit sold it at a profit, or it
+ * never dropped deep), over the whole loaded history before the chart's end year (the chart cut there, so that year
+ * decides nothing). The cards' levels and the exits are kept. Ranked by win rate; ties: more K lines judged; fewer than
+ * COMBO_MIN judged rank last. Every combination at COMBO_QUALIFY or more qualifies; the result is all of them as
+ * combination rules (a buy when any one fires). Unlike the other goals it turns cards on and off - its purpose.
+ */
+export function optimizeCombo(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): ComboOptimal | null {
+  const t0 = performance.now();
+  const t = p.chart.time, [, end] = spanRows(p, span);
+  const until = Date.UTC(new Date(t[end] * 1000).getUTCFullYear(), 0, 1) / 1000;
+  let hi = end; while (hi >= 0 && t[hi] >= until) hi--;
+  const lo = 0;
+  if (hi - lo + 1 < 50) return null;
+  const c = cut(p.chart, hi);
+  const at = Array.from({ length: hi + 1 }, (_, i) => condsAt(p, o, i));
+  const heldIn = (k: CondKey, i: number, w: number) => { for (let j = Math.max(0, i - w + 1); j <= i; j++) if (at[j][k]) return true; return false; };
+  // each K line's verdict once (it is the same whichever combination fires there)
+  const lj = lineJudge(c, o), memo = new Map<number, LineVerdict | null>();
+  const verdict = (i: number) => { if (!memo.has(i)) memo.set(i, lj(i)); return memo.get(i)!; };
+  const judgeOf = (cards: CondKey[], window: number, x: StrategyOptions, fires: (i: number) => boolean): ComboRow => {
+    let lines = 0, won = 0, lost = 0, open = 0, sum = 0;
+    for (let i = lo; i <= hi; i++) {
+      if (!c.usable[i] || !fires(i)) continue;
+      const r = verdict(i);
+      if (!r) continue;
+      lines++; sum += r.ret;
+      if (r.v === "lost") lost++; else if (r.v === "open") open++; else won++;
+    }
+    return { cards, window, o: x, lines, won, lost, open, rate: won + lost ? won / (won + lost) : null, avg: lines ? sum / lines : null };
+  };
+  const mask = (cards: CondKey[]) => Object.fromEntries(COND_KEYS.map((k) => [k, cards.includes(k)])) as Record<CondKey, boolean>;
+  const ruleFires = (rules: ComboRule[]) => (i: number) => rulesFire(rules, (k) => at[i][k], (k, w) => heldIn(k, i, w)).length > 0;
+  const tries: ComboRule[] = subsets(4).flatMap((cards) => (cards.length === 1 ? [{ cards, window: 1 }] : COMBO_WINDOWS.map((window) => ({ cards, window }))));
+  const rows = tries.map((rule, j) => {
+    progress?.((j + 1) / tries.length);
+    const x: StrategyOptions = { ...o, conds: mask(rule.cards), combine: "any", window: 1, rules: [rule] };
+    return judgeOf(rule.cards, rule.window, x, ruleFires([rule]));
+  });
+  const ok = (r: ComboRow) => r.won + r.lost >= COMBO_MIN && r.rate !== null;
+  rows.sort((a, z) => Number(ok(z)) - Number(ok(a)) || (z.rate ?? -1) - (a.rate ?? -1) || (z.won + z.lost) - (a.won + a.lost));
+  const best = rows[0] && ok(rows[0]) ? rows[0] : null;
+  const qualified = rows.filter((r) => ok(r) && r.rate! >= COMBO_QUALIFY - 1e-12);
+  // the qualified combinations as rules: a card set that qualified at several windows once, at its longest (it fires
+  // on every K line a shorter one does)
+  const longest = new Map<string, ComboRule>();
+  for (const r of qualified) {
+    const id = r.cards.join("+"), had = longest.get(id);
+    if (!had || r.window > had.window) longest.set(id, { cards: r.cards, window: r.window });
+  }
+  // a rule another one covers adds no K line: S (fewer cards, all of them in R, a window at least R's - or one card)
+  // fires whenever R's card that holds now is one of S's, and every other card of R is a one-card rule
+  const kept = [...longest.values()], single = new Set(kept.filter((r) => r.cards.length === 1).map((r) => r.cards[0]));
+  const covers = (S: ComboRule, R: ComboRule) => S.cards.length < R.cards.length && S.cards.every((k) => R.cards.includes(k))
+    && (S.cards.length === 1 || S.window >= R.window) && R.cards.every((k) => S.cards.includes(k) || single.has(k));
+  const num = (r: ComboRule) => r.cards.map((k) => COND_KEYS.indexOf(k) + 1).join("+");
+  const rules = kept.filter((R) => !kept.some((S) => S !== R && covers(S, R)))
+    .sort((a, z) => num(a).localeCompare(num(z)) || a.window - z.window);     // by card number: 1, 1+2, 2, 4 ...
+  const union = COND_KEYS.filter((k) => rules.some((r) => r.cards.includes(k)));
+  const ro: StrategyOptions | null = rules.length ? { ...o, conds: mask(union), combine: "any", window: 1, rules } : null;
+  const combined = ro ? judgeOf(union, 0, ro, ruleFires(rules)) : null;
+  const mine = COND_KEYS.filter((k) => o.conds[k]), sg = signalsOf(p, o);
+  const current = judgeOf(mine, o.window, o, (i) => sg.fires(i).length > 0);
+  return {
+    // nothing qualifies: no card is checked (no buys) - the cards of an earlier search or another ticker are not kept,
+    // as they would look like this search's result
+    kind: "combo", o: ro ?? { ...o, conds: mask([]), combine: "any", window: 1, rules: null }, rows, best, qualified, rules, combined, current,
+    tried: rows.length + 1, range: { start: p.chart.date[lo], end: p.chart.date[hi], k: hi - lo + 1 }, ms: performance.now() - t0,
+  };
 }

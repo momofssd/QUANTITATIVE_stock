@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, CONV_FEAT_NAME, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_SET_NAME, CONV_SETS, CONV_WEIGHTS, convSetLabel, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type ConvFeat, type ConvSet, type ConvTrend, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, CONV_FEAT_NAME, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_SET_NAME, CONV_SETS, CONV_WEIGHTS, convSetLabel, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, rulesOf, ruleText, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type ConvFeat, type ConvSet, type ConvTrend, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -154,12 +154,16 @@ function AvgReturn({ w }: { w: CondWins }) {
 
 /** A condition's average pullback: how far its lots fell below their buy price before they were sold (or so far). */
 function AvgPullback({ w }: { w: CondWins }) {
-  const p = (v: number) => `${v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(2)}%`;
+  const p = (v: number | null, d = 1) => (v === null ? "-" : `${v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(d)}%`);
   return (
-    <span className={`cs-win${w.dip !== null && w.dip < 0 ? " down" : ""}`}
-      title={`Average pullback of the same lots: each lot's deepest drop below its buy price, by the K lines' lows, from the buy until it is sold (or until now if still held). A lot sold at a loss counts at least that loss; a lot that never went below its buy price counts as 0%.`}>
-      Avg pullback <b>{w.dip === null ? "-" : p(w.dip)}</b>
-      <small>{w.dipMax === null ? "" : `worst ${p(w.dipMax)} · `}{w.atLoss} sold at a loss</small>
+    <span className={`cs-win cs-dip${w.dip !== null && w.dip < 0 ? " down" : ""}`}
+      title={`Pullback of the same lots: each lot's deepest drop below its buy price, by the K lines' lows, from the buy until it is sold (or until now if still held). A lot sold at a loss counts at least that loss; a lot that never went below its buy price counts as 0%.
+
+P25: a quarter of the lots fell deeper than this. Avg: the average. P75: a quarter fell less than this (three quarters fell more). Worst: the deepest one.`}>
+      <span className="cs-dip-l">Pullback</span>
+      <small>P25</small><small>avg</small><small>P75</small>
+      <b>{p(w.dipP25)}</b><b>{p(w.dip)}</b><b>{p(w.dipP75)}</b>
+      <small className="cs-dip-2">{w.dipMax === null ? "" : `worst ${p(w.dipMax, 2)} · `}{w.atLoss} sold at a loss</small>
     </span>
   );
 }
@@ -233,41 +237,31 @@ interface Props {
 
 export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, fixedMoney, sizing, strongerElsewhere }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
-  const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] } });
-  const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
+  // a card checked or unchecked, or the combine changed: the combination rules (Best combo) are dropped
+  const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] }, rules: null });
+  const rules = rulesOf(o);
   return (
     <>
       <div className="cs-head">
         <span>Entry conditions</span>
-        <button className="link" onClick={() => set({ conds: Object.fromEntries(COND_KEYS.map((k) => [k, true])) as Record<CondKey, boolean> })}>Turn all on</button>
+        <button className="link" onClick={() => set({ conds: Object.fromEntries(COND_KEYS.map((k) => [k, true])) as Record<CondKey, boolean>, rules: null })}>Turn all on</button>
         <button className="link" onClick={() => setOpts(DEFAULT_STRATEGY)} title="the default entry conditions and exits">Reset</button>
         {headExtra}
       </div>
-      <div className="cs-mode">
-        <label className="cs-switch">
-          <input type="checkbox" role="switch" checked={o.combine === "all"}
-            onChange={(e) => set({ combine: e.target.checked ? "all" : "any" })} />
-          <b>All checked conditions must be met</b>
-        </label>
-        {o.combine === "all" ? (
-          nOn > 1 && (
-            <>
-              <span className="cs-mode-t">on</span>
-              <Seg label="Window" value={o.window} onChange={(v) => set({ window: v })} options={[
-                [1, "the same K line", "every checked condition on the signal K line itself"],
-                [3, "last 3 K lines", "each checked condition on one of the last 3 K lines (at least one on the signal K line)"],
-                [5, "last 5"], [10, "last 10"]]} />
-            </>
-          )
-        ) : (
-          <span className="cs-mode-t">Off: any one checked condition is enough for an entry</span>
-        )}
-      </div>
+      {rules && (
+        <div className="cs-mode cs-rules">
+          <b>Combination rules (Best combo): a buy when any one fires</b>
+          <span className="cs-mode-t">{rules.map(ruleText).join(" · ")}</span>
+          <button className="link" onClick={() => set({ rules: null })}
+            title="any one checked card buys again (the cards stay checked)">Back to checked cards</button>
+        </div>
+      )}
       <div className="cs-conds">
         {COND_KEYS.map((k) => (
           <div key={k} className={`cs-cond${o.conds[k] ? " on" : ""}`}>
             <label className="cs-cond-h" title={(() => { const d = DESC[k]; return typeof d === "function" ? d(o) : d; })()}>
               <input type="checkbox" checked={o.conds[k]} onChange={() => toggle(k)} />
+              <span className="cs-num" title="the card's number (Best combo lists combinations as 1+2, 3, ...)">{COND_KEYS.indexOf(k) + 1}</span>
               <b>{COND_LABEL[k]}</b>
               {counts && <small className="cs-count" title="K lines in the chart's date range where the condition held (with its current level)">{counts[k].toLocaleString()} K line{counts[k] === 1 ? "" : "s"}</small>}
             </label>

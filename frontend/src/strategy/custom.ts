@@ -76,11 +76,18 @@ export const CONV_TRENDS: ConvTrend[] = ["off", "50", "200", "both"];
 export const CONV_COMP_PCT = 20, CONV_COMP_HIST = 252, CONV_COMP_RECENT = 5, CONV_TURN = 3, CONV_FLAT = -0.03, CONV_VOL = 1.1;
 const CONV_MACD: MacdSet = "5-13-4";
 
+/** One combination rule: these cards, all met within `window` K lines (one card: it alone). */
+export interface ComboRule { cards: CondKey[]; window: number }
+
 export interface StrategyOptions {
   conds: Record<CondKey, boolean>;
   combine: "all" | "any";
   /** "all": each chosen condition within the last `window` K lines (1 = the same K line) */
   window: number;
+  /** combination rules (from the Best combo goal; null or [] = off): a buy when any one rule fires - a one-card rule
+   *  when its card holds, a rule of 2 to 4 cards when one of them holds and every one held within its window. While
+   *  set, it replaces combine / window and conds is the rules' cards. */
+  rules: ComboRule[] | null;
   bbPrice: "low" | "close";
   /** lower Bollinger band: SMA 20 - bbK x standard deviation */
   bbK: BbK;
@@ -124,6 +131,9 @@ export interface StrategyOptions {
   /** optimization goal: each card's best levels by the card's own average return in the chart's date range; no card
    *  turned on or off, combine and exits kept */
   optRoi: boolean;
+  /** optimization goal: the combination of entry cards (one alone, or 2 to 4 all met) with the highest win rate over the
+   *  whole history before the current year (optimize.ts optimizeCombo); levels and exits kept */
+  optCombo: boolean;
   /** size each buy by its card's win rate (see winSizer): the checked cards ranked by win rate get 1.5 / 1 / 0.5 /
    *  0.25 times the buy amount; a buy takes the best share of the cards that fired it */
   sizeByWin: boolean;
@@ -160,10 +170,10 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
   (o.sizeBy === "dollars" ? `$${o.dollars.toLocaleString("en-US")}` : `${o.shares.toLocaleString("en-US")} share${o.shares === 1 ? "" : "s"}`);
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
-  conds: { bb: true, rsi: true, macd: true, vix: true, conv: true }, combine: "any", window: 1,
+  conds: { bb: true, rsi: true, macd: true, vix: true, conv: true }, combine: "any", window: 1, rules: null,
   bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, convSet: "8-13-21", convMin: 80, convW: CONV_WEIGHTS, convTrend: "off",
   macdSet: "7-21-5", macdPct: 90, target: 3.5, hold: null, entry: "close", stop: 10,
-  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false, optRoi: true,
+  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false, optRoi: true, optCombo: false,
   sizeByWin: true, stronger: 0.5,
 };
 
@@ -173,6 +183,34 @@ export const COND_LABEL: Record<CondKey, string> = {
 };
 
 export const COND_SHORT: Record<CondKey, string> = { bb: "BB", rsi: "RSI", macd: "MACD", vix: "VIX", conv: "Early MA" };
+
+/** The combination rules in force (null: none - the checked cards and combine decide). */
+export const rulesOf = (o: Pick<StrategyOptions, "rules">): ComboRule[] | null => (o.rules && o.rules.length ? o.rules : null);
+/** each card's number, as marked on the cards (COND_KEYS order: 1 BB ... 5 Early MA) */
+export const condNum = (k: CondKey) => COND_KEYS.indexOf(k) + 1;
+/** a combination by the cards' numbers: "2" (alone) / "1+2 (same K line)" / "1+2+4 (within 5 K)" */
+export const ruleText = (r: ComboRule) =>
+  r.cards.length === 1 ? `${condNum(r.cards[0])}`
+    : `${r.cards.map(condNum).join("+")} (${r.window === 1 ? "same K line" : `within ${r.window} K`})`;
+/** The longest window of the multi-card rules with card k (1: none - k counts only on the K line itself). */
+export const ruleWindow = (rules: ComboRule[], k: CondKey) =>
+  rules.reduce((w, r) => (r.cards.length > 1 && r.cards.includes(k) ? Math.max(w, r.window) : w), 1);
+/** Combination rules: the cards of the rules that fire (in COND_KEYS order; [] = no buy). now(k): card k holds on the
+ *  K line; within(k, w): it held on it or one of the w - 1 before. */
+export function rulesFire(rules: ComboRule[], now: (k: CondKey) => boolean, within: (k: CondKey, w: number) => boolean): CondKey[] {
+  const on = new Set<CondKey>();
+  for (const r of rules) {
+    const ok = r.cards.length === 1 ? now(r.cards[0]) : r.cards.some(now) && r.cards.every((k) => within(k, Math.max(1, r.window)));
+    if (ok) for (const k of r.cards) on.add(k);
+  }
+  return COND_KEYS.filter((k) => on.has(k));
+}
+/** The entry in words: "any checked condition" / "all checked conditions within 5 K lines" / "any of 3 rules: ...". */
+export function entryWords(o: StrategyOptions): string {
+  const rules = rulesOf(o);
+  if (rules) return rules.length === 1 ? `the rule ${ruleText(rules[0])}` : `any of ${rules.length} combination rules: ${rules.map(ruleText).join(" · ")}`;
+  return o.combine === "all" ? `all checked conditions${o.window > 1 ? ` within ${o.window} K lines` : ""}` : "any checked condition";
+}
 
 const BB_LEN = 20, WARM = 30;
 
@@ -555,16 +593,23 @@ export const WIN_REACH = 3.5, WIN_SHORT = 20, WIN_DROP_SHORT = 2, WIN_LONG = 60,
 export interface CondWins {
   won: number; lost: number; open: number; reach: number; tp: number; safe: number; avg: number | null; n: number; held: number;
   dip: number | null; dipMax: number | null; atLoss: number;
+  /** the pullbacks' 25th percentile (the deeper quarter starts here) and 75th (the shallower quarter); null: none */
+  dipP25: number | null; dipP75: number | null;
 }
-type WinVerdict = "reach" | "tp" | "safe" | "lost" | "open";
+/** the q-th percentile (0-1) of ascending xs, linear between neighbours */
+const quantile = (xs: number[], q: number) => {
+  const at = (xs.length - 1) * q, j = Math.floor(at);
+  return j + 1 < xs.length ? xs[j] + (xs[j + 1] - xs[j]) * (at - j) : xs[j];
+};
+export type WinVerdict = "reach" | "tp" | "safe" | "lost" | "open";
 
 /** c: the chart (cut after a period's last K line to judge that period as if it ended there); at: per row of c. */
 /** One K line judged by the win rule: verdict, its return as a lot with the options' exits, still held, and the K line
  *  by whose close the verdict was settled (Infinity: not yet - open, or lost while a held lot may still reach its take
  *  profit). dip(): the lot's deepest drop below its buy price while held, <= 0 (worked out only when asked for). */
-interface LineVerdict { v: WinVerdict; ret: number; held: boolean; settled: number; dip: () => number }
+export interface LineVerdict { v: WinVerdict; ret: number; held: boolean; settled: number; dip: () => number }
 
-function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | null {
+export function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | null {
   const last = c.time.length - 1;
   const series: Series = { chart: c, horizon: o.hold ?? Infinity };
   const judge = (i: number): LineVerdict | null => {
@@ -612,7 +657,8 @@ function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | nu
 }
 
 export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], lo: number, hi: number): Record<CondKey, CondWins> {
-  const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0, dip: null, dipMax: null, atLoss: 0 }])) as Record<CondKey, CondWins>;
+  const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0, dip: null, dipMax: null, atLoss: 0, dipP25: null, dipP75: null }])) as Record<CondKey, CondWins>;
+  const dips = Object.fromEntries(COND_KEYS.map((k) => [k, [] as number[]])) as Record<CondKey, number[]>;
   const sum = Object.fromEntries(COND_KEYS.map((k) => [k, 0])) as Record<CondKey, number>;
   const judge = lineJudge(c, o);
   for (let i = lo; i <= hi; i++) {
@@ -626,11 +672,16 @@ export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolea
       w[r.v]++;
       if (r.v === "reach" || r.v === "tp" || r.v === "safe") w.won++;
       w.n++; sum[k] += r.ret; if (r.held) w.held++;
-      w.dip = (w.dip ?? 0) + dip; w.dipMax = Math.min(w.dipMax ?? 0, dip);
+      w.dip = (w.dip ?? 0) + dip; w.dipMax = Math.min(w.dipMax ?? 0, dip); dips[k].push(dip);
       if (!r.held && r.ret < 0) w.atLoss++;
     }
   }
-  for (const k of COND_KEYS) { const w = out[k]; w.avg = w.n ? sum[k] / w.n : null; if (w.dip !== null) w.dip /= w.n; }
+  for (const k of COND_KEYS) {
+    const w = out[k], xs = dips[k].sort((a, b) => a - b);
+    w.avg = w.n ? sum[k] / w.n : null;
+    if (w.dip !== null) w.dip /= w.n;
+    if (xs.length) { w.dipP25 = quantile(xs, 0.25); w.dipP75 = quantile(xs, 0.75); }
+  }
   return out;
 }
 
@@ -760,13 +811,15 @@ export interface Signals {
 }
 
 export function signalsOf(p: Prepared, o: StrategyOptions): Signals {
-  const c = p.chart, n = c.time.length;
-  const chosen = COND_KEYS.filter((k) => o.conds[k]);
+  const c = p.chart, n = c.time.length, rules = rulesOf(o);
+  const chosen = COND_KEYS.filter((k) => (rules ? rules.some((r) => r.cards.includes(k)) : o.conds[k]));
   const at: Record<CondKey, boolean>[] = Array.from({ length: n }, (_, i) => condsAt(p, o, i));
-  const w = Math.max(1, o.window);
-  const within = (k: CondKey, i: number) => { for (let j = Math.max(0, i - w + 1); j <= i; j++) if (at[j][k]) return true; return false; };
+  const heldIn = (k: CondKey, i: number, w: number) => { for (let j = Math.max(0, i - w + 1); j <= i; j++) if (at[j][k]) return true; return false; };
+  // combination rules: a card's window is the longest of its multi-card rules
+  const within = (k: CondKey, i: number) => heldIn(k, i, rules ? ruleWindow(rules, k) : Math.max(1, o.window));
   const fires = (i: number): CondKey[] => {
     if (!chosen.length || !c.usable[i]) return [];
+    if (rules) return rulesFire(rules, (k) => at[i][k], (k, w) => heldIn(k, i, w));
     const now = chosen.filter((k) => at[i][k]);
     if (o.combine === "any") return now;
     return now.length && chosen.every((k) => within(k, i)) ? chosen : [];
@@ -977,8 +1030,13 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   });
   // stronger reading: a signal on it that was not stronger than the last buy is no buy
   const firedNow = fires(last).length > 0, weakNow = weakRows.includes(last);
-  const score = condNow.reduce((s, q) => s + (q.met || (o.combine === "all" && q.recent) ? 1 : q.near ? 0.5 : 0), 0);
-  const closer = o.combine === "any" ? condNow.some((q) => q.near) : chosen.length > 0 && score >= chosen.length - 1;
+  const rules = rulesOf(o);
+  const scoreOf = (qs: CondNow[]) => qs.reduce((s, q) => s + (q.met || q.recent ? 1 : q.near ? 0.5 : 0), 0);
+  // combination rules: closer when a one-card rule's card is near, or a multi-card rule is at most one card short
+  const closer = rules ? rules.some((r) => {
+    const qs = condNow.filter((q) => r.cards.includes(q.key));
+    return r.cards.length === 1 ? qs.some((q) => q.near) : scoreOf(qs) >= r.cards.length - 1;
+  }) : o.combine === "any" ? condNow.some((q) => q.near) : chosen.length > 0 && scoreOf(condNow) >= chosen.length - 1;
   const latest: StrategyResult["latest"] = {
     state: weakNow ? "weaker" : firedNow ? "qualified" : closer ? "closer" : "far", date: c.date[last], conds: condNow,
     target: o.target === null ? null : c.close[last] + o.target * a, stop: o.stop === null ? null : c.close[last] - o.stop * a,
@@ -1001,6 +1059,7 @@ function verdictOf(all: BtStats | null, halves: [BtStats | null, BtStats | null]
   signals: number): StrategyResult["verdict"] {
   if (!all || !all.trades) {
     const hint = signals ? "the only signal is on the latest K line (its trade starts at the next open)"
+      : rulesOf(o) ? "none of the combination rules fired. Try a longer range, or go back to the checked cards"
       : o.combine === "all" && nChosen > 1
         ? `the chosen conditions never held together${o.window > 1 ? ` within ${o.window} K lines` : ""}. Uncheck some conditions, allow them within the last 3-10 K lines, or turn off "All checked conditions must be met"`
         : "the chosen condition never held. Try a looser level or a longer range";

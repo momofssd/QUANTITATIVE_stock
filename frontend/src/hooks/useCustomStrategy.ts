@@ -5,7 +5,7 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, CONV_WEIGHTS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, STRONGER_SCALES, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, COND_KEYS, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, CONV_WEIGHTS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, STRONGER_SCALES, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -73,7 +73,17 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
   if (typeof o.optWin !== "boolean") o.optWin = DEFAULT_STRATEGY.optWin;
   if (typeof o.optRoi !== "boolean") o.optRoi = DEFAULT_STRATEGY.optRoi;
-  if (o.optRoi) { o.optWin = false; o.optLong = false; }
+  if (typeof o.optCombo !== "boolean") o.optCombo = DEFAULT_STRATEGY.optCombo;
+  if (o.optCombo) o.optRoi = false;
+  if (o.optRoi || o.optCombo) { o.optWin = false; o.optLong = false; }
+  delete (o as unknown as Record<string, unknown>).optBasket;     // the removed "Tune on" training-ticker option
+  // "all checked conditions must be met" was removed (2026-12-13): any one checked card buys (or the combination rules)
+  o.combine = "any"; o.window = 1;
+  // combination rules (Best combo): each a set of 1 to 4 known cards and a window of 1 or more; conds = their cards
+  const rules = Array.isArray(o.rules) ? o.rules.filter((r) => r && Array.isArray(r.cards) && r.cards.length >= 1 && r.cards.length <= 4
+    && r.cards.every((k) => COND_KEYS.includes(k)) && Number.isInteger(r.window) && r.window >= 1) : [];
+  o.rules = rules.length ? rules.map((r) => ({ cards: COND_KEYS.filter((k) => r.cards.includes(k)), window: r.window })) : null;
+  if (o.rules) o.conds = Object.fromEntries(COND_KEYS.map((k) => [k, o.rules!.some((r) => r.cards.includes(k))])) as typeof o.conds;
   if (typeof o.sizeByWin !== "boolean") o.sizeByWin = DEFAULT_STRATEGY.sizeByWin;
   if (o.stronger !== null && !STRONGER_SCALES.includes(o.stronger)) o.stronger = DEFAULT_STRATEGY.stronger;
   // settings saved by an older version: its Fibonacci options (fib, fibSwing, fibTol) and the Fibonacci extension

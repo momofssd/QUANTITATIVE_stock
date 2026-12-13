@@ -96,7 +96,8 @@ below the close: about as good as Off the high next to the other cards, much wea
 rarely or never fired), a down streak (better than random only over the next 5 candles, lowered ROI) and a selling
 climax (worse than random).
 
-Combine them as "all must be met" (optionally within the last N candles) or "any one is enough".
+Any one checked card is enough for an entry. The "all checked conditions must be met" switch was removed
+(2026-12-13); to need cards together, use the Best combo goal's combination rules (below).
 
 **How close is it now.** Put the mouse over the chart's current candle (anywhere in its column) to see, before it
 closes, how close each checked condition is to an entry. No Back Test needed. For each condition it shows how far the
@@ -142,10 +143,11 @@ ATR (14) of that candle, from the buy price):
 
 Hover the rate for how many won each way. Below it, **Avg return** is the average return of the same candles, each as
 a lot with your take profit, stop and max hold on its own: sold at its sell, or valued at the latest close if still
-held (without trading costs). **Avg pullback** is how far those lots fell on average: each lot's deepest drop below
-its buy price (by the candles' lows) until it is sold, or until now if still held. A lot sold at a loss counts at
-least that loss; one that never went below its buy price counts as 0%. Beside it: the worst pullback and how many lots
-were sold at a loss.
+held (without trading costs). **Pullback** is how far those lots fell: each lot's deepest drop below its buy price
+(by the candles' lows) until it is sold, or until now if still held. A lot sold at a loss counts at least that loss;
+one that never went below its buy price counts as 0%. It shows three numbers: **P25** (a quarter of the lots fell
+deeper than this), **avg** (the average) and **P75** (a quarter fell less than this). Below them: the worst pullback and
+how many lots were sold at a loss. A few very deep drops can put the average below P25.
 
 **How the signals decide an entry**
 
@@ -163,9 +165,9 @@ The backtest walks through the history one completed candle at a time. At each c
    completes it; every MACD value uses closed candles only.
 3. **Combine the conditions:**
    - **Any one is enough:** a signal fires if at least one chosen condition holds on this candle.
-   - **All must be met:** a signal fires if every chosen condition held on at least one of the last N candles
-     (N = 1 means all of them on this candle) and at least one holds on this candle. The signal fires on the
-     candle that completes the set, not again on every candle after it.
+   - **Combination rules** (loaded by the Best combo goal): a signal fires if any one rule fires - a one-card rule
+     when its card holds on this candle; a rule of 2-4 cards when one of them holds on this candle and every one held
+     on it or one of the N - 1 candles before (N = 1: all on this candle).
 4. **Buy** at this candle's close (default) or at the next candle's open. Every signal buys a new lot, unless you
    capped the lots held and the cap is reached; that signal is then skipped. With **"After a buy, the next buy
    needs: stronger"** turned on, a signal after a buy buys only if a condition it fires on reads at least one step
@@ -195,8 +197,8 @@ buy with its levels.
   - The rate comes from the whole loaded history, not just the date range. Each buy counts only the K lines whose
     outcome was already settled at that buy, so the backtest never sizes a buy with results from after it.
   - A card with fewer than 5 settled K lines ranks last. Ties share the better rank.
-  - A buy fired by several cards takes the best of their shares. With "all checked conditions must be met" every
-    buy is fired by all cards, so it is always 100%.
+  - A buy fired by several cards takes the best of their shares (a multi-card combination rule fires with all its
+    cards).
   - In Shares mode the size is rounded to whole shares (at least 1).
   - Hover a buy to see what it spent ("Bought $100.00 · 0.145 shares at 689.81") and why ("1× $100 · BB ranks
     2nd of 4 by win rate (85% of 66 settled K lines)").
@@ -236,6 +238,13 @@ The **Optimization** button searches the levels of the entry cards you have chec
 hold). It looks for the highest ROI on capital used: total profit (sold + still held) ÷ the most money tied up at once.
 Ties go to the higher total profit. It never changes your **take profit** or **stop**, never turns a card on or off and
 never changes how the cards combine: only their levels.
+
+**Switching the goal** (Max profit / Long-term / Win rate / Avg return / Best combo) first puts the cards, every card
+level and the max hold back to their defaults (all five cards checked, no combination rules), drops the previous goal's
+result and runs the new goal from there - so its result replaces the previous one instead of building on it. Take
+profit, stop, the buy size, max lots, sell order, the Stronger reading and the rest are kept. Undo in the new result puts
+back the settings from before the switch. (Without the history loaded yet, the switch only resets; press
+Optimization.) Pressing Optimization again on the same goal searches from the current settings.
 Every goal (Max profit, Long-term, Win rate, Avg return) judges on the **7 full calendar years before the current
 year**: the year of the chart's selected range's end (usually this year) is left out. With the chart ending in 2026
 that is 2019-01-01 → 2025-12-31, from the loaded history whatever range the chart shows; all the history before that
@@ -306,6 +315,53 @@ your exits, sold or still held (valued at the period's last close).
 
 It first ranked by ROI on capital (2026-12-12), which favoured levels that buy more often: on SOXX over 3 years it
 picked RSI ≤ 35 (Avg return +6.23%, 27 candles) over ≤ 30 (+14.95%, 6 candles). Ranked by Avg return it picks ≤ 30.
+
+**Optimization · Best combo goal**
+
+Choose **Best combo** to find every combination of entry cards with a **win rate of 85% or more**: one card alone, or
+2 to 4 cards met together (on the same candle, or within 3 / 5 / 10 candles) - 5 single cards and 25 sets of 2-4 cards
+× 4 windows, 105 combinations.
+
+- **Win rate: the same as on the cards.** Every candle where the combination fires is judged as if bought there with
+  your exits: won if the price reached +3.5 ATR within 20 candles, your take profit sold it at a profit, or it never fell
+  2 ATR within 20 candles nor 5 ATR within 60; otherwise lost. A one-card row matches that card's win rate over the same
+  period. (It first used the Back Test's buys - after the Stronger reading, Max lots and FIFO sells - which did not match
+  the cards: on TSLA every card showed 80%+ but almost nothing qualified. Changed 2026-12-13.)
+- **Period:** the whole loaded history before the current year (with the chart ending in 2026: from 2016 to
+  2025-12-31), the chart cut there so 2026 decides nothing, whatever range the chart shows.
+- **Ranking:** the highest win rate; ties go to more candles judged. A combination needs **20 candles judged** to rank
+  - fewer are listed as "too few" at the bottom (a 100% from 6 candles says little).
+- **Qualified:** every combination at 85% or more with 20 candles judged (marked ✓) - single cards and combinations
+  alike. There can be none, one or many.
+- **Card numbers:** each card has a number (1 BB, 2 RSI, 3 MACD, 4 VIX, 5 Early MA) and results are written with
+  them: "2" is RSI alone, "1+2 (within 10 K)" is BB and RSI met within 10 candles. The panel lists every qualified
+  combination, then the rules applied (by card number).
+- **Loaded automatically: all qualified together** as **combination rules** - a buy when **any one** of them fires.
+  Left out, as they add no candle: the same cards at a shorter window (the longest is kept), and a combination the
+  other rules cover (e.g. BB + RSI when BB alone and RSI alone are both rules). The panel judges the rules together the
+  same way. Unlike the other goals it turns cards on and off - choosing them is its purpose; levels and exits stay as
+  set. A row's own Apply loads that one combination alone. Nothing qualifies: **every card is unchecked** (no buys) -
+  the cards of an earlier search or another ticker are not left checked, as they would look like this result; Undo puts
+  yours back.
+- **Combination rules elsewhere:** the Back Test, the buy marks, the buy tooltips and the hover over the current candle
+  all use the rules (the hover gives the same buy / no buy as the backtest). The settings card lists them above the
+  cards; **Back to checked cards**, checking or unchecking a card, or Turn all on drops them. The other goals keep them
+  (they tune levels only).
+- **Same settings, same result:** which cards are checked before the search does not change it (checked on 4
+  tickers from 30 starting selections, and in the browser). Every card's level (checked or not) and the exits do; the
+  panel lists the levels it judged with and warns if one changed since. Other goals change levels (Max profit only the
+  checked cards'), and Reset puts every level back to its default.
+- The Back Test's own win rate of the rules can differ: it buys once per signal, and its Stronger reading and Max
+  lots skip some.
+
+Runs (2026-12-13, default settings, 2016-2025, well under a second each):
+
+- TSLA: RSI alone 100% (90 of 90), BB alone 93.1%, VIX alone 86.9%, MACD alone 85.2% qualify (and BB + RSI within 10,
+  covered by BB and RSI); together 93.1% (175 of 188) vs 91.0% for all five. QQQ: BB, Early MA, RSI alone and BB + VIX,
+  RSI + VIX within 10 - together 91.4%. SPY: VIX and Early MA alone. IWM: Early MA alone.
+- 61 tickers: 59 had a qualifier (17.3 qualified, 5.4 rules each). Before 2026 the rules together won 91.1% vs 87.7%
+  for all five cards. In 2026, which no pick saw: 76.3% (800 judged) vs 75.9% (1,054 judged) for all five, at least as
+  good on 48 of 58 tickers. So the gap before 2026 mostly did not carry into 2026.
 
 **Overfitting: what is guarded against and what isn't**
 
