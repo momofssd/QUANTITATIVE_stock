@@ -1,37 +1,35 @@
 /**
- * Optimization: searches the entry conditions and the exits together for the combination with the highest ROI on
- * capital used (total profit, sold + held, / the most money tied up at once); ties: the higher total profit.
+ * Optimization: searches the checked cards' levels (and, max profit, the max hold) for the combination with the highest
+ * ROI on capital used (total profit, sold + held, / the most money tied up at once); ties: the higher total profit.
  *
- * Kept as the user set them: which cards are checked and how they combine (no card is turned on or off), buy at, the
- * size of each buy, max lots held and the selling order. Searched:
+ * Kept as the user set them: the take profit and the stop (the user's rule, 2026-12-13: never tune them), which cards
+ * are checked and how they combine (no card is turned on or off), buy at, the size of each buy, max lots held and the
+ * selling order. Searched:
  *   entry  each checked card's levels - Bollinger width x price, RSI level, MACD set x percentile, VIX rise x K lines,
  *          early MA transition EMA set x score x trend filter
- *   exit   max profit (o.optLong off): take profit OPT_TARGETS x ATR (always one) x stop OPT_STOPS x ATR (or none) x max
- *          hold OPT_HOLDS (or indefinite). Long term (o.optLong on): no take profit and max hold indefinite, x stop
- *          OPT_STOPS (none = a lot is never sold, held to the end). The user's rule: no take profit only in long term.
- * Every combination of all of them would be millions of simulations, so the search is staged:
+ *   exit   max profit (o.optLong off): max hold OPT_HOLDS (or indefinite). Long term (o.optLong on): max hold indefinite,
+ *          nothing else (a lot is sold only by your take profit or stop, or held).
+ * Every combination of all of them would be many simulations, so the search is staged:
  *   1-2. each checked card's levels in turn (the others held), the best STAGE_KEEP kept at each step, twice over
- *   3. for those STAGE_KEEP entries, every exit
+ *   3. for those STAGE_KEEP entries, every max hold
  * Score: a candidate's percentile rank by ROI on peak capital among the candidates compared (ties: by total profit);
  * candidates with fewer than MIN_BUYS buys are ranked last.
  *
  * Other goals: optimizeWin (each card's level by its win rate) and optimizeRoi (each card's level by its own average
  * return), below. No goal turns a card on or off or changes how the cards combine.
  *
- * Every goal judges on the same period (pickRange): the last PICK_YEARS years up to the end of the chart's selected
- * range (usually today), from the loaded history whatever range the chart shows; all of it if shorter. Lots still held
- * at its end are valued at its last close. No period is held back (the user's choice): the pick is chosen on these K
+ * Every goal judges on the same period (pickRange): the PICK_YEARS full calendar years before the year of the chart's
+ * selected range's end (usually this year, which is left out), from the loaded history whatever range the chart shows;
+ * all of it before that year if shorter. Lots still held at its end are valued at its last close. No period is held back (the user's choice): the pick is chosen on these K
  * lines, so it always looks at least as good as yours on them.
  */
 import { bookTrades, runStrategy, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
-/** take profits tried: always one (the search never leaves a lot without a take profit) */
-export const OPT_TARGETS: number[] = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10];
-export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 7, 8, 9, 10];
+/** max holds tried (max profit); the take profit and the stop are never tuned */
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
-/** every goal judges on the last this many years up to the end of the chart's selected range */
-export const PICK_YEARS = 5;
+/** every goal judges on this many full calendar years before the year of the chart's selected range's end */
+export const PICK_YEARS = 7;
 /** fewer buys than this in the period: too few to judge (ranked last) */
 export const MIN_BUYS = 10;
 /** entries carried from one stage to the next */
@@ -80,13 +78,13 @@ export function cut(c: Bars, b: number): Bars {
   };
 }
 
-/** Every exit searched: regular, take profit x stop x max hold; long term, no take profit, no max hold, x stop. */
-export const exitsGrid = (long: boolean): Exit[] => (long
-  ? OPT_STOPS.map((stop) => ({ target: null, stop, hold: null }))
-  : OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold })))));
+/** Every exit searched, with your take profit and stop: max profit, each max hold; long term, max hold indefinite. */
+export const exitsGrid = (o: StrategyOptions, long: boolean): Exit[] => (long
+  ? [{ target: o.target, stop: o.stop, hold: null }]
+  : OPT_HOLDS.map((hold) => ({ target: o.target, stop: o.stop, hold })));
 
 /** The settings the optimization searches (everything else is kept as set). */
-const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "target", "stop", "hold"] as const;
+const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "hold"] as const;
 type Searched = Pick<StrategyOptions, (typeof SEARCHED)[number]>;
 export const searchedOf = (o: StrategyOptions): Searched =>
   Object.fromEntries(SEARCHED.map((k) => [k, o[k]])) as Searched;
@@ -117,16 +115,24 @@ function rankScores(xs: Score[]): number[] {
   return xs.map((s, i) => (ok[i] ? pr(rois, roi(s)) + 1e-6 * pr(profits, s.profit) : -1));
 }
 
-/** The period every goal judges on: rows lo..hi, the last PICK_YEARS years up to the end of the chart's selected range
- *  (all the loaded history if shorter: short); null if fewer than 50 K lines. span: the same rows as a date range. */
+/** The period every goal judges on: rows lo..hi, the PICK_YEARS full calendar years before the year of the chart's
+ *  selected range's end - that year (usually this one) is left out (all the loaded history before it if shorter:
+ *  short); null if fewer than 50 K lines. span: the same rows as a date range. */
 export function pickRange(p: Prepared, span: Span | null): { lo: number; hi: number; short: boolean; span: Span } | null {
-  const t = p.chart.time, [, hi] = spanRows(p, span);
-  const d = new Date(t[hi] * 1000); d.setUTCFullYear(d.getUTCFullYear() - PICK_YEARS);
-  const from = d.getTime() / 1000;
+  const t = p.chart.time, [, end] = spanRows(p, span);
+  const year = new Date(t[end] * 1000).getUTCFullYear();
+  const until = Date.UTC(year, 0, 1) / 1000, from = Date.UTC(year - PICK_YEARS, 0, 1) / 1000;
+  let hi = end; while (hi >= 0 && t[hi] >= until) hi--;
   let lo = 0; while (lo < hi && t[lo] < from) lo++;
-  if (hi - lo + 1 < 50) return null;
+  if (hi < 0 || hi - lo + 1 < 50) return null;
   return { lo, hi, short: t[0] > from, span: { from: t[lo], to: t[hi] } };
 }
+
+/** "the 7 full years before 2026 (2026 left out)" / "all the loaded history before 2026 - less than 7 years" */
+export const pickText = (r: { range: Period; short: boolean }) => {
+  const year = Number(r.range.end.slice(0, 4)) + 1;
+  return r.short ? `all the loaded history before ${year} - less than ${PICK_YEARS} years` : `the ${PICK_YEARS} full years before ${year} (${year} left out)`;
+};
 
 /** A candidate's Score in rows lo..hi, simulated as if hi were the last K line; the entries' signals are computed once
  *  per entry setting. */
@@ -166,11 +172,10 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     return uniq.map((x, i) => ({ x, s: r[i] })).sort((a, z) => z.s - a.s).slice(0, keep).map((q) => q.x);
   };
 
-  // stages 1-2 use the current exit, made to fit the mode: max profit, a take profit (+3 ATR) if it has none; long
-  // term, no take profit and no max hold. The cards checked and how they combine are kept as set: only their levels
-  // and the exits are searched.
-  const long = o.optLong, grid = exitsGrid(long), keepEntries = long ? LONG_KEEP : STAGE_KEEP;
-  const base: StrategyOptions = long ? { ...o, target: null, hold: null } : o.target === null ? { ...o, target: 3 } : o;
+  // stages 1-2 use your exit (long term: max hold indefinite). The take profit, the stop, the cards checked and how they
+  // combine are kept as set: only the cards' levels (and, max profit, the max hold) are searched.
+  const long = o.optLong, grid = exitsGrid(o, long), keepEntries = long ? LONG_KEEP : STAGE_KEEP;
+  const base: StrategyOptions = long ? { ...o, hold: null } : o;
   const checked = COND_KEYS.filter((k) => o.conds[k]);
   const est = 1 + keepEntries * 2 * checked.reduce((t, k) => t + LEVELS[k].length + 1, 0) + keepEntries * grid.length;
 
@@ -290,7 +295,7 @@ const rateOf = (w: CondWins) => (w.won + w.lost ? w.won / (w.won + w.lost) : 0);
 
 /**
  * Avg return goal (option optRoi): each entry card on its own - every level of the card (LEVELS) is run through the
- * Back Test (runStrategy) on pickRange (the last PICK_YEARS years up to the chart's end), with only that card checked and
+ * Back Test (runStrategy) on pickRange (the PICK_YEARS full years before the chart's end year), with only that card checked and
  * the exits and everything else as set, and ranked by the card's own average return (condWins: every K line where it
  * held, as a lot with your exits - the Avg return the card shows); ties: the higher win rate, then more K lines. A
  * level with fewer than AVG_MIN K lines ranks last; a card with no level reaching that keeps its level. Each card gets

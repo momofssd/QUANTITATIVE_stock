@@ -130,16 +130,16 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         )}
         <Seg label="Optimization goal" value={o.optRoi ? "roi" : o.optWin ? "win" : o.optLong ? "long" : "regular"}
           onChange={(v) => s.setOpts({ ...o, optRoi: v === "roi", optWin: v === "win", optLong: v === "long" })} options={[
-          ["regular", "Max profit", "Optimization tunes the checked cards' levels and the exits (take profit +1 to +10 ATR, stop, max hold) for the highest ROI over the last 5 years. No card is turned on or off"],
-          ["long", "Long-term", "Optimization tunes the checked cards' levels and the stop (no take profit, max hold indefinite: a lot is sold only by its stop, or held) for the highest ROI over the last 5 years. No card is turned on or off"],
-          ["win", "Win rate", `Optimization finds each entry card's best level by its win rate over the last 5 years (one below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; exits are kept as set`],
-          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return over the last 5 years (at least 5 K lines). No card is turned on or off; the combine and exits are kept"]]} />
+          ["regular", "Max profit", "Optimization tunes the checked cards' levels and the max hold for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
+          ["long", "Long-term", "Optimization tunes the checked cards' levels, max hold indefinite (a lot is sold only by your take profit or stop, or held), for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
+          ["win", "Win rate", `Optimization finds each entry card's best level by its win rate over the 7 full years before this year (one below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; exits are kept as set`],
+          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return over the 7 full years before this year (at least 5 K lines). No card is turned on or off; the combine and exits are kept"]]} />
         <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
           title={searching !== null || wantOpt ? "Cancel the search"
-            : o.optRoi ? "Avg return: each card's best level by the card's own Avg return over the last 5 years; cards on / off, combine and exits kept"
-            : o.optWin ? `Win rate: each card's best level by its win rate over the last 5 years; cards on / off and exits kept`
-            : o.optLong ? "Long term: tune the checked cards' levels and the stop (no take profit, max hold indefinite) for the highest ROI on capital used over the last 5 years; no card turned on or off"
-              : "Max profit: tune the checked cards' levels and the exits (take profit, stop, max hold) for the highest ROI on capital used over the last 5 years; no card turned on or off"}>
+            : o.optRoi ? "Avg return: each card's best level by the card's own Avg return over the 7 full years before this year; cards on / off, combine and exits kept"
+            : o.optWin ? `Win rate: each card's best level by its win rate over the 7 full years before this year; cards on / off and exits kept`
+            : o.optLong ? "Long term: tune the checked cards' levels, max hold indefinite, for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"
+              : "Max profit: tune the checked cards' levels and the max hold for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"}>
           {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
             : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimization"}
         </button>

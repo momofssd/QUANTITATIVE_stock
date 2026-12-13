@@ -232,34 +232,34 @@ buy with its levels.
 
 **Optimization**
 
-The **Optimization** button searches the levels of the entry cards you have checked and the exits together. It looks
-for the highest ROI on capital used: total profit (sold + still held) ÷ the most money tied up at once. Ties go to the
-higher total profit. It never turns a card on or off and never changes how the cards combine: only their levels.
-Every goal (Max profit, Long-term, Win rate, Avg return) judges on the **last 5 years** up to the end of the chart's
-selected range (usually today), from the loaded history whatever range the chart shows; all of it if shorter.
+The **Optimization** button searches the levels of the entry cards you have checked (and, in Max profit mode, the max
+hold). It looks for the highest ROI on capital used: total profit (sold + still held) ÷ the most money tied up at once.
+Ties go to the higher total profit. It never changes your **take profit** or **stop**, never turns a card on or off and
+never changes how the cards combine: only their levels.
+Every goal (Max profit, Long-term, Win rate, Avg return) judges on the **7 full calendar years before the current
+year**: the year of the chart's selected range's end (usually this year) is left out. With the chart ending in 2026
+that is 2019-01-01 → 2025-12-31, from the loaded history whatever range the chart shows; all the history before that
+year if shorter.
 
 - **What it searches:**
   - each checked condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles, early MA transition EMA set, minimum score and trend filter (its weights kept as set);
-  - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–6 ATR, 7–10 ATR)
-    × max hold (5 / 10 / 20 / 40 candles or indefinite), 1,190 exits - in **Max profit** mode.
-  - **Long-term** mode (the Max profit / Long-term switch next to the Optimization button): no take profit and max hold
-    indefinite, × stop (none, 0.5–6 ATR, 7–10 ATR) - 17 exits; with no stop a lot is never sold, held to the end. It carries the
-    best 10 entries (not 3) through the stages, since it has so few exits. The switch is saved with the settings; a
-    result from the other mode shows as out of date.
-- **What it keeps as you set it:** which cards are checked, how they combine, buy at, the size of each buy, the max
-  lots held and the selling order.
-- **How it searches:** trying every combination would take millions of simulations, so it works in stages:
+  - **Max profit** mode: the max hold (5 / 10 / 20 / 40 candles or indefinite), with your take profit and stop.
+  - **Long-term** mode (the Max profit / Long-term switch next to the Optimization button): max hold indefinite - a
+    lot is sold only by your take profit or stop, or held to the end. It carries the best 10 entries (not 3) through
+    the stages. The switch is saved with the settings; a result from the other mode shows as out of date.
+- **What it keeps as you set it:** the take profit and the stop, which cards are checked, how they combine, buy at, the
+  size of each buy, the max lots held and the selling order.
+- **How it searches:** it works in stages:
   1. each checked card's levels in turn (the others held), keeping the best 3 settings at each step, twice over, at
      your current exit;
-  2. for the best 3 entries, every exit. (If your current exit has no take profit, stage 1 uses +3 ATR.)
+  2. for the best 3 entries, every max hold (Long-term: indefinite only).
 
-  With all 5 cards checked that is about 4,000 simulations in Max profit mode, a few seconds in the browser.
-- **Ranking:** by ROI on capital used over the last 5 years. A candidate with fewer than 10 buys there is ranked last.
+  With all 5 cards checked that is about 600 simulations in Max profit mode, a few seconds in the browser.
+- **Ranking:** by ROI on capital used over those 7 years. A candidate with fewer than 10 buys there is ranked last.
   The period starts with nothing held; lots still held at its end are valued at its last close.
-- **Nothing held back** (the user's choice, 2026-12-13): the pick is chosen on the same 5 years it is shown on, so it
-  always looks at least as good as your settings there - no promise for the years ahead. With the chart on a shorter
-  range (e.g. 3Y) the Back Test can show the pick doing worse than yours: set the chart to 5Y to see what it was
-  chosen on. Until 2026-12-13 it searched the 5 years before the last 2 and checked on those 2: on 61 tickers the
+- **Only the current year is held back** (the user's choice, 2026-12-13): the pick always looks at least as good as
+  your settings on the 7 years it was chosen on - no promise for the years ahead. The Back Test on the chart's range
+  mixes those years with the current one, so it can show the pick doing worse than yours. Until 2026-12-13 it searched the 5 years before the last 2 and checked on those 2: on 61 tickers the
   pick then beat the default in the unseen 2 years on only 25 (ROI 18.9% vs 23.4% on average).
 - **Loaded automatically:** when the search ends, the best combination's levels and exits are loaded into the
   backtest, so its results, the Results card and the buys / sells on the chart update straight away. **Undo** puts
@@ -270,7 +270,7 @@ selected range (usually today), from the loaded history whatever range the chart
 Choose **Win rate** on the Max profit / Long-term / Win rate / Avg return switch to give the optimization a different goal: the best
 level of each entry card by that card's win rate (the rule above, with your exits).
 
-- **Each card on its own:** every level of the card is judged on the last 5 years:
+- **Each card on its own:** every level of the card is judged on the same 7 full years:
   - Bollinger: 3 widths × low / close;
   - RSI: 6 levels;
   - MACD: 4 sets × 4 percentiles;
@@ -280,19 +280,19 @@ level of each entry card by that card's win rate (the rule above, with your exit
 - **The 70% bar:** a mark only. A best level that wins **70% or more** is shown as reaching it;
   one below is marked "Below 70%". No card is turned on or off.
 - **What it keeps as you set it:** which cards are checked, exits, how the conditions combine, and everything else.
-- **The table:** each card's best level with its win rate and average return over the 5 years. "Show every level
+- **The table:** each card's best level with its win rate and average return over the 7 years. "Show every level
   tried" lists all the levels.
 - **Loaded automatically:** each card's best level is loaded into the backtest (Undo puts yours back). A card with no
   level judged on 10 candles or more keeps its level; if none has one, nothing changes.
 
 **Optimization · Avg return goal**
 
-Choose **Avg return** (the default goal) to find the best level of each entry card by that card's own **Avg return** over the **last 5
-years** up to the chart's end - the number the card shows (on a 5Y chart): every candle where it held, as a lot with
+Choose **Avg return** (the default goal) to find the best level of each entry card by that card's own **Avg return** over the **7 full
+years before the current year** - the number the card shows on those years: every candle where it held, as a lot with
 your exits, sold or still held (valued at the period's last close).
 
 - **Each card on its own:** every level of the card (the same levels as the Win rate goal, 104 in all) goes through
-  the Back Test with only that card checked, with your exits and everything else, on the last 5 years.
+  the Back Test with only that card checked, with your exits and everything else, on those 7 years.
 - **The best level wins:** the highest Avg return; ties go to the higher win rate, then more candles. A level that held
   on fewer than 5 candles ranks last (marked "too few"); a card with no level reaching 5 keeps its level.
 - **Nothing else changes:** no card is turned on or off, and how the conditions combine ("any" / "all") and the exits
@@ -300,7 +300,7 @@ your exits, sold or still held (valued at the period's last close).
 - **The table:** each card's best level and yours with the card's Avg return, win rate and pullback, and beside them
   the Back Test with only that card checked (its buys - fewer when the Stronger reading or max lots skip some - and
   ROI). "Show every level tried" lists them all.
-- **Nothing held back:** the best level is the best on those 5 years, not a forecast. With the chart on a shorter range
+- **Nothing held back:** the best level is the best on those 7 years, not a forecast. With the chart on a shorter range
   the card's numbers can differ from the table's.
 - **Loaded automatically:** the levels found are loaded into the backtest; Undo puts yours back.
 
@@ -324,8 +324,8 @@ Guarded against:
 
 Not guarded against, so keep these in mind:
 
-- **Picking the best of many combinations.** Every optimization goal picks on the last 5 years and holds nothing back,
-  so its pick always looks good on those years. Judge it on other years (move the chart's end date) before trusting it.
+- **Picking the best of many combinations.** Every optimization goal picks on the 7 full years before the current
+  year, so its pick always looks good on those years; only the current year is left out. Judge it on other years (move the chart's end date) before trusting it.
 - **One stock and one period.** The check is the same symbol in the latest 30% of its history, which is one market
   regime. Before trusting a rule, run it on many other symbols, and also on symbols you didn't pick because they
   looked good.
@@ -367,7 +367,8 @@ by dollars.
   saved. With "Size by win rate" on (shared with Live Charts), each buy is 1.5 / 1 / 0.5 / 0.25 times the amount by its
   entry card's win-rate rank, each ticker ranking its cards on its own history. The max budget starts at the amount
   you enter and moves with the profit the strategy realizes (losses take it down). A buy that would take the money
-  tied up in lots held (at cost) past the budget at that moment is skipped.
+  tied up in lots held (at cost) past the budget at that moment is skipped. Live Charts' "Max lots held" is not used
+  here (the page hides it): only the budget limits the buys, so with no sells they go on until it is used up.
 - **Yield table:** one row per ticker, one column per range. Each cell is the **total return on the average capital
   used**: total profit (sold + still held, at the range's last close) ÷ the money tied up in lots, averaged over every
   candle of the range (candles holding nothing count as $0). Below it: the number of buys and buy & hold over the
@@ -377,10 +378,15 @@ by dollars.
   the max budget) beat buy & hold's return over the same period, otherwise the "B&H" line when buy & hold did better
   (also on the Total and Average / year rows).
 - **Each year:** a second table with the same yield per calendar year: the last 10 years on daily candles, the current
-  year so far (YTD) first, then back to the oldest on the right; on intraday candles the current year and the 2 before it. Each year is tested on its own:
-  only that year's signals, lots still held valued at the year's last close. Its buy & hold runs from the previous
-  year's last close, like the chart's annual returns. A year with money invested only briefly can show a large % (the
-  average capital is small).
+  year so far (YTD) first, then back to the oldest on the right; on intraday candles the current year and the 2 before it. The years are **one account**
+  (2026-12-13): a single backtest from 1 January of the oldest year to the latest candle, starting from the max budget;
+  each year starts with the lots and cash the previous one ended with, so the budget, once used up, stays used up. A
+  year's profit is the change in total assets over it; "on budget" is that ÷ the assets at the year's start; "on avg
+  used" counts lots held at the year's start at their value then (as if bought at that close) and lots bought in the
+  year at cost. So a year that starts fully invested and neither buys nor sells returns exactly what the ticker did
+  (QQQ, $100 a buy, $2,000 budget, no take profit / stop / max hold: 2020 +47.6%, 2022 −33.1%, the same as buy & hold).
+  Buys, win rate and average return are the lots bought in the year. Its buy & hold runs from the previous year's last
+  close, like the chart's annual returns. Until 2026-12-13 each year was tested on its own, from nothing held.
 - **Assets:** under each yield, the account at the period's end, starting from the max budget: total assets, then
   the cash and the shares still held (at the last close). Total assets = the max budget + the period's total profit;
   each cell lists, one per line and in one font size: buys, "on avg used" (the yield), "on budget" (profit ÷ the max

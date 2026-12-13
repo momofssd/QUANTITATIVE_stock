@@ -1,12 +1,12 @@
 /**
  * Optimization results, Avg return goal: each entry card's best level by the card's own average return over the last
- * PICK_YEARS years up to the chart's end (every K line where it held, as a lot with your exits - the Avg return the card shows), with its win rate,
+ * PICK_YEARS full years before the chart's end year (every K line where it held, as a lot with your exits - the Avg return the card shows), with its win rate,
  * pullback and the Back Test's ROI with only that card checked beside it. No card is turned on or off and the combine
  * is kept; Apply loads the levels into the backtest.
  */
 import { useState } from "react";
 import { COND_LABEL, type CondKey, type CondWins, type StrategyOptions } from "../../strategy/custom";
-import { AVG_MIN, PICK_YEARS, sameSearched, type RoiCard, type RoiLevel, type RoiOptimal } from "../../strategy/optimize";
+import { AVG_MIN, pickText, sameSearched, type RoiCard, type RoiLevel, type RoiOptimal } from "../../strategy/optimize";
 import { exitText } from "./Optimal";
 import { levelText } from "./WinOptimal";
 import { cls, sp } from "./ui";
@@ -61,7 +61,7 @@ export function RoiOptimalPanel({ r, o, stale, onApply, before, onClose }: Props
         it held, as a lot with your exits ({exitText(o)}), sold or still held. Ties go to the higher win rate, then more K
         lines; a level that held on fewer than {AVG_MIN} K lines ranks last. No card is turned on or off and the combine
         ({o.combine === "any" ? "any one" : "all"}) is kept - only each card's level changes (unchecked cards get theirs too, for when you check them).
-        Judged on <b>{r.range.start} → {r.range.end}</b> ({r.short ? `all the loaded history - less than ${PICK_YEARS} years` : `the last ${PICK_YEARS} years up to the chart's end`},
+        Judged on <b>{r.range.start} → {r.range.end}</b> ({pickText(r)},
         {" "}{r.range.k.toLocaleString()} K lines), whatever range the chart shows - so the numbers here can differ from the card's on a shorter
         chart range. Nothing is held back, so the best level is the best on these K lines, not a forecast.
       </p>

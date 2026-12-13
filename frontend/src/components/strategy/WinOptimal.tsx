@@ -1,13 +1,13 @@
 /**
- * Optimization results, win-rate goal: each entry card's best level by its win rate over the last PICK_YEARS years up
- * to the chart's end (one below WIN_MIN is marked; no card is turned on or off).
+ * Optimization results, win-rate goal: each entry card's best level by its win rate over the PICK_YEARS full years
+ * before the chart's end year (one below WIN_MIN is marked; no card is turned on or off).
  * Apply loads the levels into the backtest (the cards checked, exits and everything else are unchanged).
  */
 import { useState } from "react";
 import {
   COND_LABEL, convSetLabel, macdSetLabel, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type CondKey, type CondWins, type StrategyOptions,
 } from "../../strategy/custom";
-import { MIN_BUYS, PICK_YEARS, sameSearched, WIN_MIN, winRate, type WinCard, type WinLevel, type WinOptimal } from "../../strategy/optimize";
+import { MIN_BUYS, pickText, sameSearched, WIN_MIN, winRate, type WinCard, type WinLevel, type WinOptimal } from "../../strategy/optimize";
 import { entryText, exitText } from "./Optimal";
 import { cls, sp } from "./ui";
 
@@ -73,7 +73,7 @@ export function WinOptimalPanel({ r, o, stale, onApply, before, onClose }: Props
         Win rate: every K line where the condition held, as if bought there - won if it reaches +{WIN_REACH} ATR within {WIN_SHORT} K
         lines or its take profit sells it at a profit (your exits: {exitText(o)}), else won only if it never drops below
         −{WIN_DROP_SHORT} ATR within {WIN_SHORT} K lines and −{WIN_DROP_LONG} ATR within {WIN_LONG}. Judged on <b>{r.range.start} → {r.range.end}</b>
-        {" "}({r.short ? `all the loaded history - less than ${PICK_YEARS} years` : `the last ${PICK_YEARS} years up to the chart's end`}, {r.range.k.toLocaleString()} K lines),
+        {" "}({pickText(r)}, {r.range.k.toLocaleString()} K lines),
         whatever range the chart shows.
       </p>
       {(stale || o.target !== r.o.target || o.stop !== r.o.stop || o.hold !== r.o.hold) && (

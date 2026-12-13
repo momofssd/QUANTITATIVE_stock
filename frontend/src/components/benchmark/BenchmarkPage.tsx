@@ -564,7 +564,9 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
             <p className="bm-key">In each cell, top to bottom: buys · <b>on avg used</b> = the yield: profit ÷ the average money used  · <b>on budget</b> = the return on the assets: profit ÷ the max budget (green = it beat buy &amp; hold) · <b>B&amp;H</b> = buy &amp; hold&apos;s return (green = it beat the strategy on budget) · <b>assets</b> at
               the end = cash + shares held</p>
             <YieldTable periods={ranges} rowsOf={rowsOf} sortFirst="1Y" onOpen={onOpen} />
-            <div className="ml-section bm-part">Each year · {periodLabel(calendar[0])} – {calendar[calendar.length - 1]}</div>
+            <div className="ml-section bm-part">Each year · {periodLabel(calendar[0])} – {calendar[calendar.length - 1]} · one account carried from year to year</div>
+            <p className="bm-key">The years are one account from 1 January {calendar[calendar.length - 1]}, starting from the max budget: lots, cash and the budget&apos;s use carry over. <b>on budget</b> = the
+              year&apos;s profit ÷ the assets at its start; <b>on avg used</b> counts lots held at the year&apos;s start at their value then - so a year that starts fully invested and buys or sells nothing returns what the ticker did.</p>
             <YieldTable periods={calendar} rowsOf={rowsOf} sortFirst={calendar[1] ?? calendar[0]} onOpen={onOpen} />
             <div className="ml-section bm-part">Assets over time</div>
             <AssetChart ranges={ranges} tickers={shown} intraday={runTf !== "1Day"}
@@ -578,12 +580,13 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
               last close) ÷ its average capital used: the money tied up in lots (at cost), averaged over every K line of the range, with K lines holding nothing
               counted as $0 - so it compares tickers by how well the money worked, not by dollars. Below each: the buys, and buy &amp; hold over the same period; then the account at the period's end, starting from the
               max budget: total assets = cash + the shares held (at the last close); a green "on budget" marks a return on the assets (profit ÷ the
-              max budget) above buy &amp; hold's return. Each year is tested on its own: only that year's signals, from January 1 (the current
-              year: so far), lots still held valued at the year's last close; its buy &amp; hold runs from the previous year's last close, like the chart's annual returns.
+              max budget) above buy &amp; hold's return. The years are slices of one backtest from January 1 of the first year shown to the
+              latest K line: each year starts with the lots and cash the previous one ended with; its profit is the change in total assets over the year (lots held
+              at its start counted at their value then), and its buy &amp; hold runs from the previous year's last close, like the chart's annual returns.
               Your strategy buys {o.sizeByWin
                 ? `${money0(money.buy)} × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, so ${money0(money.buy * 1.5)} to ${money0(money.buy * 0.25)}; each ticker ranks its own cards on its own history)`
                 : `${money0(money.buy)} at each signal`}
-              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.maxLots !== null ? `, and so is one while ${o.maxLots} lots are held (your max lots held)` : ""}{o.stronger !== null ? `, and so is one after a buy (until ${STRONGER_QUIET} K lines in a row with no checked condition met) unless a condition it fires on reads stronger than at the last buy (${COND_KEYS.filter((k) => o.conds[k]).map((k) => strongerText(k, o.stronger!)).join(", ")})` : ""}.
+              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.stronger !== null ? `, and so is one after a buy (until ${STRONGER_QUIET} K lines in a row with no checked condition met) unless a condition it fires on reads stronger than at the last buy (${COND_KEYS.filter((k) => o.conds[k]).map((k) => strongerText(k, o.stronger!)).join(", ")})` : ""}.
               {" "}A buy is won if sold at a profit, lost if sold at a loss; a lot still held is won if it is above its buy price at the close of its {WIN_WITHIN}th K line, lost if not (not counted before that). Click a column to sort,
               a ticker to open it in Live Charts; in More statistics, the best value of a column is highlighted.
               {intraday && ` On ${run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines the long range is ${years} years: Alpaca sends intraday history in small pieces, and 10 years of one ticker would use the free plan's whole request limit for a minute.`}

@@ -99,7 +99,7 @@ export function useCustomStrategy(onError: (e: ApiError) => void, span: Span | n
 
   useEffect(() => {
     try {     // results of the removed Analysis (qm.signal.*, qm.signal2.*) are no longer read
-      for (const k of Object.keys(localStorage)) if (k.startsWith("qm.signal") || k === "qm.strategy.opts" || k === "qm.strategy.opts2" || k === "qm.ml.v1") localStorage.removeItem(k);
+      for (const k of Object.keys(localStorage)) if (k.startsWith("qm.signal") || k === "qm.strategy.opts" || k === "qm.strategy.opts2" || k === "qm.ml.v1" || k === "qm.strategy.tickers1") localStorage.removeItem(k);
     } catch { /* storage disabled */ }
   }, []);
 

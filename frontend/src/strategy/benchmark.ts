@@ -15,9 +15,11 @@ export interface BenchMoney { budget: number; buy: number }
 export const BENCH_MONEY: BenchMoney = { budget: 1000, buy: 100 };
 /** what the page accepts: a buy of $1 to $10M, at most the budget; a budget of $1 to $1B */
 export const moneyOk = (m: BenchMoney) => m.buy >= 1 && m.buy <= 1e7 && m.budget >= 1 && m.budget <= 1e9 && m.budget >= m.buy;
-/** The strategy settings as the benchmark runs them: `buy` dollars a buy, at most `budget` tied up (custom.ts bookTrades). */
+/** The strategy settings as the benchmark runs them: `buy` dollars a buy, at most `budget` tied up (custom.ts bookTrades).
+ *  Max lots held is not used (the page hides it): only the budget limits the buys, so with no sells they go on until
+ *  the budget is used up (the user's rule, 2026-12-13). */
 export const benchOpts = (o: StrategyOptions, m: BenchMoney): StrategyOptions =>
-  ({ ...o, sizeBy: "dollars", dollars: m.buy, budget: m.budget });
+  ({ ...o, sizeBy: "dollars", dollars: m.buy, budget: m.budget, maxLots: null });
 
 export type BenchInterval = "1Day" | "4Hour" | "1Hour";
 export const BENCH_INTERVALS: [BenchInterval, string][] = [["1Day", "1 Day"], ["4Hour", "4 Hours"], ["1Hour", "1 Hour"]];
@@ -134,4 +136,68 @@ export function benchStats(p: Prepared, oSet: StrategyOptions, span: Span, money
     verdict: { ok: r.verdict.ok, label: r.verdict.label },
     ...(withPath ? { path: assetPath(p.chart, r.trades, ...spanRows(p, span), money.budget) } : {}),
   };
+}
+
+/**
+ * The calendar years as one account (the user's rule, 2026-12-13): one backtest from the first year's 1 January to the
+ * latest K line, starting from the max budget with nothing held; each year is a slice of it. Lots, cash and the
+ * budget's use carry over from year to year, so a year starting fully invested with no buy or sale returns what the
+ * ticker did. In a year:
+ *   profit   the change in total assets from the close before the year to its last close
+ *   capital  lots held at the year's start count at their value then (as if bought at that close); lots bought in
+ *            the year at their cost - the yield ("on avg used") is profit / its average over the year's K lines
+ *   on budget (page: profit / the assets at the year's start) is then the account's return for the year
+ * Buys, win rate and average return: the lots bought in the year. A year with no K line falls back to benchStats.
+ */
+export function calendarStats(p: Prepared, oSet: StrategyOptions, years: number[], money: BenchMoney = BENCH_MONEY): BenchStats[] {
+  if (!years.length) return [];
+  const o = benchOpts(oSet, money), c = p.chart, last = c.time.length - 1;
+  const full: Span = { from: Date.UTC(Math.min(...years), 0, 1) / 1000, to: c.time[last] };
+  const r = runStrategy(p, o, full);
+  const [L, H] = spanRows(p, full);
+  const path = assetPath(c, r.trades, L, H, money.budget).v;
+  const assetsAt = (i: number) => (i < L ? money.budget : path[i - L]);
+  return years.map((y) => {
+    const span = rangeSpan(p, y), [lo, hi] = spanRows(p, span);
+    if (lo < L || c.time[lo] > span.to || c.time[hi] < span.from) return benchStats(p, oSet, span, money);
+    const mark = lo > 0 ? c.close[lo - 1] : c.close[lo];     // carried lots and kept shares: their value at the year's start
+    const capDelta = new Float64Array(hi - lo + 2);
+    const add = (from: number, to: number, v: number) => { if (from > to) return; capDelta[from - lo] += v; capDelta[to - lo + 1] -= v; };
+    let unreal = 0, holding = 0, held = 0;
+    for (const t of r.trades) {
+      if (t.entry > hi) continue;
+      const exit = t.reason === "open" ? Infinity : t.exit;
+      if (exit >= lo) {                                  // the lot is held during the year
+        const basis = t.entry < lo ? mark : t.entry_price;
+        add(Math.max(t.entry, lo), Math.min(exit, hi), basis * t.qty);
+        if (exit > hi) { unreal += (c.close[hi] - basis) * t.qty; holding += c.close[hi] * t.qty; held++; }
+      }
+      if (t.kept && t.reason !== "open" && t.exit <= hi) {   // shares kept by a partial sell, held to the end
+        const carried = t.exit < lo, basis = carried ? mark : (t.kept_basis ?? t.entry_price);
+        add(carried ? lo : t.exit + 1, hi, carried ? mark * t.kept : (t.kept_capital ?? 0));
+        unreal += (c.close[hi] - basis) * t.kept; holding += c.close[hi] * t.kept; held++;
+      }
+    }
+    let cap = 0, capSum = 0, capPeak = 0;
+    for (let i = 0; i <= hi - lo; i++) { cap += capDelta[i]; capSum += cap; capPeak = Math.max(capPeak, cap); }
+    const start = assetsAt(lo - 1), end = assetsAt(hi), profit = end - start, avgCap = capSum / (hi - lo + 1);
+    const on = (v: number) => (avgCap > 0 ? v / avgCap : null);
+    const ys = r.years.find((x) => x.year === String(y))?.s ?? null;
+    const judged = ys?.judged ?? { won: 0, lost: 0, pending: 0 };
+    const bought = r.trades.filter((t) => t.entry >= lo && t.entry <= hi).length;
+    const sold = r.trades.filter((t) => t.reason !== "open" && t.exit >= lo && t.exit <= hi).length;
+    return {
+      start: c.date[lo], end: c.date[hi], k: hi - lo + 1, clipped: span.from < c.time[0],
+      yield: on(profit), yieldSold: on(profit - unreal), yieldHeld: on(unreal), avgCapital: avgCap,
+      // "assets - profit" (what the page divides by for "on budget") is the assets at the year's start
+      assets: end, profit, holding, cash: Math.abs(end - holding) < 0.005 ? 0 : end - holding,
+      buys: bought, sold, held,
+      winRate: judged.won + judged.lost ? judged.won / (judged.won + judged.lost) : null, ...judged,
+      avg: ys && ys.trades ? ys.avg : null, avgBars: ys && ys.trades ? ys.avg_bars : null,
+      capital: capPeak, roi: capPeak > 0 ? profit / capPeak : null,
+      edge: ys && ys.trades && ys.base ? ys.avg - ys.base.avg : null,
+      hold: c.close[hi] / mark - 1,
+      verdict: { ok: false, label: "" },
+    };
+  });
 }

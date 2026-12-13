@@ -1,11 +1,11 @@
 /**
  * Optimization results: the checked cards' levels and the exits searched together, ranked by ROI on capital used over
- * the last PICK_YEARS years up to the chart's end. Apply loads a combination into the backtest.
+ * the PICK_YEARS full years before the chart's end year (pickRange). Apply loads a combination into the backtest.
  */
 import { useState } from "react";
 import { COND_KEYS, convSetLabel, macdSetLabel, type StrategyOptions } from "../../strategy/custom";
 import {
-  exitsGrid, MIN_BUYS, OPT_STOPS, PICK_YEARS, sameSearched, searchedOf, STAGE_KEEP, LONG_KEEP,
+  exitsGrid, MIN_BUYS, OPT_HOLDS, pickText, sameSearched, searchedOf, STAGE_KEEP, LONG_KEEP,
   type Candidate, type OptimalResult, type Score,
 } from "../../strategy/optimize";
 import { cls, sp, usd } from "./ui";
@@ -95,13 +95,12 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
     <div className="op-box" id="optimal">
       <div className="op-head">
         <b>Optimization · {r.long ? "long term" : "max profit"}</b>
-        <span className="op-meta">entry conditions, their levels and {exitsGrid(r.long).length} exits searched together · {r.tried.toLocaleString()} simulations · {(r.ms / 1000).toFixed(1)} s</span>
+        <span className="op-meta">the checked cards' levels{r.long ? "" : ` and ${exitsGrid(o, false).length} max holds`} searched · take profit and stop kept · {r.tried.toLocaleString()} simulations · {(r.ms / 1000).toFixed(1)} s</span>
         <button className="link op-close" onClick={onClose} aria-label="Close the optimization">Close ✕</button>
       </div>
       <p className="op-note">
         Goal: the highest <b>ROI on capital used</b> (total profit, sold + still held, / the most money tied up at once);
-        ties go to the higher total profit. Judged on <b>{r.range.start} → {r.range.end}</b> ({r.short ? `all the loaded history - less than ${PICK_YEARS} years`
-          : `the last ${PICK_YEARS} years up to the chart's end`}, {r.range.k.toLocaleString()} K lines), whatever range the chart shows.
+        ties go to the higher total profit. Judged on <b>{r.range.start} → {r.range.end}</b> ({pickText(r)}, {r.range.k.toLocaleString()} K lines), whatever range the chart shows.
       </p>
       {stale && <div className="ml-check warn">A kept setting or the chart's date range changed since this search: press Optimization again.</div>}
 
@@ -150,14 +149,14 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
         How it searches: the cards checked and how they combine stay as you set them (no card is turned on or off). 1. each
         checked card's levels in turn, keeping the best {r.long ? LONG_KEEP : STAGE_KEEP} at each step, twice over; 2. for those {r.long ? LONG_KEEP : STAGE_KEEP} entries,
         {r.long
-          ? <> every stop ({OPT_STOPS.map((s) => (s === null ? "none" : `${s} ATR`)).join(" / ")}) with no take profit and max hold
-            indefinite (long term: a lot is sold only by its stop; with no stop it is held to the end).</>
-          : <> every take profit (always one: +1 to +10 ATR) × stop × max hold.</>} Ranked: by ROI on capital used (ties: total profit);
+          ? <> max hold indefinite (long term: a lot is sold only by your take profit or stop, or held).</>
+          : <> every max hold ({OPT_HOLDS.map((h) => (h === null ? "indefinite" : `${h} K`)).join(" / ")}).</>} Your take profit
+        and stop are never changed. Ranked: by ROI on capital used (ties: total profit);
         fewer than {MIN_BUYS} buys are ranked last. Kept as you set them: buy at,
         the size of each buy, max lots held and the selling order. Average return counts every buy: sold at its sell, still
-        held at the period's last close. The period starts with nothing held. No period is held back: the best of this many
-        combinations is chosen on these same K lines, so it always looks at least as good as yours here - that is no promise
-        for the years ahead. Without trading costs; past results on one symbol, not advice.
+        held at the period's last close. The period starts with nothing held. The best of this many combinations is chosen on
+        these same K lines (only the current year is left out), so it always looks at least as good as yours here - that is
+        no promise for the years ahead. Without trading costs; past results on one symbol, not advice.
       </p>
     </div>
   );
