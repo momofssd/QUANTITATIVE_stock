@@ -7,7 +7,7 @@ export const COLORS = {
   upVol: "rgba(54,135,39,0.42)", downVol: "rgba(200,16,46,0.38)",
   line: "#2b6c1f",
   sma1: "#f39c12", sma2: "#2a6ebb", sma3: "#8e44ad",
-  ema1: "#16a085", ema2: "#c0392b", bb: "#0097a7", bbFill: "rgba(0, 151, 167, 0.10)", vwap: "#e84393",
+  ema1: "#16a085", ema2: "#c0392b", ema3: "#5d6d7e", bb: "#0097a7", bbFill: "rgba(0, 151, 167, 0.10)", vwap: "#e84393",
   vix: "#ffb6c1", // light pink, over the candles on its own scale
   vixText: "#d6597f", // the VIX legend label (light pink is too pale for text)
   prevClose: "#7a7a7a", // intraday: the previous trading day's close
@@ -34,6 +34,7 @@ export const OVERLAYS: OverlayDef[] = [
   { key: "sma3", col: "sma3", label: (p) => `SMA${p.sma[2]}`, color: COLORS.sma3 },
   { key: "ema1", col: "ema1", label: (p) => `EMA${p.ema[0]}`, color: COLORS.ema1 },
   { key: "ema2", col: "ema2", label: (p) => `EMA${p.ema[1]}`, color: COLORS.ema2 },
+  { key: "ema3", col: "ema3", label: (p) => `EMA${p.ema[2] ?? ""}`, color: COLORS.ema3 },
   // Bollinger: bold solid bands + dashed middle; the area between them is shaded (bandSeries.ts).
   { key: "bb", col: "bb_upper", label: (p) => `BB${p.bb_len} Up`, color: COLORS.bb, width: 2 },
   { key: "bb", col: "bb_mid", label: () => "Mid", color: COLORS.bb, style: 2 },

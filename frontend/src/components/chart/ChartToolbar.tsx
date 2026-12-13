@@ -92,6 +92,11 @@ export function ChartToolbar({ s, onDateError, draw }: { s: ChartSettings; onDat
         )}
       </label>
 
+      <label className="check" title="Volume profile of the K lines on screen up to the current one (the bars on the right: shares traded at each price). V1 / V2 / V3 = the three biggest high-volume prices below the current close, nearest first; % = share of the volume traded there; POC = the most traded price. Click a past K line to see it as of then (click again or Esc: back to the latest). A drawing only: the strategy does not use it">
+        <input type="checkbox" checked={s.volProfile} onChange={(e) => s.actions.setVolProfile(e.target.checked)} />
+        Volume profile
+      </label>
+
       {draw && (
         <div className="fib-draw" role="group" aria-label="Draw Fibonacci">
           <span>Draw Fib</span>

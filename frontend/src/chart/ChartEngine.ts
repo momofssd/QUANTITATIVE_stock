@@ -29,6 +29,7 @@ import { bucketFor, inRegularSession } from "./buckets";
 import { buildLegend, buildRangeChange, type LegendModel, type RangeChange } from "./legend";
 import { BandFillSeries } from "./bandSeries";
 import { previousClose, SessionMarks, sessionLayout } from "./sessions";
+import { MIN_BARS, profileLevels, ProfileMarks, type SupportDrawing } from "./support";
 import { COLORS, FONT_FAMILY, OVERLAYS, type OverlayDef } from "./theme";
 
 export type ChartType = "candles" | "bars" | "line";
@@ -133,6 +134,16 @@ export class ChartEngine {
   private markers: ChartMarker[] = [];
   private segments: ChartSegment[] = [];
   private segmentSeries: AnySeries[] = [];
+  /** Volume profile (toolbar): its bars along the price pane's right edge (on the price series) and its V1 / V2 / V3
+   *  lines (a reused set of series), as of the current K line */
+  private readonly profileMarks = new ProfileMarks();
+  private profileOn = false;
+  /** a past K line clicked as the current one (its time); null = the latest */
+  private supportAnchor: number | null = null;
+  private supportPool: AnySeries[] = [];
+  private supportRaf = 0;
+  /** the page events this engine listens to */
+  private readonly listeners = new AbortController();
   /** marks on the MACD pane (the strategy's MACD condition: its entries) */
   private macdMarkers: ChartMarker[] = [];
   /** the strategy's standardised MACD gap: while set, the MACD pane shows it (and its entry threshold) instead of the
@@ -272,15 +283,19 @@ export class ChartEngine {
     // drawing points come from the page's click events: the library drops a quick second click a few px away (neither
     // a click nor a double-click). A drag (panning the chart) is not a click.
     let down: [number, number] | null = null;
-    els.main.addEventListener("mousedown", (e) => { down = [e.clientX, e.clientY]; }, true);   // capture: before the library
+    const signal = this.listeners.signal;   // removed by dispose (the element can outlive this engine)
+    els.main.addEventListener("mousedown", (e) => { down = [e.clientX, e.clientY]; }, { capture: true, signal });   // capture: before the library
+    // a click on a K line (not drawing): it becomes the current K line of the support levels
     els.main.addEventListener("click", (e) => {
-      if (!this.drawKind || !down || Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 5) return;
+      if ((!this.drawKind && !this.supportActive) || !down || Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 5) return;
       const r = els.main.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
       if (x < 0 || x > r.width - this.main.priceScale("right").width()) return;   // the price axis
       const logical = this.main.timeScale().coordinateToLogical(x);
       if (logical === null) return;
-      this.drawClick({ point: { x, y }, logical } as unknown as MouseEventParams);
-    }, true);
+      if (this.drawKind) this.drawClick({ point: { x, y }, logical } as unknown as MouseEventParams);
+      else if ((e.target as HTMLElement).tagName === "CANVAS") this.pickSupportAnchor(Math.round(logical));   // not the legend's buttons
+    }, { capture: true, signal });
+    window.addEventListener("keydown", this.onKey, { signal });
   }
 
   /** Draw a Fibonacci by two clicks on the price pane (null = stop). The lines follow the mouse after the first. */
@@ -382,22 +397,32 @@ export class ChartEngine {
       }));
     }
     el.style.display = "block";
-    // beside the mouse, flipped to stay inside the chart
-    const pad = 14, w = el.offsetWidth, h = el.offsetHeight;
-    const x = at.x + pad + w > host.clientWidth ? at.x - pad - w : at.x + pad;
-    const y = at.y + pad + h > host.clientHeight ? at.y - pad - h : at.y + pad;
-    el.style.left = `${Math.max(0, x)}px`;
-    el.style.top = `${Math.max(0, y)}px`;
+    // beside the mouse, flipped to stay inside the chart; too tall for either side: moved up or down until it fits
+    const pad = 14, w = el.offsetWidth, h = el.offsetHeight, W = host.clientWidth, H = host.clientHeight;
+    const x = at.x + pad + w > W ? at.x - pad - w : at.x + pad;
+    const y = at.y + pad + h <= H ? at.y + pad : at.y - pad - h;
+    el.style.left = `${Math.max(0, Math.min(x, W - w))}px`;
+    el.style.top = `${Math.max(0, Math.min(y, H - h))}px`;
   }
 
+  /** Esc: the support levels back to the latest K line */
+  private readonly onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && this.supportAnchor !== null && !this.drawKind) { this.supportAnchor = null; this.scheduleSupport(); }
+  };
+
   dispose(): void {
+    this.listeners.abort();
+    cancelAnimationFrame(this.supportRaf);
     this.tipEl.remove();
     this.charts.forEach((c) => c.remove());
   }
 
   // ---------------------------------------------------------------- setup
   private createPriceSeries(): void {
-    if (this.priceSeries) this.main.removeSeries(this.priceSeries);
+    if (this.priceSeries) {
+      this.priceSeries.detachPrimitive(this.profileMarks);
+      this.main.removeSeries(this.priceSeries);
+    }
     const common = {
       priceLineVisible: true, priceLineWidth: 1 as const, priceLineStyle: 2 as const, autoscaleInfoProvider: this.autoscale,
     };
@@ -411,6 +436,7 @@ export class ChartEngine {
         wickUpColor: COLORS.up, wickDownColor: COLORS.down,
       });
     }
+    this.priceSeries.attachPrimitive(this.profileMarks);
     this.applyPriceMargins();
     this.applyMarkers();
     this.prevCloseLine = null;      // its line went with the old series
@@ -447,6 +473,71 @@ export class ChartEngine {
   setSegments(segments: ChartSegment[]): void {
     this.segments = segments;
     this.applySegments();
+  }
+
+  /** The volume profile and its levels (the toolbar's Volume profile). */
+  setVolumeProfile(on: boolean): void {
+    this.profileOn = on;
+    if (!on) this.supportAnchor = null;
+    this.scheduleSupport();
+  }
+
+  private get supportActive(): boolean { return this.profileOn; }
+
+  /** Make K line `i` the current one for the volume profile (the latest, or the one already picked: back to the latest). */
+  private pickSupportAnchor(i: number): void {
+    const t = this.data?.time;
+    if (!t?.length) return;
+    const time = t[Math.max(0, Math.min(t.length - 1, i))];
+    this.supportAnchor = time === t[t.length - 1] || time === this.supportAnchor ? null : time;
+    this.scheduleSupport();
+  }
+
+  /** Recomputed once a frame at most (scrolling and zooming move the visible range many times a second). */
+  private scheduleSupport(): void {
+    if (this.supportRaf) return;
+    this.supportRaf = requestAnimationFrame(() => { this.supportRaf = 0; this.applySupport(); });
+  }
+
+  /** The volume profile of the K lines from the left edge of the view to the current K line (at least MIN_BARS) and
+   *  its levels below that K line's close, drawn from the profile's first K line on to the latest. */
+  private applySupport(): void {
+    const d = this.data, n = d?.time.length ?? 0;
+    type Line = { t1: number; price: number; color: string; title: string };
+    const lines: Line[] = [];
+    let drawing: SupportDrawing | null = null;
+    if (this.supportActive && d && n) {
+      let to = this.supportAnchor === null ? n - 1 : this.timeIndex.get(this.supportAnchor);
+      if (to === undefined) { this.supportAnchor = null; to = n - 1; }
+      const vis = this.main.timeScale().getVisibleLogicalRange();
+      const left = vis ? Math.max(0, Math.ceil(vis.from)) : 0;
+      const from = Math.max(0, Math.min(left, to - MIN_BARS + 1));
+      const vp = this.profileOn ? profileLevels(d, from, to) : null;
+      for (const lv of vp?.levels ?? []) {
+        lines.push({ t1: d.time[vp!.profile.from], price: lv.price, color: lv.color, title: `${lv.name}${lv.poc ? " · POC" : ""} · ${(lv.share * 100).toFixed(1)}%` });
+      }
+      drawing = {
+        profile: vp?.profile ?? null, levels: vp?.levels ?? [],
+        anchor: this.supportAnchor === null ? null
+          : { at: to, label: `Volume profile as of ${barTime(d.time[to], !!this.meta?.intraday)} · click it again or Esc: latest` },
+      };
+    }
+    this.profileMarks.setData(drawing);
+    try {
+      while (this.supportPool.length < lines.length) {
+        this.supportPool.push(this.main.addLineSeries({
+          lineWidth: 2, lineStyle: 2, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null,
+        }));
+      }
+      const precision = d && n && d.close[n - 1] < 1 ? 4 : 2;
+      this.supportPool.forEach((s, k) => {
+        const g = lines[k];
+        if (!g || !d) { s.setData([]); s.applyOptions({ lastValueVisible: false, title: "" }); return; }
+        s.applyOptions({ color: g.color, lastValueVisible: true, title: g.title, priceFormat: { type: "price", precision, minMove: 1 / 10 ** precision } });
+        const t2 = d.time[n - 1];
+        s.setData(g.t1 < t2 ? [{ time: g.t1 as Time, value: g.price }, { time: t2 as Time, value: g.price }] : []);
+      });
+    } catch (e) { console.error("chart support:", e); }   // an overlay must never break the chart
   }
 
   private applySegments(): void {
@@ -585,6 +676,7 @@ export class ChartEngine {
     // Scrolled past the oldest bar (blank space on the left) -> ask for older data.
     this.main.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       if (range && range.from < -2 && this.data) this.cb.onNeedOlder();
+      if (this.supportActive) this.scheduleSupport();   // they cover the K lines on screen
     });
 
     let syncing = false;
@@ -691,6 +783,8 @@ export class ChartEngine {
       last: payload.range_last };
     this.ticked = false;
     this.timeIndex = new Map((cols?.time ?? []).map((t, i) => [t, i]));
+    if (!sameKey) this.supportAnchor = null;      // another symbol / interval: back to its latest K line
+    this.scheduleSupport();
 
     if (!cols || !n) {
       this.seriesPlan().forEach(([s]) => s.setData([]));
@@ -765,6 +859,7 @@ export class ChartEngine {
       this.seriesPlan().forEach(([s, kind]) => s.update(this.point(i, kind)));
     }
     if (this.hoverTime === undefined) this.emitLegend();
+    if (this.supportActive && this.supportAnchor === null) this.scheduleSupport();   // the current K line moved
     this.ticked = true;
     this.emitRange();
     this.drawTip();

@@ -2,12 +2,13 @@
 import type { Timeframe } from "../types/api";
 
 export type IndicatorKey =
-  | "sma1" | "sma2" | "sma3" | "ema1" | "ema2" | "bb" | "vwap" | "vix" | "volume" | "rsi" | "macd";
+  | "sma1" | "sma2" | "sma3" | "ema1" | "ema2" | "ema3" | "bb" | "vwap" | "vix" | "volume" | "rsi" | "macd";
 
 /** Lengths in bars. bb = [length, multiplier]. */
 export interface IndicatorParams {
   sma: [number, number, number];
-  ema: [number, number];
+  /** two EMA lengths (a third only while the MA merge breakout card draws its lines) */
+  ema: [number, number] | [number, number, number];
   bb: [number, number];
   rsi: number;
   macd: [number, number, number];

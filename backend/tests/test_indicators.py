@@ -56,3 +56,10 @@ def test_parse_params_defaults_and_custom():
     assert parse_params(None, None, None, None, None) == IndicatorParams()
     p = parse_params("9,20,50", "9,21", "20,2.5", "7", "5,35,5")
     assert p.sma == (9, 20, 50) and p.bb_mult == 2.5 and p.rsi == 7 and p.macd == (5, 35, 5)
+
+
+def test_three_ema_lengths_give_a_third_ema_column():
+    p = parse_params(None, "5,10,20", None, None, None)
+    assert p.ema == (5, 10, 20)
+    assert {"ema1", "ema2", "ema3"} <= set(compute_all(frame(), intraday=False, p=p).columns)
+    assert "ema3" not in compute_all(frame(), intraday=False, p=parse_params(None, "12,26", None, None, None)).columns

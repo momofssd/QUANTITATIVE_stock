@@ -16,7 +16,7 @@ function levelText(k: CondKey, lv: Partial<StrategyOptions>): string {
   if (k === "bb") return `${lv.bbK} SD (${lv.bbPrice})`;
   if (k === "rsi") return `≤ ${lv.rsiLevel}`;
   if (k === "macd") return `${macdSetLabel(lv.macdSet!)} P${lv.macdPct}`;
-  if (k === "dd") return `P${lv.offHighPct}`;
+  if (k === "conv") return `${lv.convMas!.join("/")}${lv.convRise ? ", rising" : ""}, ${lv.convRsi! >= 100 ? "no RSI limit" : `RSI ≤ ${lv.convRsi}`}`;
   return `+${lv.vixRise}% vs ${lv.vixDays} K`;
 }
 

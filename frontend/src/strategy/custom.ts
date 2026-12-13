@@ -14,21 +14,25 @@
  *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above the average of the previous vixDays K
  *        lines' VIX (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
  *        which only covers the recent past - older K lines have no VIX and never meet the condition)
- *   dd   off the high: how far the close is below the highest high of the last 250 K lines (t included; about a year
- *        of daily K lines), in %, reaches the offHighPct percentile (70-90) of that reading on every K line before t
- *        in the loaded history (those with a full 250-K-line window; at least OFF_HIGH_MIN of them) - deep for this
- *        ticker by its own past, known at t's close
+ *   conv MA bullish alignment cross: two or three moving averages of the close (convMas, of 5 / 10 / 20 / 50 / 60 /
+ *        200, default 5 / 10; convMa EMA or SMA, default SMA) line up bullishly - each shorter one above the next
+ *        longer one - on this K line and did not on the one before (the cross into alignment); with convRise every
+ *        line also rising (default on), and RSI (14) on this K line at or below convRsi (45 - 65, or off; default 65).
+ *        While it is checked the chart draws the lines.
+ *        (SMA 5 / 10 picked by the user 2026-12-12. RSI on the cross K line is mostly 54 - 64; on 61 tickers the win
+ *        rate was about the same at every level, so a lower limit only cut buys: alone, by half, 44.8 / 42.7% ROI at
+ *        ≤ 50, 78.6 / 89.7% at ≤ 65, 94.9 / 96.0% off. Plain EMA crosses were about random.)
  * Combine: "all" = every chosen condition held at some K line of the last `window` K lines (1 = the same K line) and
  * at least one of them at t itself (so a signal fires when the set completes); "any" = at least one holds at t.
  */
-import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr as atrF, lowerBand, MACD_SETS, macdOf, percentileOf, rsi as rsiF, type Macd, type MacdSet, type StrategyInput } from "./indicators";
+import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr as atrF, ema as emaF, lowerBand, MACD_SETS, macdOf, rsi as rsiF, sma as smaF, type Macd, type MacdSet, type StrategyInput } from "./indicators";
 
 export { MACD_SETS, type MacdSet };
 
 import { salesOf, sellRank, sellsFirst, stats, simulate, type Bars, type BtStats, type ExitReason, type Series, type TradeCore } from "./simulate";
 
-export type CondKey = "bb" | "rsi" | "macd" | "vix" | "dd";
-export const COND_KEYS: CondKey[] = ["bb", "rsi", "macd", "vix", "dd"];
+export type CondKey = "bb" | "rsi" | "macd" | "vix" | "conv";
+export const COND_KEYS: CondKey[] = ["bb", "rsi", "macd", "vix", "conv"];
 /** the adaptive MACD's choices: the MACD, and the percentile of the history its gap must reach */
 export const MACD_SET_KEYS = Object.keys(MACD_SETS) as MacdSet[];
 export const MACD_PCTS = [80, 85, 90, 95];
@@ -40,11 +44,15 @@ export type BbK = 2 | 2.5 | 3;
 export const BB_KS: BbK[] = [2, 2.5, 3];
 /** the RSI levels offered */
 export const RSI_LEVELS = [15, 20, 25, 30, 35, 40];
-/** off the high: % below the highest high offered, and the K lines that high covers */
-export const HIGH_LOOKBACK = 250;
-/** off the high: the percentiles offered of the history's readings, and the least earlier readings a threshold needs */
-export const OFF_HIGH_PCTS = [70, 75, 80, 85, 90];
-export const OFF_HIGH_MIN = 252;
+/** MA bullish alignment: the RSI levels it offers for the cross K line (100 = off; RSI there is mostly 54 - 64, as the
+ *  price has been rising) and the lengths it can pick two or three of */
+export const CONV_RSIS = [45, 50, 55, 60, 65, 100];
+export const MA_LENS = [5, 10, 20, 50, 60, 200];
+/** how many lines may be picked (alignment needs two; the chart draws up to three of a type) */
+export const CONV_LINES_MIN = 2, CONV_LINES_MAX = 3;
+export type MaType = "ema" | "sma";
+/** a moving average of the close, as the chart draws it (EMA: pandas ewm span, adjust off; SMA: simple) */
+export const maOf = (x: number[], n: number, type: MaType) => (type === "ema" ? emaF(x, n) : smaF(x, n));
 
 export interface StrategyOptions {
   conds: Record<CondKey, boolean>;
@@ -61,9 +69,12 @@ export interface StrategyOptions {
   /** adaptive MACD: which MACD, and the percentile (80-95) of the history's positive gaps a bullish gap must reach */
   macdSet: MacdSet;
   macdPct: number;
-  /** off the high: the % the close is below the highest high of the last HIGH_LOOKBACK K lines must reach this
-   *  percentile (70-90) of that % on every K line before */
-  offHighPct: number;
+  /** MA bullish alignment: the lines (MA_LENS, shortest first) and their type; every line rising too (convRise); the
+   *  RSI (14) of the cross K line at or below convRsi (CONV_RSIS; 100 = off) */
+  convMas: number[];
+  convMa: MaType;
+  convRise: boolean;
+  convRsi: number;
   /** take profit at close + target x ATR */
   target: number | null;     // null = indefinite: only the stop / max hold sells
   /** time exit: the close of the hold-th K line after the signal */
@@ -104,8 +115,8 @@ export interface StrategyOptions {
 }
 
 /** Stronger reading: one step per condition - BB: 0.5 ATR further below the band, RSI: 5 points lower, MACD: gap z 0.5
- *  further past its threshold, VIX: a rise 10 percentage points larger, off the high: 5 % further below it. */
-export const STRONGER_STEP: Record<CondKey, number> = { bb: 0.5, rsi: 5, macd: 0.5, vix: 10, dd: 5 };
+ *  further past its threshold, VIX: a rise 10 percentage points larger. */
+export const STRONGER_STEP: Record<CondKey, number> = { bb: 0.5, rsi: 5, macd: 0.5, vix: 10, conv: 5 };
 /** stronger reading: K lines in a row with no checked condition met that reset it */
 export const STRONGER_QUIET = 10;
 /** the step sizes offered (times STRONGER_STEP) */
@@ -114,8 +125,7 @@ export const STRONGER_SCALES = [0.5, 1, 2];
 export const strongerText = (k: CondKey, x: number) => {
   const v = STRONGER_STEP[k] * x, n = Number.isInteger(v) ? String(v) : v.toFixed(v * 10 % 1 ? 2 : 1);
   return k === "bb" ? `${n} ATR further below the band` : k === "rsi" ? `RSI ${n} points lower`
-    : k === "macd" ? `MACD gap z ${n} lower` : k === "vix" ? `VIX rise ${n} points larger`
-    : `${n}% further below the high`;
+    : k === "macd" ? `MACD gap z ${n} lower` : k === "conv" ? `RSI ${n} points lower` : `VIX rise ${n} points larger`;
 };
 
 /** Shares one buy gets at `price`. */
@@ -126,8 +136,8 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
   (o.sizeBy === "dollars" ? `$${o.dollars.toLocaleString("en-US")}` : `${o.shares.toLocaleString("en-US")} share${o.shares === 1 ? "" : "s"}`);
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
-  conds: { bb: true, rsi: true, macd: true, vix: true, dd: true }, combine: "any", window: 1,
-  bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, offHighPct: 85,
+  conds: { bb: true, rsi: true, macd: true, vix: true, conv: true }, combine: "any", window: 1,
+  bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, convRsi: 65, convMas: [5, 10], convMa: "sma", convRise: true,
   macdSet: "7-21-5", macdPct: 95, target: 3.5, hold: null, entry: "close", stop: 6,
   maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false,
   sizeByWin: true, stronger: 0.5,
@@ -135,10 +145,10 @@ export const DEFAULT_STRATEGY: StrategyOptions = {
 
 export const COND_LABEL: Record<CondKey, string> = {
   bb: "Breaks the lower Bollinger band", rsi: "RSI reaches the level", macd: "MACD bearish gap",
-  vix: "VIX jumps", dd: "Off the high",
+  vix: "VIX jumps", conv: "MA bullish alignment",
 };
 
-export const COND_SHORT: Record<CondKey, string> = { bb: "BB", rsi: "RSI", macd: "MACD", vix: "VIX", dd: "Off high" };
+export const COND_SHORT: Record<CondKey, string> = { bb: "BB", rsi: "RSI", macd: "MACD", vix: "VIX", conv: "MA align" };
 
 const BB_LEN = 20, WARM = 30;
 
@@ -162,41 +172,9 @@ export interface Prepared {
   /** each MACD over the whole loaded data (index = data index; chart row r is data index start + r): the adaptive
    *  MACD's history and state run from the first K line */
   macd: { sets: Record<MacdSet, Macd> };
-  /** per chart row: % the close is below the highest high of the last HIGH_LOOKBACK K lines (that one included) */
-  offHigh: number[];
-  /** per percentile (OFF_HIGH_PCTS), per chart row: the off-the-high % it must reach - that percentile of the readings
-   *  of every data K line before it (NaN: fewer than OFF_HIGH_MIN) */
-  offHighThr: Record<number, number[]>;
+  /** each moving average of the close (MA_LENS, EMA and SMA) over the whole loaded data (index = data index) */
+  ma: Record<MaType, Record<number, number[]>>;
   scanned: number;
-}
-
-/** Per K line i and percentile q (of qs): the q-th percentile of the readings (off) of every K line before i that has
- *  a full window (index >= from); NaN while fewer than min of them. Known at i's close: i itself is not used. */
-export function expandingPercentiles(off: number[], qs: number[], from = HIGH_LOOKBACK - 1, min = OFF_HIGH_MIN): Record<number, number[]> {
-  const out: Record<number, number[]> = Object.fromEntries(qs.map((q) => [q, new Array<number>(off.length).fill(NaN)]));
-  const sorted: number[] = [];
-  for (let i = 0; i < off.length; i++) {
-    if (sorted.length >= min) for (const q of qs) out[q][i] = percentileOf(sorted, q);
-    const v = off[i];
-    if (i < from || !Number.isFinite(v)) continue;
-    let lo = 0, hi = sorted.length;
-    while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] <= v) lo = m + 1; else hi = m; }
-    sorted.splice(lo, 0, v);
-  }
-  return out;
-}
-
-/** % each close is below the highest high of the n K lines up to it (fewer at the start). */
-export function offHighOf(high: number[], close: number[], n = HIGH_LOOKBACK): number[] {
-  const out = new Array<number>(close.length).fill(NaN), q: number[] = [];
-  for (let i = 0; i < close.length; i++) {
-    while (q.length && high[q[q.length - 1]] <= high[i]) q.pop();
-    q.push(i);
-    if (q[0] <= i - n) q.shift();
-    const hh = high[q[0]];
-    out[i] = hh > 0 ? (1 - close[i] / hh) * 100 : NaN;
-  }
-  return out;
 }
 
 /** % each VIX value is above the average of the previous n values (NaN when any of them is missing). */
@@ -230,14 +208,12 @@ export function prepare(d: StrategyInput): Prepared {
       close: pick(d.close), atr: pick(A), usable,
     },
     lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R),
-    macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd> }, scanned: rows.length,
+    macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd> },
+    ma: { ema: Object.fromEntries(MA_LENS.map((n) => [n, maOf(d.close, n, "ema")])), sma: Object.fromEntries(MA_LENS.map((n) => [n, maOf(d.close, n, "sma")])) },
+    scanned: rows.length,
     vix: vixCol(d.vix), vixChg: Object.fromEntries(VIX_DAYS.map((n) => [n, vixCol(vixVsAvg(d.vix, n))])) as Record<VixDays, number[]>,
     vixAvailable: rows.length ? rows.filter((i) => Number.isFinite(d.vix?.[i] ?? NaN)).length / rows.length : 0,
     vixSource: d.vix_source ?? "VIX",
-    ...(() => {
-      const oh = offHighOf(d.high, d.close), thr = expandingPercentiles(oh, OFF_HIGH_PCTS);
-      return { offHigh: pick(oh), offHighThr: Object.fromEntries(OFF_HIGH_PCTS.map((q) => [q, pick(thr[q])])) as Record<number, number[]> };
-    })(),
     vixFrom: (() => { const i = rows.find((r) => Number.isFinite(d.vix?.[r] ?? NaN)); return i === undefined ? null : d.date[i]; })(),
   };
 }
@@ -250,7 +226,7 @@ export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<Cond
     rsi: p.rsi[i] <= o.rsiLevel,
     macd: macdRows(p, o).signal[i] === -1,
     vix: p.vixChg[o.vixDays][i] >= o.vixRise,
-    dd: p.offHigh[i] >= p.offHighThr[o.offHighPct][i],
+    conv: convRows(p, o)[i] === 1,
   };
 }
 
@@ -262,15 +238,18 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
     return `${o.bbPrice} ${Math.abs(d).toFixed(2)} ATR ${d >= 0 ? "above" : "below"} the band (20, ${o.bbK})`;
   }
   if (k === "rsi") return `${p.rsi[i].toFixed(1)} (level ${o.rsiLevel})`;
-  if (k === "dd") {
-    const thr = p.offHighThr[o.offHighPct][i];
-    return `${p.offHigh[i].toFixed(1)}% below the ${HIGH_LOOKBACK}-K-line high · ${Number.isFinite(thr)
-      ? `needs ${thr.toFixed(1)}% or more (P${o.offHighPct} of the K lines before)` : `not enough history (${OFF_HIGH_MIN} K lines with a full ${HIGH_LOOKBACK}-K-line window needed)`}`;
-  }
   if (k === "vix") {
     const v = p.vix[i], ch = p.vixChg[o.vixDays][i];
     if (!Number.isFinite(v)) return "no VIX data";
     return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} vs the average of the previous ${o.vixDays === 1 ? "K line" : `${o.vixDays} K lines`} (≥ ${o.vixRise}%)`;
+  }
+  if (k === "conv") {
+    const st = convState(p, o), d = p.start + i, lines = o.convMas.map((k) => p.ma[o.convMa][k]), ty = o.convMa.toUpperCase();
+    if (!lines.every((v) => Number.isFinite(v[d]))) return `${ty} ${o.convMas.join(" / ")}: not enough data yet`;
+    const vals = o.convMas.map((k, j) => `${ty}${k} ${lines[j][d].toFixed(2)}`).join(", ");
+    const q = convAt(lines, d), rsiTxt = o.convRsi >= 100 ? "" : ` · RSI ${p.rsi[i].toFixed(1)} (needs ≤ ${o.convRsi})`;
+    const state = !q.aligned ? "not lined up bullishly" : st.aligned[i - 1] ? "lined up bullishly (since an earlier K line: no new cross)" : "crossed into bullish alignment on this K line";
+    return `${vals}: ${state}${o.convRise ? ` · ${q.rising ? "all rising" : "not all rising (needed)"}` : ""}${rsiTxt}${st.fires[i] ? " · entry on this K line" : ""}`;
   }
   const m = macdRows(p, o), d = p.start + i, ad = m.adaptive;
   const z = ad.z[d], thr = ad.bearThr[d], h = p.macd.sets[o.macdSet].hist[d];
@@ -280,6 +259,45 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
   return `${macdSetLabel(o.macdSet)} ${m.state[i] < 0 ? "bearish" : m.state[i] > 0 ? "bullish" : "neutral"} · ${side}, gap z ${Number.isFinite(z) ? z.toFixed(2) : "—"}`
     + ` (entry needs signal above and z ≤ ${Number.isFinite(thr) ? (-thr).toFixed(2) : "— (not enough history)"}, P${o.macdPct}) · ${last}`;
 }
+
+/** The lines at data index d (each line's values, shortest first): lined up bullishly (each above the next longer one)
+ *  and every one rising. */
+export function convAt(lines: ArrayLike<number>[], d: number): { aligned: boolean; rising: boolean } {
+  let aligned = true, rising = true;
+  lines.forEach((v, k) => {
+    if (!(v[d] > v[d - 1])) rising = false;
+    if (!Number.isFinite(v[d]) || (k > 0 && !(lines[k - 1][d] > v[d]))) aligned = false;
+  });
+  return { aligned, rising };
+}
+/** Whether the alignment cross buys: lined up now and not before, rising if asked, RSI at or below the level if asked. Shared by the
+ *  backtest and the hover so both judge alike. */
+export const convBuys = (o: Pick<StrategyOptions, "convRise" | "convRsi">, now: { aligned: boolean; rising: boolean }, before: boolean, rsi: number) =>
+  now.aligned && !before && (!o.convRise || now.rising) && (o.convRsi >= 100 || rsi <= o.convRsi);
+
+/** MA bullish alignment per chart row: aligned (the lines lined up bullishly) and fires (1 where it buys). (Computed
+ *  once per history and setting.) */
+export interface ConvState { aligned: Uint8Array; fires: Int8Array }
+const convCache = new WeakMap<Prepared, Map<string, ConvState>>();
+type ConvOpts = Pick<StrategyOptions, "convMas" | "convMa" | "convRise" | "convRsi">;
+export function convState(p: Prepared, o: ConvOpts): ConvState {
+  const key = `${o.convMa}${o.convMas.join("/")}-${o.convRise}-${o.convRsi}`;
+  let cache = convCache.get(p);
+  if (!cache) { cache = new Map(); convCache.set(p, cache); }
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const c = p.chart, n = c.time.length, lines = o.convMas.map((k) => p.ma[o.convMa][k]);
+  const st: ConvState = { aligned: new Uint8Array(n), fires: new Int8Array(n) };
+  for (let r = 0; r < n; r++) {
+    const d = p.start + r, q = convAt(lines, d), before = convAt(lines, d - 1).aligned;
+    st.aligned[r] = q.aligned ? 1 : 0;
+    if (c.usable[r] && convBuys(o, q, before, p.rsi[r])) st.fires[r] = 1;
+  }
+  cache.set(key, st);
+  return st;
+}
+/** MA bullish alignment per chart row: 1 where it buys (convState.fires). */
+export const convRows = (p: Prepared, o: ConvOpts) => convState(p, o).fires;
 
 /** The adaptive MACD per chart row (state, signals) and over the whole data (z-scored gap, thresholds). */
 export interface MacdRows { state: Int8Array; signal: Int8Array; adaptive: ReturnType<typeof adaptiveMacd> }
@@ -307,14 +325,15 @@ export function depthAt(p: Prepared, o: StrategyOptions, k: CondKey, i: number):
   if (k === "bb") return (p.lower[o.bbK][i] - (o.bbPrice === "low" ? c.low[i] : c.close[i])) / c.atr[i];
   if (k === "rsi") return o.rsiLevel - p.rsi[i];
   if (k === "macd") { const ad = macdRows(p, o).adaptive, d = p.start + i; return -ad.z[d] - ad.bearThr[d]; }
-  if (k === "dd") return p.offHigh[i] - p.offHighThr[o.offHighPct][i];
+  if (k === "conv") return (o.convRsi >= 100 ? 70 : o.convRsi) - p.rsi[i];
   return p.vixChg[o.vixDays][i] - o.vixRise;
 }
 
 /** Stronger reading: each condition's reading (depthAt) at a K line, and whether any checked condition held on it. */
 export interface StrongerGate { depth: (k: CondKey, i: number) => number; active: (i: number) => boolean }
 export const strongerGate = (p: Prepared, o: StrategyOptions, s: Pick<Signals, "chosen" | "at">): StrongerGate => ({
-  depth: (k, i) => depthAt(p, o, k, i), active: (i) => s.chosen.some((k) => s.at[i][k]),
+  depth: (k, i) => depthAt(p, o, k, i),
+  active: (i) => s.chosen.some((k) => s.at[i][k]),
 });
 
 /** Stronger reading: the depth (depthAt) each condition must reach for a buy, the last buy having been on K line
@@ -413,8 +432,6 @@ export interface StrategyResult {
   counts: Record<CondKey, number>;
   /** the lowest RSI (14) in the range and its K line (null: none usable) - shows how close RSI came to the level */
   rsiLow: { value: number; date: string } | null;
-  /** off the high at the range's last K line: its reading and the threshold it was judged against (NaN: none yet) */
-  offHighNow: { value: number; need: number; date: string } | null;
   /** per condition: its K lines in the range judged as entries (see condWins) */
   wins: Record<CondKey, CondWins>;
 }
@@ -815,7 +832,6 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const wins = condWins(c, o, at, lo, hi);
   let rsiLow: StrategyResult["rsiLow"] = null;
   for (let i = lo; i <= hi; i++) if (c.usable[i] && (!rsiLow || p.rsi[i] < rsiLow.value)) rsiLow = { value: p.rsi[i], date: c.date[i] };
-  const offHighNow = hi >= lo ? { value: p.offHigh[hi], need: p.offHighThr[o.offHighPct][hi], date: c.date[hi] } : null;
   const so ={ ...o, mode: "every" as const, sellAll: o.sellOrder === "all" };
   const q = (price: number) => qtyAt(o, price);
 
@@ -852,7 +868,8 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const a = c.atr[last], px = o.bbPrice === "low" ? c.low[last] : c.close[last];
   const condNow: CondNow[] = chosen.map((k) => {
     const near = k === "bb" ? px - p.lower[o.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5
-      : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise : k === "dd" ? p.offHigh[last] >= p.offHighThr[o.offHighPct][last] - 5 : false;
+      : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise
+      : k === "conv" ? (() => { const d = p.start + last, v = o.convMas.map((k) => p.ma[o.convMa][k][d]); return !convState(p, o).aligned[last] && Math.max(...v) - Math.min(...v) <= 0.5 * a && (o.convRsi >= 100 || p.rsi[last] <= o.convRsi + 5); })() : false;
     return { key: k, met: at[last][k], recent: within(k, last), near, now: condValue(p, o, k, last) };
   });
   // stronger reading: a signal on it that was not stronger than the last buy is no buy
@@ -874,7 +891,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const money = moneyOf(c, o, trades, lo, hi);
 
   const range = { start: c.date[lo], end: c.date[hi], k: hi - lo + 1, clipped: !!span && span.from < c.time[0], whole: !span };
-  return { options: o, chosen, signals, skipped, weaker, buys: signals - skipped - weaker, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped - weaker), latest, counts, rsiLow, offHighNow, wins };
+  return { options: o, chosen, signals, skipped, weaker, buys: signals - skipped - weaker, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped - weaker), latest, counts, rsiLow, wins };
 }
 
 function verdictOf(all: BtStats | null, halves: [BtStats | null, BtStats | null], o: StrategyOptions, nChosen: number,

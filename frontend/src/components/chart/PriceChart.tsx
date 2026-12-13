@@ -29,6 +29,8 @@ interface Props {
   markers?: ChartMarker[];
   /** lines on the price pane (the Fibonacci drawings' swings and levels) */
   segments?: ChartSegment[];
+  /** the volume profile of the K lines on screen and its levels; a click on a K line makes it the current one */
+  volProfile?: boolean;
   /** strategy marks on the MACD pane */
   macdMarkers?: ChartMarker[];
   /** the strategy's standardised MACD gap, drawn on the MACD pane instead of the MACD lines */
@@ -45,7 +47,7 @@ const NO_MARKERS: ChartMarker[] = [];
 const NO_SEGMENTS: ChartSegment[] = [];
 
 export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChart(
-  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS, macdZ = null, segments, nowTip = null, drawMode = null, onDrawStart, onDraw }, ref,
+  { bars, chartType, enabled, overlay, rsiLabel, macdLabel, onNeedOlder, onRange, markers = NO_MARKERS, macdMarkers = NO_MARKERS, macdZ = null, segments, volProfile = false, nowTip = null, drawMode = null, onDrawStart, onDraw }, ref,
 ) {
   const mainEl = useRef<HTMLDivElement>(null);
   const rsiEl = useRef<HTMLDivElement>(null);
@@ -83,6 +85,7 @@ export const PriceChart = forwardRef<PriceChartHandle, Props>(function PriceChar
   useEffect(() => engine.current?.setMacdMarkers(macdMarkers), [macdMarkers]);
   useEffect(() => engine.current?.setMacdZ(macdZ), [macdZ]);
   useEffect(() => engine.current?.setSegments(segments ?? NO_SEGMENTS), [segments]);
+  useEffect(() => engine.current?.setVolumeProfile(volProfile), [volProfile]);
 
   useEffect(() => engine.current?.setNowTip(nowTip), [nowTip]);
   useEffect(() => engine.current?.setDrawMode(drawMode), [drawMode]);

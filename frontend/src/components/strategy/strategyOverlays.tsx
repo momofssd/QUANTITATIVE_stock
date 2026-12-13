@@ -80,17 +80,20 @@ function pendingAmount(o: StrategyOptions, pend: NonNullable<StrategyResult["pen
   return out;
 }
 
-/** A buy arrow's tooltip: the K line, each chosen entry condition (✓ = it held / fired) with its value there, what the
- *  buy spent (bold), and how the buy ended. `fired`: the conditions that made the buy. */
+/** A buy arrow's tooltip: the K line, each entry condition that held / fired (✓) with its value there, the checked
+ *  ones that did not on one line (✗, names only - keeps the tooltip short), what the buy spent (bold), and how the buy
+ *  ended. `fired`: the conditions that made the buy. */
 function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], trades: StrategyTrade[]): TipLine[] {
   const o = res.options, c = p.chart;
   const lines: TipLine[] = [`Buy · ${c.date[i]} · close ${price(c.close[i])}`];
   lines.push(o.combine === "all" ? `Entry: all checked conditions${o.window > 1 ? ` within ${o.window} K lines` : ""}` : "Entry: any checked condition");
-  const now = condsAt(p, o, i);
+  const now = condsAt(p, o, i), missed: string[] = [];
   for (const k of res.chosen) {
     const earlier = !now[k] && fired.includes(k);       // "all" with a window: it held on an earlier K line of the window
-    lines.push(`${now[k] || earlier ? "✓" : "✗"} ${COND_LABEL[k]}: ${condValue(p, o, k, i)}${earlier ? ` (held within the last ${o.window} K lines)` : ""}`);
+    if (now[k] || earlier) lines.push(`✓ ${COND_LABEL[k]}: ${condValue(p, o, k, i)}${earlier ? ` (held within the last ${o.window} K lines)` : ""}`);
+    else missed.push(COND_SHORT[k]);
   }
+  if (missed.length) lines.push(`✗ Not met: ${missed.join(" · ")}`);
   for (const t of trades) lines.push(...amountLines(o, t));
   for (const t of trades) {
     lines.push(t.reason === "open"

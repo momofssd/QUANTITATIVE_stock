@@ -72,7 +72,9 @@ export function buildLegend(
   for (const o of OVERLAYS) {
     if (!enabled.has(o.key) || o.legend === false || seen.has(o.col)) continue;
     seen.add(o.col);
-    items.push({ label: o.label(params), value: price(d[o.col][i]), color: o.color });
+    const col = d[o.col as keyof BarColumns] as (number | null)[] | undefined;
+    if (!col) continue;      // a line the server didn't send (e.g. a third EMA not asked for)
+    items.push({ label: o.label(params), value: price(col[i]), color: o.color });
   }
   if (enabled.has("vix") && d.vix) {
     const v = d.vix[i];

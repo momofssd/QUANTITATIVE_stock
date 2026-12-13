@@ -39,6 +39,18 @@ with SPY and QQQ.
   - Each swing is drawn as a solid line with labelled swing points. Its 0% / 100% ends and levels run to the latest
     candle and are named on the price axis (Fib … purple, Ext … orange). A line or point both swings share is drawn
     once, with both names.
+- Volume profile (toolbar checkbox, on by default): support levels from a visible-range volume profile, drawn along
+  the right edge of the price pane. It covers the candles on screen from the left edge to the current candle (at
+  least 20), so scrolling or zooming changes it. The price span is cut into 60 rows and each candle's volume is
+  spread evenly over its low-high range: a long bar = many shares traded at that price.
+  - The current candle is the latest one. Click a past candle to see the profile as it stood then (no candle after it
+    is used): a dashed line marks it ("Volume profile as of …") and the levels run on to the latest candle, so you can
+    see whether they held. Click it again, click the latest candle or press Esc to go back to the latest.
+  - V1 / V2 / V3 (purples) are the three biggest high-volume nodes (a row heavier than the 3 rows each way) among the
+    rows below the current candle's close, nearest first, dashed and named on the price axis; their rows on the
+    profile take the level's colour. "%" = the share of the profile's volume traded at the node (its row and the two
+    beside it), POC = it holds the most traded price. Price near the profile's low leaves fewer levels. A drawing
+    only: the strategy does not use it.
 - Draw your own Fibonacci (toolbar: Draw Fib · Retracement / Extension): click two points on the chart. A preview
   follows the mouse after the first click; a point goes to the candle's high or low when you click within 8 px of it.
   - Retracement: the first point is 100%, the second 0%, with 23.6 / 38.2 / 50 / 61.8 / 78.6% between (draw low →
@@ -63,17 +75,29 @@ a minute on the free plan) is still reached, the server waits for the limit to r
 | RSI reaches the level | RSI (14) on the close is at or below 15 / 20 / 25 / 30 / 35 / 40 |
 | MACD bearish gap | buy into bearish momentum when the MACD gap is relatively large. Choose the MACD (5, 13, 4 · 7, 21, 5 · 8, 21, 5 · 12, 26, 9) and the percentile (80 / 85 / 90 / 95). The gap is the histogram, standardised as a z-score against the mean and standard deviation of the 252 candles before the current one (never the current one); an entry needs the signal line above the MACD line (histogram below 0) with the z-score at or beyond that percentile of those candles' bearish z-scores, and the histogram and MACD line still falling. One buy per bearish stretch; it ends when the MACD line crosses back above the signal line. While the condition is shown, the MACD pane draws the z-score (bars), the entry threshold (dotted) and the entries (arrows) |
 | VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 / 7 candles (default +30% above the 7-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
-| Off the high | how far the close is below the highest high of the last 250 candles (about a year of daily candles), in %, reaches the 70th / 75th / 80th / 85th / 90th percentile (default 85th) of that distance on every earlier candle of the loaded history. Each candle is judged only by the candles before it (at least 252 of them), so a deep drop means deep for this ticker by its own past. The card shows the latest candle's distance and the % it needs. On by default |
+| MA bullish alignment | the cross into bullish moving-average alignment: the picked lines (two or three of 5 / 10 / 20 / 50 / 60 / 200, each click toggles one; EMA or SMA; default SMA 5 / 10) line up bullishly - each shorter line above the next longer one - on this candle and did not on the one before. Options: every line rising too ("Rising": Required, the default, or Not needed) and RSI (14) on the cross candle at or below 45 / 50 / 55 / 60 / 65 (default 65), or Off. While it is checked the chart draws its lines (as EMA or SMA lines; the server sends a third EMA when asked for three), the chart's other moving averages hidden; your own come back when it is unchecked. On by default |
 
-How Off the high tested (2026-12-11: 61 tickers - index and sector ETFs and large stocks - with 15 years of daily
-candles, each history split into two halves). Compared with random entries, over the next 20 candles it was better in
-the first half (P80: +0.20 ATR, P90: +0.28) and about the same in the second (+0.01 to +0.04); over 60 candles better
-in both halves (+0.03 to +0.14). Added to the four other cards at their defaults (Stronger reading on), the Back
-Test's ROI went from 81% / 91% to 82% / 111% at P80 and 84% / 116% at P70 (first half / second half). An earlier
-version with a fixed % (10-40% below the high) tested better at 30% (+0.32 / +0.25 ATR over 20 candles) but was
-replaced by the percentile on request. A down streak and a selling climax card were built and tested at the same time
-and removed: the streak was better than random only over the next 5 candles and lowered ROI, the climax did worse
-than random.
+MA bullish alignment test (2026-12-12, 61 tickers, about 15 years of daily candles, first half / second half): the
+average 20-candle return after a buy (ATR) against 0.69 / 0.52 for a random candle - EMA 5 / 20 cross 0.71 / 0.60 (about
+random), SMA 20 / 50 cross 1.01 / 0.60, SMA 20 / 50 rising with an RSI 40 dip (the first defaults) 1.15 / 0.75 (416 / 418
+buys; 21% / 26% fell 3 ATR or more within 20 candles, random 29% / 30%), SMA 10 / 20 / 50 rising with the dip 0.97 /
+0.71. In the Back Test (ROI on peak capital) the 4 other cards gave 81.0 / 91.1%, with this card added 75.1 / 93.1%;
+alone 39.4 / 39.4% (defaults), 44.9 / 49.9% (no RSI dip), 80.8 / 80.5% (EMA 5 / 20, no rising or dip: many more buys,
+2,893 / 2,811). The defaults were then changed (2026-12-12, by the user after seeing it on SOXX) to SMA 5 / 10 rising with an RSI 35
+dip: alone 721 / 808 buys, 76% / 72% won, 67.6 / 56.0% (SMA 20 / 50 with an RSI 40 dip: 39.4 / 39.4%); with the 4
+cards 76.2 / 94.2%; SMA 5 / 10 with no dip, alone, 95.6 / 96.0%. Then (2026-12-12, the user) the RSI condition moved from the lowest RSI of the last 20 candles to the cross candle
+itself. RSI there is mostly 54 - 64 (median 58.8; 2 of 6,326 crosses at 35 or below), so the levels became 45 - 65. The
+win rate was 71 - 75% at every level, so a lower limit only cut buys - alone, by half: ≤ 50 44.8 / 42.7%, ≤ 55 63.2 /
+70.5%, ≤ 60 65.2 / 83.4%, ≤ 65 78.6 / 89.7% (the default; 2,316 / 2,340 buys), off 94.9 / 96.0%; with the 4 cards
+≤ 65 87.2 / 105.4% (4 cards 81.0 / 91.1%). It replaced (2026-12-12) "MA merge breakout" (2-3 lines merged by compression ratio, then fanning out
+upward; its last defaults EMA 5 / 10, ≤ 0.25, 5 candles, RSI ≤ 50 from a QQQ search: alone 60.7 / 70.6%, with the 4
+cards 88.1 / 103.7%), "SMA merge" and "MACD merging".
+
+Entry cards tried and removed (2026-12): Off the high (how far the close was below the 30-candle high, against a
+percentile of the ticker's own history), Volume near the bottom (at most 5-25% of the last 250 candles' volume traded
+below the close: about as good as Off the high next to the other cards, much weaker alone, and on the user's charts it
+rarely or never fired), a down streak (better than random only over the next 5 candles, lowered ROI) and a selling
+climax (worse than random).
 
 Combine them as "all must be met" (optionally within the last N candles) or "any one is enough".
 
@@ -93,7 +117,7 @@ next buy needs a condition it fires on to read stronger than it did at the last 
 | RSI | 5 points lower |
 | MACD gap | z-score 0.5 further past its threshold |
 | VIX jumps | a rise 10 percentage points larger (e.g. +40% instead of +30%) |
-| Off the high | 5% further below the high |
+| MA bullish alignment | RSI of the cross candle 5 points lower |
 
 "A bit stronger" is half a step and "Much stronger" two steps. A condition that wasn't met at the last buy needs to be
 one step past its own level. **Reset:** once 10 candles in a row pass with none of the checked conditions met, the
@@ -216,8 +240,7 @@ capital used: total profit (sold + still held) ÷ the most money tied up at once
 
 - **What it searches:**
   - which conditions are on (any of the 31 sets of the 5 cards) and how they combine (any one, or all within 1 / 3 / 5 / 10 candles);
-  - each condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles,
-    off-the-high percentile;
+  - each condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles, MA bullish alignment lines, rising and RSI level (its type kept as set);
   - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–6 ATR)
     × max hold (5 / 10 / 20 / 40 candles or indefinite), 910 exits - in **Regular** mode.
   - **Long-term** mode (the Regular / Long-term switch next to the Optimization button): no take profit and max hold
@@ -331,8 +354,9 @@ by dollars.
   candle of the range (candles holding nothing count as $0). Below it: the number of buys and buy & hold over the
   same range. Hover a cell for its dates and the sold / held parts. Click a range to sort by it (1Y by default); the best
   ticker in each range is highlighted. Click a ticker to open it in Live Charts.
-- **Beats buy & hold:** a green cell means the return on the assets ("on budget": profit ÷ the max budget) beat buy &
-  hold's return over the same period (also on the Total and Average / year rows).
+- **Who won:** each cell highlights the winner in green: the "on budget" line when the return on the assets (profit ÷
+  the max budget) beat buy & hold's return over the same period, otherwise the "B&H" line when buy & hold did better
+  (also on the Total and Average / year rows).
 - **Each year:** a second table with the same yield per calendar year: the last 10 years on daily candles, the current
   year so far (YTD) first, then back to the oldest on the right; on intraday candles the current year and the 2 before it. Each year is tested on its own:
   only that year's signals, lots still held valued at the year's last close. Its buy & hold runs from the previous

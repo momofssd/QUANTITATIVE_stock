@@ -9,7 +9,7 @@ MAX_PERIOD = 500
 @dataclass(frozen=True)
 class IndicatorParams:
     sma: tuple[int, int, int] = (20, 50, 200)
-    ema: tuple[int, int] = (12, 26)
+    ema: tuple[int, ...] = (12, 26)  # two lengths, or three (the strategy's MA merge breakout card draws three)
     bb_len: int = 20
     bb_mult: float = 2.5
     rsi: int = 14
@@ -28,15 +28,16 @@ class IndicatorParams:
         return asdict(self)
 
 
-def _ints(raw: str | None, n: int, default: tuple[int, ...], name: str) -> tuple[int, ...]:
+def _ints(raw: str | None, n: int | tuple[int, ...], default: tuple[int, ...], name: str) -> tuple[int, ...]:
+    counts = n if isinstance(n, tuple) else (n,)
     if not raw:
         return default
     try:
         vals = tuple(int(v) for v in raw.split(","))
     except ValueError:
-        raise ValueError(f"{name} must be {n} comma-separated whole numbers.") from None
-    if len(vals) != n or not all(1 <= v <= MAX_PERIOD for v in vals):
-        what = "a whole number" if n == 1 else f"{n} whole numbers"
+        raise ValueError(f"{name} must be {' or '.join(map(str, counts))} comma-separated whole numbers.") from None
+    if len(vals) not in counts or not all(1 <= v <= MAX_PERIOD for v in vals):
+        what = "a whole number" if counts == (1,) else f"{' or '.join(map(str, counts))} whole numbers"
         raise ValueError(f"{name} must be {what} between 1 and {MAX_PERIOD}.")
     return vals
 
@@ -57,7 +58,7 @@ def parse_params(sma: str | None, ema: str | None, bb: str | None, rsi: str | No
         raise ValueError("MACD fast length must be shorter than slow length.")
     return IndicatorParams(
         sma=_ints(sma, 3, d.sma, "sma"),
-        ema=_ints(ema, 2, d.ema, "ema"),
+        ema=_ints(ema, (2, 3), d.ema, "ema"),
         bb_len=bb_len,
         bb_mult=bb_mult,
         rsi=_ints(rsi, 1, (d.rsi,), "rsi")[0],

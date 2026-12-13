@@ -29,6 +29,8 @@ export interface ChartSettingsState {
   /** the Fibonacci drawing: which swing(s), and the ZigZag swing size in ATR */
   fib: FibMode;
   fibSwing: FibSwing;
+  /** the visible range's volume profile and its levels (V1 / V2 / V3) */
+  volProfile: boolean;
 }
 
 type Action =
@@ -43,7 +45,8 @@ type Action =
   | { type: "params"; tf: Timeframe; params: IndicatorParams }
   | { type: "resetParams"; tf: Timeframe }
   | { type: "fib"; fib: FibMode }
-  | { type: "fibSwing"; fibSwing: FibSwing };
+  | { type: "fibSwing"; fibSwing: FibSwing }
+  | { type: "volProfile"; volProfile: boolean };
 
 function initial(): ChartSettingsState {
   const url = new URLSearchParams(location.search);
@@ -62,6 +65,7 @@ function initial(): ChartSettingsState {
     overrides: load("indParams", {}),
     fib: FIB_MODES.includes(load<FibMode>("fib", "off")) ? load<FibMode>("fib", "off") : "off",
     fibSwing: FIB_SWINGS.includes(load<FibSwing>("fibSwing", 3)) ? load<FibSwing>("fibSwing", 3) : 3,
+    volProfile: load<boolean>("volProfile", true) !== false,
   };
 }
 
@@ -105,6 +109,7 @@ function reducer(s: ChartSettingsState, a: Action): ChartSettingsState {
     }
     case "fib": return { ...s, fib: a.fib };
     case "fibSwing": return { ...s, fibSwing: a.fibSwing };
+    case "volProfile": return { ...s, volProfile: a.volProfile };
   }
 }
 
@@ -134,6 +139,7 @@ export function useChartSettings() {
   useEffect(() => save("indParams", state.overrides), [state.overrides]);
   useEffect(() => save("fib", state.fib), [state.fib]);
   useEffect(() => save("fibSwing", state.fibSwing), [state.fibSwing]);
+  useEffect(() => save("volProfile", state.volProfile), [state.volProfile]);
 
   const actions = {
     setSymbol: useCallback((symbol: string) => dispatch({ type: "symbol", symbol }), []),
@@ -148,6 +154,7 @@ export function useChartSettings() {
     resetParams: useCallback((tf: Timeframe) => dispatch({ type: "resetParams", tf }), []),
     setFib: useCallback((fib: FibMode) => dispatch({ type: "fib", fib }), []),
     setFibSwing: useCallback((fibSwing: FibSwing) => dispatch({ type: "fibSwing", fibSwing }), []),
+    setVolProfile: useCallback((volProfile: boolean) => dispatch({ type: "volProfile", volProfile }), []),
   };
 
   return { ...state, timeframe, params, enabledSet, actions };

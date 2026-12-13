@@ -65,14 +65,30 @@ export default function App() {
   const [stratMacd, setStratMacd] = useState<MacdSet | null>(() => { const o = loadOpts(); return o.conds.macd ? o.macdSet : null; });
   // likewise the Bollinger band follows the strategy's band (its Bollinger condition checked): length 20, the card's width
   const [stratBb, setStratBb] = useState<BbK | null>(() => { const o = loadOpts(); return o.conds.bb ? o.bbK : null; });
+  // and while the MA merge breakout card is checked the chart draws its three lines ("ema:5,10,20"): as its three EMA
+  // lines, or its three SMA lines, the chart's other moving averages hidden; the chart's own come back when unchecked
+  const [stratMa, setStratMa] = useState<string>(() => { const o = loadOpts(); return o.conds.conv ? `${o.convMa}:${o.convMas.join(",")}` : ""; });
   const chartParams = useMemo(() => {
-    if (!stratMacd && stratBb === null) return params;
+    if (!stratMacd && stratBb === null && !stratMa) return params;
+    const [ty, ls] = stratMa ? stratMa.split(":") : ["", ""];
+    const lines = ls ? ls.split(",").map(Number) : null;
     return {
       ...params,
       ...(stratMacd ? { macd: [...MACD_SETS[stratMacd]] as [number, number, number] } : {}),
       ...(stratBb !== null ? { bb: [20, stratBb] as [number, number] } : {}),
+      // two or three lines: the SMA slots always take three lengths (the third hidden when two are drawn)
+      ...(lines ? (ty === "ema" ? { ema: lines as [number, number] | [number, number, number] }
+        : { sma: [lines[0], lines[1], lines[2] ?? params.sma[2]] as [number, number, number] }) : {}),
     };
-  }, [params, stratMacd, stratBb]);
+  }, [params, stratMacd, stratBb, stratMa]);
+  const chartSettings = useMemo(() => {
+    if (!stratMa) return settings;
+    const [ty, ls] = stratMa.split(":"), count = ls.split(",").length, enabledSet = new Set(settings.enabledSet);
+    for (const k of ["sma1", "sma2", "sma3", "ema1", "ema2", "ema3"] as const) {
+      if (k.startsWith(ty) && Number(k[3]) <= count) enabledSet.add(k); else enabledSet.delete(k);
+    }
+    return { ...settings, enabledSet };
+  }, [settings, stratMa]);
   const barsApi = useBars({ symbol, range, timeframe, from, to, extended, params: chartParams }, ready, banner.showApiError);
 
   // Strategy backtest (the user's own entry rules): entries marked on the K lines, the latest K line's state above
@@ -85,9 +101,12 @@ export default function App() {
   const span = useMemo(() => (spanFrom !== undefined && spanTo !== undefined && pay?.symbol === symbol && pay.timeframe === timeframe
     ? { from: spanFrom, to: spanTo } : null), [spanFrom, spanTo, pay?.symbol, pay?.timeframe, symbol, timeframe]);
   const strat = useCustomStrategy(banner.showApiError, span);
-  // the chart's MACD pane follows the strategy's MACD while the MACD condition is checked
+  // the chart's MACD pane follows the strategy's MACD while the MACD bearish gap condition is checked
   const wantMacd = strat.opts.conds.macd ? strat.opts.macdSet : null;
   useEffect(() => setStratMacd(wantMacd), [wantMacd]);
+  // the chart's moving averages follow the MA merge breakout card's three lines while it is checked
+  const wantMa = strat.opts.conds.conv ? `${strat.opts.convMa}:${strat.opts.convMas.join(",")}` : "";
+  useEffect(() => setStratMa(wantMa), [wantMa]);
   // and the chart's Bollinger band follows the card's band width while the Bollinger condition is checked
   const wantBb = strat.opts.conds.bb ? strat.opts.bbK : null;
   useEffect(() => setStratBb(wantBb), [wantBb]);
@@ -206,7 +225,7 @@ export default function App() {
 
         <div className="layout">
           <ChartCard
-            ref={chartRef} settings={settings} bars={bars}
+            ref={chartRef} settings={chartSettings} bars={bars}
             overlay={health && !health.configured ? { kind: "message", text: "Waiting for Alpaca credentials in .env." } : barsApi.overlay}
             busyNote={barsApi.busyNote} onNeedOlder={barsApi.loadOlder}
             onDateError={(msg) => (msg ? banner.show({ kind: "warn", message: msg }) : banner.clear())}

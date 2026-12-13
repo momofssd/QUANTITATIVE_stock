@@ -119,7 +119,7 @@ export const ChartCard = forwardRef<PriceChartHandle, Props>(function ChartCard(
           macdLabel={marks?.macdZ ? marks.macdNote ?? "MACD gap z-score"
             : `MACD (${(p?.macd ?? settings.params.macd).join(", ")})${marks?.macdNote ? ` · ${marks.macdNote}` : ""}`}
           onNeedOlder={onNeedOlder} onRange={setRange}
-          markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ} segments={segments} nowTip={marks?.nowTip}
+          markers={marks?.markers} macdMarkers={marks?.macdMarkers} macdZ={marks?.macdZ} segments={segments} volProfile={settings.volProfile} nowTip={marks?.nowTip}
           drawMode={drawMode} onDrawStart={() => setDrawHalf(true)} onDraw={(f) => { setDrawMode(null); setDrawHalf(false); drawings.add(f); }}
         />
       </div>

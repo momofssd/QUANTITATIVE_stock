@@ -173,6 +173,8 @@ const YEARS_IN: Record<string, number> = { "2Y": 2, "3Y": 3, "5Y": 5, "10Y": 10 
 
 /** the return on the assets (profit / the max budget) beat buy & hold over the same period */
 const beats = (s: BenchStats) => s.buys > 0 && s.profit / (s.assets - s.profit) > s.hold;
+/** buy & hold did better than the strategy's return on the max budget (0 with no buys): its line is highlighted */
+const holdBeats = (s: BenchStats) => s.hold > (s.buys > 0 ? s.profit / (s.assets - s.profit) : 0);
 
 /** The tickers by the % yield the strategy made on them (total return on the average capital used), one column per
  *  period (ranges ending now, or calendar years); click a column to sort. A cell is green when its return on the
@@ -230,7 +232,7 @@ function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
                     }
                     const win = beats(s);
                     return (
-                      <td key={x} className={win ? "bm-win" : undefined}
+                      <td key={x} className={win ? "bm-win" : holdBeats(s) ? "bm-holdwin" : undefined}
                         title={`${s.start} → ${s.end} · total return ${s.yield === null ? "—" : sp(s.yield, 1)} on ${money0(s.avgCapital)} average capital (sold ${sp(s.yieldSold ?? 0, 1)}, held ${sp(s.yieldHeld ?? 0, 1)}) · buy & hold ${sp(s.hold, 1)}${s.yield === null ? "" : win ? " · beat buy & hold" : " · did not beat buy & hold"}`}>
                         {s.yield === null ? <span className="op-sub">no buys</span>
                           : <>
@@ -238,7 +240,7 @@ function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
                             <small className="op-sub">on avg used <b className={cls(s.yield)}>{sp(s.yield, 1)}</b></small>
                             <small className="op-sub bm-budget">on budget <span className={`bm-b ${cls(Math.round(s.profit))}`}>{sp(s.profit / (s.assets - s.profit), 1)}</span></small>
                           </>}
-                        <small className="op-sub">B&amp;H <span className={cls(s.hold)}>{sp(s.hold, 1)}</span>{s.clipped ? ` · from ${s.start}` : ""}</small>
+                        <small className="op-sub bm-bh">B&amp;H <span className={cls(s.hold)}>{sp(s.hold, 1)}</span>{s.clipped ? ` · from ${s.start}` : ""}</small>
                         <span className="bm-assets" title={`total assets at ${s.end}: ${money0(s.cash)} cash + ${money0(s.holding)} in shares held (at the last close) = ${money0(s.assets)}: the max budget + the period's total profit (${usd(s.profit)}) · return on the max budget ${sp(s.profit / (s.assets - s.profit), 1)}`}>
                           <b className={cls(Math.round(s.profit))}>{kUsd(s.assets)}</b> assets
                           <small className="op-sub">{kUsd(s.cash)} cash · {kUsd(s.holding)} held</small></span>
@@ -261,16 +263,16 @@ function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
                 {periods.map((x) => {
                   const t = totalOf(x);
                   if (!t) return <td key={x}>—</td>;
-                  const win = t.buys > 0 && t.profit / t.budget > t.hold;
+                  const win = t.buys > 0 && t.profit / t.budget > t.hold, holdWin = t.hold > (t.buys > 0 ? t.profit / t.budget : 0);
                   return (
-                    <td key={x} className={`bm-tcell${win ? " bm-win" : ""}`} title={`all ${t.n} tickers together: total profit ${usd(t.profit)} on ${money0(t.avgCapital)} average capital used = ${t.yield === null ? "—" : sp(t.yield, 1)} · buy & hold of the same tickers (equal money in each) ${sp(t.hold, 1)} · at the period's end ${money0(t.cash)} cash + ${money0(t.held)} in shares held = ${money0(t.assets)}, from ${money0(t.budget)} (${t.n} × the max budget)`}>
+                    <td key={x} className={`bm-tcell${win ? " bm-win" : holdWin ? " bm-holdwin" : ""}`} title={`all ${t.n} tickers together: total profit ${usd(t.profit)} on ${money0(t.avgCapital)} average capital used = ${t.yield === null ? "—" : sp(t.yield, 1)} · buy & hold of the same tickers (equal money in each) ${sp(t.hold, 1)} · at the period's end ${money0(t.cash)} cash + ${money0(t.held)} in shares held = ${money0(t.assets)}, from ${money0(t.budget)} (${t.n} × the max budget)`}>
                       {t.yield === null ? <span className="op-sub">no buys</span>
                         : <>
                           <small className="op-sub">{t.buys} buys</small>
                           <small className="op-sub">on avg used <b className={cls(t.yield)}>{sp(t.yield, 1)}</b></small>
                           <small className="op-sub bm-budget">on budget <span className={`bm-b ${cls(Math.round(t.profit))}`}>{sp(t.profit / t.budget, 1)}</span></small>
                         </>}
-                      <small className="op-sub">B&amp;H <span className={cls(t.hold)}>{sp(t.hold, 1)}</span>{t.n < symbols.length ? ` · ${t.n} of ${symbols.length} tickers` : ""}</small>
+                      <small className="op-sub bm-bh">B&amp;H <span className={cls(t.hold)}>{sp(t.hold, 1)}</span>{t.n < symbols.length ? ` · ${t.n} of ${symbols.length} tickers` : ""}</small>
                       <span className="bm-assets" title={`return on the max budget: ${usd(t.profit)} / ${money0(t.budget)} = ${sp(t.profit / t.budget, 1)}`}>
                         <b className={cls(Math.round(t.profit))}>{kUsd(t.assets)}</b> assets
                         <small className="op-sub">{kUsd(t.cash)} cash · {kUsd(t.held)} held</small></span>
@@ -286,10 +288,10 @@ function YieldTable({ periods, rowsOf, sortFirst, onOpen }: {
                     if (!yrs || !t || t.yield === null) return <td key={x} />;
                     const y = t.yield / yrs, h = t.hold / yrs, b = t.profit / t.budget / yrs;
                     return (
-                      <td key={x} className={b > h ? "bm-win" : undefined} title={`the total's yield ${sp(t.yield, 1)} ÷ ${yrs} years = ${sp(y, 1)} a year · buy & hold ${sp(t.hold, 1)} ÷ ${yrs} = ${sp(h, 1)} a year · return on the max budget ${sp(t.profit / t.budget, 1)} ÷ ${yrs} = ${sp(b, 1)} a year`}>
+                      <td key={x} className={b > h ? "bm-win" : h > b ? "bm-holdwin" : undefined} title={`the total's yield ${sp(t.yield, 1)} ÷ ${yrs} years = ${sp(y, 1)} a year · buy & hold ${sp(t.hold, 1)} ÷ ${yrs} = ${sp(h, 1)} a year · return on the max budget ${sp(t.profit / t.budget, 1)} ÷ ${yrs} = ${sp(b, 1)} a year`}>
                         <small className="op-sub">on avg used <b className={cls(y)}>{sp(y, 1)}</b> / yr</small>
                         <small className="op-sub bm-budget">on budget <span className={`bm-b ${cls(b)}`}>{sp(b, 1)}</span> / yr</small>
-                        <small className="op-sub">B&amp;H <span className={cls(h)}>{sp(h, 1)}</span> / yr</small>
+                        <small className="op-sub bm-bh">B&amp;H <span className={cls(h)}>{sp(h, 1)}</span> / yr</small>
                       </td>
                     );
                   })}
@@ -559,7 +561,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
         {run && shown.length > 0 && (
           <>
             <div className="ml-section bm-part">Tickers compared by % yield · total return on the average capital used · {ranges.join(" · ")}</div>
-            <p className="bm-key">In each cell, top to bottom: buys · <b>on avg used</b> = the yield: profit ÷ the average money used  · <b>on budget</b> = the return on the assets: profit ÷ the max budget (green = above buy &amp; hold) · <b>B&amp;H</b> = buy &amp; hold&apos;s return · <b>assets</b> at
+            <p className="bm-key">In each cell, top to bottom: buys · <b>on avg used</b> = the yield: profit ÷ the average money used  · <b>on budget</b> = the return on the assets: profit ÷ the max budget (green = it beat buy &amp; hold) · <b>B&amp;H</b> = buy &amp; hold&apos;s return (green = it beat the strategy on budget) · <b>assets</b> at
               the end = cash + shares held</p>
             <YieldTable periods={ranges} rowsOf={rowsOf} sortFirst="1Y" onOpen={onOpen} />
             <div className="ml-section bm-part">Each year · {periodLabel(calendar[0])} – {calendar[calendar.length - 1]}</div>
