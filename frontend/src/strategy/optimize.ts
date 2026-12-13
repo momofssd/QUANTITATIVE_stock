@@ -15,19 +15,21 @@
  * Score: a candidate's percentile rank by ROI on peak capital among the candidates compared (ties: by total profit);
  * candidates with fewer than MIN_BUYS buys are ranked last.
  *
- * Other goals: optimizeWin (each card's level by its win rate) and optimizeRoi (each card's level by its own average
- * return), below. No goal turns a card on or off or changes how the cards combine.
+ * Other goals, below: optimizeWin (each card's level by its win rate), optimizeRoi (each card's level by its own
+ * average return on pickYears' 4 years; checked cards with no edge over a random entry turned off) and optimizeCombo
+ * (every card combination at COMBO_QUALIFY or more, applied together as combination rules). The whole process is
+ * written up in Optimization.MD at the repository root.
  *
- * Every goal judges on the same period (pickRange): the PICK_YEARS full calendar years before the year of the chart's
- * selected range's end (usually this year, which is left out), from the loaded history whatever range the chart shows;
- * all of it before that year if shorter. Lots still held at its end are valued at its last close. No period is held back (the user's choice): the pick is chosen on these K
+ * Max profit, Long-term and Win rate judge on pickRange: the PICK_YEARS full calendar years before the year of the
+ * chart's selected range's end (usually this year, which is left out), from the loaded history whatever range the chart
+ * shows; all of it before that year if shorter. Lots still held at its end are valued at its last close. No period is held back (the user's choice): the pick is chosen on these K
  * lines, so it always looks at least as good as yours on them.
  */
 import { bookTrades, condsAt, lineJudge, rulesFire, ruleText, type ComboRule, type LineVerdict, runStrategy, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
 import { type Bars } from "./simulate";
 
 /** max holds tried (max profit); the take profit and the stop are never tuned */
-export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
+export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, 60, 90, 120, 180, null];
 /** every goal judges on this many full calendar years before the year of the chart's selected range's end */
 export const PICK_YEARS = 7;
 /** fewer buys than this in the period: too few to judge (ranked last) */
@@ -278,6 +280,20 @@ export interface RoiCard {
   levels: RoiLevel[];
   /** the best level (null: no level had AVG_MIN K lines - the card's level is kept), and the card's level as it was */
   best: RoiLevel | null; current: RoiLevel | null;
+  /** the card is turned off (it was checked): no level with AVG_MIN K lines, or the best level's Avg return is no
+   *  better than a random entry's (RoiOptimal.base) */
+  off: boolean;
+}
+/** One year the Avg return goal judges on: its annual yield (buy and hold, last close to last close) and why it was
+ *  picked. */
+export interface PickedYear { year: number; ret: number; role: "worst" | "best" | "average" }
+export interface YearPick {
+  /** the picked years, oldest first (fewer than ROI_YEARS when the history has fewer full years) */
+  years: PickedYear[];
+  /** the average annual yield of every full year before the chart's end year, and how many there are */
+  avg: number; of: number;
+  /** the first and last year with an annual yield, and the year left out (the chart's end year) */
+  first: number; last: number; left: number;
 }
 export interface RoiOptimal {
   kind: "roi";
@@ -285,47 +301,103 @@ export interface RoiOptimal {
   o: StrategyOptions;
   cards: RoiCard[];
   tried: number;
-  /** the period the levels were judged on (pickRange); short: the loaded history has less than PICK_YEARS years */
-  range: Period; short: boolean;
+  /** the years the levels were judged on (pickYears); range: their first to last K line, k: the K lines in them */
+  pick: YearPick; range: Period;
+  /** a random entry: the average return of a lot bought at every K line of those years, with your exits (as a card's
+   *  Avg return) - a card must beat it to stay on */
+  base: number | null;
   ms: number;
+}
+/** the Avg return goal judges on this many years: the worst, the best and the rest nearest the average annual yield */
+export const ROI_YEARS = 4;
+
+/**
+ * The Avg return goal's years: every full calendar year before the chart's end year with an annual yield - its last
+ * close / the year before's last close - 1 (buy and hold; the history's first year has no close before it, the end year
+ * is left out). Picked: the worst year, the best year, and the ROI_YEARS - 2 others nearest the average of all of them.
+ * null: fewer than ROI_YEARS such years.
+ */
+export function pickYears(p: Prepared, span: Span | null): YearPick | null {
+  const c = p.chart, [, end] = spanRows(p, span);
+  const left = Number(c.date[end].slice(0, 4));
+  const lastClose = new Map<number, number>();
+  for (let i = 0; i <= end; i++) { const y = Number(c.date[i].slice(0, 4)); if (y < left) lastClose.set(y, c.close[i]); }
+  const all = [...lastClose.keys()].sort((a, b) => a - b).flatMap((y) => (lastClose.has(y - 1) ? [{ year: y, ret: lastClose.get(y)! / lastClose.get(y - 1)! - 1 }] : []));
+  if (all.length < ROI_YEARS) return null;
+  const avg = all.reduce((t, x) => t + x.ret, 0) / all.length;
+  const byRet = [...all].sort((a, b) => a.ret - b.ret);
+  const worst = byRet[0], best = byRet[byRet.length - 1];
+  const near = all.filter((x) => x !== worst && x !== best)
+    .sort((a, b) => Math.abs(a.ret - avg) - Math.abs(b.ret - avg) || b.year - a.year).slice(0, ROI_YEARS - 2);
+  const years: PickedYear[] = [{ ...worst, role: "worst" as const }, { ...best, role: "best" as const }, ...near.map((x) => ({ ...x, role: "average" as const }))]
+    .sort((a, b) => a.year - b.year);
+  return { years, avg, of: all.length, first: all[0].year, last: all[all.length - 1].year, left };
 }
 /** a level ranks if its card held on at least AVG_MIN K lines with an average return */
 export const avgOk = (w: CondWins) => w.n >= AVG_MIN && w.avg !== null;
 const rateOf = (w: CondWins) => (w.won + w.lost ? w.won / (w.won + w.lost) : 0);
 
 /**
- * Avg return goal (option optRoi): each entry card on its own - every level of the card (LEVELS) is run through the
- * Back Test (runStrategy) on pickRange (the PICK_YEARS full years before the chart's end year), with only that card checked and
- * the exits and everything else as set, and ranked by the card's own average return (condWins: every K line where it
- * held, as a lot with your exits - the Avg return the card shows); ties: the higher win rate, then more K lines. A
- * level with fewer than AVG_MIN K lines ranks last; a card with no level reaching that keeps its level. Each card gets
- * its best level; no card is turned on or off, and the combine ("any" / "all") is kept. No period is held back.
+ * Avg return goal (option optRoi): each entry card on its own - every level of the card (LEVELS), with only that card
+ * checked and the exits and everything else as set, judged on the ROI_YEARS years of pickYears (the worst, the best and
+ * two near-average years before the chart's end year), ranked by the card's own average return there (condWins over the
+ * K lines of those years: every K line where it held, as a lot with your exits - the Avg return the card shows); ties:
+ * the higher win rate, then more K lines. A level with fewer than AVG_MIN K lines ranks last; a card with no level
+ * reaching that keeps its level. Beside it the Back Test with that card alone, each picked year run on its own. Each
+ * card gets its best level; a checked card is turned off when no level reaches AVG_MIN K lines or its best Avg return
+ * is no better than a random entry's in those years (base). No card is turned on. No period is held back.
  */
 export function optimizeRoi(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): RoiOptimal | null {
   const t0 = performance.now();
-  const per = pickRange(p, span), c = p.chart;
-  if (!per) return null;
-  const { lo, hi } = per, range = per.span;
+  const pick = pickYears(p, span), c = p.chart;
+  if (!pick) return null;
+  const picked = new Set(pick.years.map((y) => y.year));
+  const yearOf = (i: number) => Number(c.date[i].slice(0, 4));
+  // each picked year's rows, and the rows from the first picked year to the last
+  const spans = pick.years.map((y) => {
+    let lo = 0; while (lo < c.date.length && yearOf(lo) < y.year) lo++;
+    let hi = lo; while (hi + 1 < c.date.length && yearOf(hi + 1) === y.year) hi++;
+    return { lo, hi };
+  });
+  const lo = spans[0].lo, hi = spans[spans.length - 1].hi, keep = (i: number) => picked.has(yearOf(i));
+  // a random entry: every usable K line of the picked years as a lot with your exits (as a card's Avg return)
+  const lj = lineJudge(c, o);
+  let baseSum = 0, baseN = 0;
+  for (let i = lo; i <= hi; i++) { if (!c.usable[i] || !keep(i)) continue; const v = lj(i); if (v) { baseSum += v.ret; baseN++; } }
+  const base = baseN ? baseSum / baseN : null;
   const total = COND_KEYS.reduce((t, k) => t + LEVELS[k].length, 0);
   let tried = 0;
   const run = (k: CondKey, lv: Partial<StrategyOptions>, alone: StrategyOptions): RoiLevel => {
     tried++; progress?.(tried / total);
-    const r = runStrategy(p, { ...alone, ...lv }, range), m = r.money;
-    // the Back Test's average return per buy, sold or still held (valued at the range's last close)
-    const avg = r.trades.length ? r.trades.reduce((t, q) => t + q.net, 0) / r.trades.length : null;
-    return { lv, card: r.wins[k], search: { buys: r.buys, sold: r.buys - m.held, held: m.held, avg, profit: m.total, capital: m.capital_peak, roi: m.roi } };
+    const x = { ...alone, ...lv }, card = condWins(c, x, signalsOf(p, x).at, lo, hi, keep)[k];
+    // the Back Test with this card alone, each picked year on its own (a fresh start each year): buys and profit added
+    // up, the most money tied up in any year, ROI the average of the years with a buy
+    let buys = 0, held = 0, profit = 0, capital = 0, sum = 0, nets = 0, rois: number[] = [];
+    for (const sp of spans) {
+      const r = runStrategy(p, x, { from: c.time[sp.lo], to: c.time[sp.hi] }), m = r.money;
+      buys += r.buys; held += m.held; profit += m.total; capital = Math.max(capital, m.capital_peak);
+      for (const q of r.trades) { sum += q.net; nets++; }
+      if (m.roi !== null) rois.push(m.roi);
+    }
+    const roi = rois.length ? rois.reduce((t, v) => t + v, 0) / rois.length : null;
+    return { lv, card, search: { buys, sold: buys - held, held, avg: nets ? sum / nets : null, profit, capital, roi } };
   };
   const cards: RoiCard[] = COND_KEYS.map((k) => {
-    const alone = { ...o, conds: Object.fromEntries(COND_KEYS.map((q) => [q, q === k])) as Record<CondKey, boolean>, combine: "any" as const, window: 1 };
+    const alone = { ...o, conds: Object.fromEntries(COND_KEYS.map((q) => [q, q === k])) as Record<CondKey, boolean>, combine: "any" as const, window: 1, rules: null };
     const levels = LEVELS[k].map((lv) => run(k, lv, alone));
     const key = (l: RoiLevel) => [avgOk(l.card) ? 1 : 0, l.card.avg ?? -Infinity, rateOf(l.card), l.card.n];
     const order = [...levels].sort((a, z) => { const x = key(a), y = key(z); for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return y[j] - x[j]; return 0; });
     const same = (lv: Partial<StrategyOptions>) => Object.entries(lv).every(([f, v]) => o[f as keyof StrategyOptions] === v);
-    return { key: k, levels: order, best: order[0] && avgOk(order[0].card) ? order[0] : null, current: levels.find((l) => same(l.lv)) ?? null };
+    const best = order[0] && avgOk(order[0].card) ? order[0] : null;
+    const off = o.conds[k] && (!best || base === null || !(best.card.avg! > base));
+    return { key: k, levels: order, best, current: levels.find((l) => same(l.lv)) ?? null, off };
   });
   let x: StrategyOptions = o;
   for (const q of cards) if (q.best) x = { ...x, ...q.best.lv };
-  return { kind: "roi", o: x, cards, tried, range: { start: c.date[lo], end: c.date[hi], k: hi - lo + 1 }, short: per.short, ms: performance.now() - t0 };
+  // a checked card with no edge over a random entry is turned off (the combination rules, if any, are dropped with it)
+  if (cards.some((q) => q.off)) x = { ...x, conds: Object.fromEntries(COND_KEYS.map((k) => [k, x.conds[k] && !cards.find((q) => q.key === k)!.off])) as Record<CondKey, boolean>, rules: null };
+  const k = spans.reduce((t, sp) => t + sp.hi - sp.lo + 1, 0);
+  return { kind: "roi", o: x, cards, tried, pick, base, range: { start: c.date[lo], end: c.date[hi], k }, ms: performance.now() - t0 };
 }
 
 /** Best combo goal: the windows tried for 2 or more cards ("all met within N K lines"; 1 = the same K line). */

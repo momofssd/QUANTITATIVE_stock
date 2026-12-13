@@ -235,6 +235,9 @@ interface Props {
   strongerElsewhere?: boolean;
 }
 
+/** the max holds offered (K lines), then indefinite */
+const HOLDS = [5, 10, 20, 40, 60, 90, 120, 180];
+
 export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, fixedMoney, sizing, strongerElsewhere }: Props) {
   const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
   // a card checked or unchecked, or the combine changed: the combination rules (Best combo) are dropped
@@ -288,9 +291,9 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
               [null, "Indefinite", "no take profit: a lot is sold only by its stop or max hold; otherwise it is still held"]]} />
         </Ctl>
         <Ctl wide className="bt-hold" label={`Max hold, each lot · ${o.hold === null ? "until take profit / stop" : spanText(timeframe, o.hold)}`}>
-          <Seg<number | null> label="Time exit" value={o.hold} onChange={(v) => set({ hold: v })}
+          <Seg<number | null> label="Time exit" className="seg-grid seg-grid-hold" value={o.hold} onChange={(v) => set({ hold: v })}
             options={[
-              ...[5, 10, 20, 40].map((n) => [n, n === 5 ? "5 K" : String(n),
+              ...HOLDS.map((n) => [n, n === 5 ? "5 K" : String(n),
                 `sell at the close of the ${n}th K line after the buy (${spanText(timeframe, n)}) if neither the take profit nor the stop was hit`] as [number, string, string]),
               [null, "Indefinite", "no time limit: a lot is sold only by its take profit or stop; otherwise it is still held"],
             ]} />

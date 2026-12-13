@@ -172,7 +172,7 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, vix: true, conv: true }, combine: "any", window: 1, rules: null,
   bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, convSet: "8-13-21", convMin: 80, convW: CONV_WEIGHTS, convTrend: "off",
-  macdSet: "7-21-5", macdPct: 90, target: 3.5, hold: null, entry: "close", stop: 10,
+  macdSet: "7-21-5", macdPct: 90, target: 3.5, hold: 120, entry: "close", stop: 10,
   maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false, optRoi: true, optCombo: false,
   sizeByWin: true, stronger: 0.5,
 };
@@ -656,13 +656,14 @@ export function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdi
   return judge;
 }
 
-export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], lo: number, hi: number): Record<CondKey, CondWins> {
+/** keep: only rows it accepts (e.g. the Avg return goal's picked years); default: every row lo..hi */
+export function condWins(c: Bars, o: StrategyOptions, at: Record<CondKey, boolean>[], lo: number, hi: number, keep?: (i: number) => boolean): Record<CondKey, CondWins> {
   const out = Object.fromEntries(COND_KEYS.map((k) => [k, { won: 0, lost: 0, open: 0, reach: 0, tp: 0, safe: 0, avg: null, n: 0, held: 0, dip: null, dipMax: null, atLoss: 0, dipP25: null, dipP75: null }])) as Record<CondKey, CondWins>;
   const dips = Object.fromEntries(COND_KEYS.map((k) => [k, [] as number[]])) as Record<CondKey, number[]>;
   const sum = Object.fromEntries(COND_KEYS.map((k) => [k, 0])) as Record<CondKey, number>;
   const judge = lineJudge(c, o);
   for (let i = lo; i <= hi; i++) {
-    if (!c.usable[i] || !COND_KEYS.some((k) => at[i][k])) continue;
+    if (!c.usable[i] || !COND_KEYS.some((k) => at[i][k]) || (keep && !keep(i))) continue;
     const r = judge(i);
     if (!r) continue;
     const dip = r.dip();

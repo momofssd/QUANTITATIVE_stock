@@ -198,6 +198,9 @@ button:disabled { cursor: not-allowed; }
 .seg.seg-grid, .strat-side .bt-ctl .seg.seg-grid { display: grid; gap: 1px; background: #d5d5d5; }
 .seg.seg-grid-end { grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(0, 1.5fr); }
 .seg.seg-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* max hold: 2 rows of 4, "Indefinite" on the right over both */
+.seg.seg-grid-hold { grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.5fr); }
+.seg.seg-grid-hold button:last-child, .strat-side .bt-ctl .seg.seg-grid-hold button:last-child { grid-column: 5; grid-row: 1 / span 2; height: auto; }
 .fib-draw { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); }
 .fib-draw-wrap { position: relative; }
 /* over the chart, so the chart does not move when a drawing starts */
@@ -733,6 +736,7 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 .op-pick { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; padding: 8px 10px; border: 1px solid #cfe3c9; border-radius: var(--radius); background: #f1f8ef; font-size: 13px; }
 .op-pick > div { flex: 1; }
 .op-pick .op-sub { margin-top: 2px; font-size: 12px; }
+.op-pick .op-off { display: block; margin-top: 2px; color: #c62828; }
 .op-table td { font-variant-numeric: tabular-nums; vertical-align: top; }
 .op-sub { display: block; font-size: 11px; color: var(--ink-3); font-weight: 400; }
 .op-apply { height: 24px; padding: 0 10px; font-size: 12px; }
@@ -856,3 +860,19 @@ button.annual-cell.on { border-color: var(--green); background: var(--green-tint
 .cs-dip .cs-dip-l { grid-row: span 2; align-self: end; }
 .cs-dip .cs-dip-2 { grid-column: 1 / -1; }
 .cs-win.cs-dip > b, .strat-side .cs-win.cs-dip > b { font-size: 13px; }
+
+/* Avg return goal: the picked years */
+.op-years { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; }
+.op-year { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px; border: 1px solid var(--rule); border-radius: var(--radius); background: #fff; font-size: 12.5px; }
+.op-year b { font-size: 14px; font-variant-numeric: tabular-nums; }
+.op-year .up { color: #2e7d32; } .op-year .down { color: #c62828; }
+.op-year small { color: var(--ink-3); font-size: 11px; }
+.op-years-t { color: var(--ink-3); font-size: 11.5px; }
+
+/* the years the selected Optimization goal trains on (under the goal buttons) */
+.ss-train { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 6px 0 8px; font-size: 12px; color: var(--ink-2); }
+.ss-train-h { font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
+.ss-train b { font-variant-numeric: tabular-nums; color: var(--ink); }
+.ss-train small { color: var(--ink-3); font-size: 11px; }
+.ss-train .up { color: #2e7d32; } .ss-train .down { color: #c62828; }
+.ss-train-y { display: inline-flex; align-items: baseline; gap: 3px; padding: 1px 7px; border: 1px solid var(--rule); border-radius: var(--radius); background: #fff; }

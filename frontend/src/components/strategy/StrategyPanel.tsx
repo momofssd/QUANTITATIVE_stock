@@ -3,14 +3,14 @@
  * run on the selected symbol / interval's history and every entry is marked on its K line. Options re-run instantly
  * after the first Run (no model, nothing fitted). StrategyStrip = the latest K line's state, above the chart.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_SHORT, DEFAULT_STRATEGY, positionAt, rulesOf, sizeText, STRONGER_QUIET, strongerText, type StrategyOptions, type StrategyResult,
+  COND_KEYS, COND_SHORT, DEFAULT_STRATEGY, positionAt, rulesOf, spanRows, sizeText, STRONGER_QUIET, strongerText, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
-import { applyCandidate, COMBO_MIN, COMBO_QUALIFY, sameSearched, WIN_MIN, type ComboOptimal, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
+import { applyCandidate, COMBO_MIN, COMBO_QUALIFY, pickRange, pickYears, PICK_YEARS, sameSearched, WIN_MIN, type ComboOptimal, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
@@ -47,6 +47,36 @@ interface Props {
   matches: boolean;
   /** where the settings card goes (the column beside the chart); null = in place, above the results */
   side?: HTMLElement | null;
+}
+
+const ROLE = { worst: "worst", best: "best", average: "near avg" } as const;
+const yr = (date: string) => Number(date.slice(0, 4));
+
+/** The years the selected Optimization goal trains on (judges its levels / cards on), from the loaded history - before
+ *  it runs. */
+function TrainYears({ goal, p, span }: { goal: string; p: StrategyApi["prep"]; span: StrategyApi["span"] }) {
+  if (!p) return <div className="ss-train"><span className="ss-train-h">Training years</span><small>load the history (Back Test or Optimization) to see them</small></div>;
+  let body: ReactNode;
+  if (goal === "roi") {
+    const y = pickYears(p, span);
+    body = !y ? <small>fewer than 4 full years before this year - the goal cannot run</small> : (
+      <>
+        {y.years.map((q) => (
+          <span key={q.year} className="ss-train-y" title={`${q.year}: annual yield ${sp(q.ret, 1)} (buy and hold) - ${q.role === "average" ? "one of the 2 nearest the average" : `the ${q.role} year`}`}>
+            <b>{q.year}</b> <small className={q.ret < 0 ? "down" : "up"}>{sp(q.ret, 0)}</small> <small>{ROLE[q.role]}</small>
+          </span>
+        ))}
+        <small>picked from {y.first}–{y.last} (avg {sp(y.avg, 1)} a year); {y.left} left out</small>
+      </>
+    );
+  } else if (goal === "combo") {
+    const [, end] = spanRows(p, span), left = yr(p.chart.date[end]);
+    body = <><b>{yr(p.chart.date[0])} – {left - 1}</b> <small>the whole history before {left} ({left} left out)</small></>;
+  } else {
+    const r = pickRange(p, span);
+    body = !r ? <small>too short</small> : <><b>{yr(p.chart.date[r.lo])} – {yr(p.chart.date[r.hi])}</b> <small>{r.short ? `all the history before ${yr(p.chart.date[r.hi]) + 1} (less than ${PICK_YEARS} years)` : `the ${PICK_YEARS} full years before ${yr(p.chart.date[r.hi]) + 1}`}</small></>;
+  }
+  return <div className="ss-train"><span className="ss-train-h">Training years</span>{body}</div>;
 }
 
 export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }: Props) {
@@ -148,12 +178,12 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           ["regular", "Max profit", "Optimization tunes the checked cards' levels and the max hold for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
           ["long", "Long-term", "Optimization tunes the checked cards' levels, max hold indefinite (a lot is sold only by your take profit or stop, or held), for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
           ["win", "Win rate", `Optimization finds each entry card's best level by its win rate over the 7 full years before this year (one below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; exits are kept as set`],
-          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return over the 7 full years before this year (at least 5 K lines). No card is turned on or off; the combine and exits are kept"],
+          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return in 4 years picked from the history before this year: the worst year, the best year and 2 years nearest the average annual yield (at least 5 K lines). No card is turned on or off; the exits are kept"],
           ["combo", "Best combo", `Optimization finds every combination of entry cards whose win rate (as on the cards) is ${Math.round(COMBO_QUALIFY * 100)}% or more over the whole history before this year (at least ${COMBO_MIN} K lines judged): one card alone, or 2 to 4 met together (same K line or within 3 / 5 / 10 K). They are applied together - a buy when any one fires. Levels and exits kept - this goal does turn cards on and off`]]} />
         <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
           title={searching !== null || wantOpt ? "Cancel the search"
             : o.optCombo ? `Best combo: every combination of entry cards (one alone, or 2 to 4 met together) whose card win rate is ${Math.round(COMBO_QUALIFY * 100)}%+ over the whole history before this year, applied together (any one buys); levels and exits kept`
-            : o.optRoi ? "Avg return: each card's best level by the card's own Avg return over the 7 full years before this year; cards on / off, combine and exits kept"
+            : o.optRoi ? "Avg return: each card's best level by the card's own Avg return in 4 years picked from the history before this year (worst, best, 2 nearest the average annual yield); cards on / off and exits kept"
             : o.optWin ? `Win rate: each card's best level by its win rate over the 7 full years before this year; cards on / off and exits kept`
             : o.optLong ? "Long term: tune the checked cards' levels, max hold indefinite, for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"
               : "Max profit: tune the checked cards' levels and the max hold for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"}>
@@ -164,6 +194,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           {s.loading ? <><span className="spinner spinner-sm" /> Loading…</> : "Back Test"}
         </button>
       </div>
+      <TrainYears goal={goal} p={p && matches ? p : null} span={s.span} />
       <div className="ml-body">
         {res && p && nOn > 0 && matches && <SideSummary r={res} />}
         {optError && <div className="ml-check warn">{optError}</div>}
@@ -209,7 +240,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
               <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
                 before={opt.before} onClose={() => setOpt(null)} />
             ) : (
-              <div className="ml-check warn">The loaded history is too short for the optimization (at least 50 K lines are needed). <button className="link" onClick={() => setOpt(null)}>Close</button></div>
+              <div className="ml-check warn">{o.optRoi ? "The loaded history is too short for the Avg return goal (it needs 4 full calendar years before this year)." : "The loaded history is too short for the optimization (at least 50 K lines are needed)."} <button className="link" onClick={() => setOpt(null)}>Close</button></div>
             )}
           </div>
         )}

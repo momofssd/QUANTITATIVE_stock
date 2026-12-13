@@ -1,7 +1,7 @@
 /** Shapes of the backend's JSON responses and live WebSocket messages. */
 
 export type Timeframe = "1Min" | "5Min" | "15Min" | "30Min" | "1Hour" | "4Hour" | "1Day" | "1Week" | "1Month";
-export type RangeKey = "1D" | "5D" | "1M" | "3M" | "6M" | "YTD" | "1Y" | "3Y" | "5Y" | "10Y" | "MAX" | "CUSTOM";
+export type RangeKey = "1D" | "5D" | "1M" | "3M" | "6M" | "YTD" | "1Y" | "2Y" | "3Y" | "5Y" | "10Y" | "MAX" | "CUSTOM";
 export type FeedLabel = "iex" | "sip" | "sip+iex";
 
 export interface Health {

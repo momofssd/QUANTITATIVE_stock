@@ -184,9 +184,9 @@ buy with its levels.
 
 **Exits and sizing**
 
-- **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop (0.5–6 ATR in steps of 0.5, 7 to 10 ATR), and a max hold (or none).
+- **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop (0.5–6 ATR in steps of 0.5, 7 to 10 ATR), and a max hold (5, 10, 20, 40, 60, 90, 120 or 180 candles, or Indefinite: none).
 - **Defaults (and Reset):** all five conditions on, any one is enough; Bollinger 2.5 SD on the close; RSI ≤ 30; MACD
-  7/21/5 P90; VIX +30% vs the 7-candle average; early bullish MA transition EMA 8/13/21, score ≥ 80, no trend filter; take profit +3.5 ATR, max hold indefinite, stop 10 ATR; $100 each buy,
+  7/21/5 P90; VIX +30% vs the 7-candle average; early bullish MA transition EMA 8/13/21, score ≥ 80, no trend filter; take profit +3.5 ATR, max hold 120 candles (2026-12-13; was indefinite), stop 10 ATR; $100 each buy,
   no max lots; size by win rate on; sell FIFO: cost, keep profit (the oldest lot; at a gain only its cost);
   buy at the signal close.
 - **Size of each buy:** a fixed number of shares, or a fixed dollar amount (fractional shares). You can also cap the
@@ -245,14 +245,18 @@ result and runs the new goal from there - so its result replaces the previous on
 profit, stop, the buy size, max lots, sell order, the Stronger reading and the rest are kept. Undo in the new result puts
 back the settings from before the switch. (Without the history loaded yet, the switch only resets; press
 Optimization.) Pressing Optimization again on the same goal searches from the current settings.
-Every goal (Max profit, Long-term, Win rate, Avg return) judges on the **7 full calendar years before the current
-year**: the year of the chart's selected range's end (usually this year) is left out. With the chart ending in 2026
+**Training years:** under the goal buttons, a line shows the years the selected goal trains on, from the loaded
+history, before it runs - e.g. Avg return on SPY "2019 +29% best · 2020 +16% near avg · 2022 −19% worst · 2025 +16%
+near avg", Max profit "2019 – 2025", Best combo "2016 – 2025".
+
+Max profit, Long-term and Win rate judge on the **7 full calendar years before the current year** (Avg return: 4
+picked years, Best combo: all the history before the current year - see below): the year of the chart's selected range's end (usually this year) is left out. With the chart ending in 2026
 that is 2019-01-01 → 2025-12-31, from the loaded history whatever range the chart shows; all the history before that
 year if shorter.
 
 - **What it searches:**
   - each checked condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles, early MA transition EMA set, minimum score and trend filter (its weights kept as set);
-  - **Max profit** mode: the max hold (5 / 10 / 20 / 40 candles or indefinite), with your take profit and stop.
+  - **Max profit** mode: the max hold (5 / 10 / 20 / 40 / 60 / 90 / 120 / 180 candles or indefinite - the same choices as the Max hold control), with your take profit and stop.
   - **Long-term** mode (the Max profit / Long-term switch next to the Optimization button): max hold indefinite - a
     lot is sold only by your take profit or stop, or held to the end. It carries the best 10 entries (not 3) through
     the stages. The switch is saved with the settings; a result from the other mode shows as out of date.
@@ -296,22 +300,41 @@ level of each entry card by that card's win rate (the rule above, with your exit
 
 **Optimization · Avg return goal**
 
-Choose **Avg return** (the default goal) to find the best level of each entry card by that card's own **Avg return** over the **7 full
-years before the current year** - the number the card shows on those years: every candle where it held, as a lot with
-your exits, sold or still held (valued at the period's last close).
+Choose **Avg return** (the default goal) to find the best level of each entry card by that card's own **Avg return** in
+**4 years picked from the history before the current year** - the number the card shows on those years: every candle
+where it held, as a lot with your exits, sold or still held.
+
+- **The 4 years (2026-12-13):** every full calendar year before the current year gets its **annual yield** - the
+  ticker's buy and hold, the year's last close ÷ the year before's last close − 1 (the history's first year has no close
+  before it; the current year is left out). Picked: the **worst** year, the **best** year and the **2 years nearest the
+  average** annual yield. The panel shows them, e.g. "2022 −65.0% worst year". Fewer than 4 such years: the goal does
+  not run.
 
 - **Each card on its own:** every level of the card (the same levels as the Win rate goal, 104 in all) goes through
-  the Back Test with only that card checked, with your exits and everything else, on those 7 years.
+  the Back Test with only that card checked, with your exits and everything else, on those 4 years.
 - **The best level wins:** the highest Avg return; ties go to the higher win rate, then more candles. A level that held
   on fewer than 5 candles ranks last (marked "too few"); a card with no level reaching 5 keeps its level.
-- **Nothing else changes:** no card is turned on or off, and how the conditions combine ("any" / "all") and the exits
-  stay as set. Unchecked cards get their best level too, for when they are checked.
+- **Cards turned off (2026-12-13):** a checked card is turned off when its best Avg return is not above a **random
+  entry** - a lot bought at every candle of the same 4 years with your exits, shown in the panel - or when no level
+  reaches 5 candles. No card is turned on; the exits stay as set. Unchecked cards get their best level too, for when
+  they are checked. Undo turns them back on.
 - **The table:** each card's best level and yours with the card's Avg return, win rate and pullback, and beside them
-  the Back Test with only that card checked (its buys - fewer when the Stronger reading or max lots skip some - and
-  ROI). "Show every level tried" lists them all.
-- **Nothing held back:** the best level is the best on those 7 years, not a forecast. With the chart on a shorter range
+  the Back Test with only that card checked, each picked year run on its own (its buys added up - fewer when the
+  Stronger reading or max lots skip some - and the average of the years' ROI). "Show every level tried" lists them all.
+- **Nothing held back:** the best level is the best in those 4 years, not a forecast. With the chart on a shorter range
   the card's numbers can differ from the table's.
 - **Loaded automatically:** the levels found are loaded into the backtest; Undo puts yours back.
+
+Test of the 4-year pick (2026-12-13, 61 tickers, 305 cards, default settings): in 2026, which neither pick saw, the
+cards' Avg return at the levels picked on the 4 years was +2.6% (2,140 candles) vs +2.8% at the levels picked on the 7
+full years and +2.8% at the default levels; the 4-year level was better than the 7-year one on 120 of 248 cards, about
+a coin flip. It changes which years decide, not how well the levels hold up. TSLA picks 2020 (+743%, best), 2022
+(−65%, worst), 2023 and 2024 (+102%, +63%, nearest its +109% average - pulled up by 2020).
+
+Turning cards off (2026-12-13, 65 tickers incl. TSLA, QQQ, SPY, IWM): 31 of 325 cards were turned off (MACD 11, BB
+8, the others 4 each), never all five. SPY: BB (+2.31%) and MACD (+1.60%) vs a random entry +3.08%. In 2026, which the
+pick did not see, the entry with those cards off averaged +2.04% a candle (1,599) vs +2.31% (2,004) with all five on at
+the same levels - better on 35 of 65 tickers: mixed, no clear gain.
 
 It first ranked by ROI on capital (2026-12-12), which favoured levels that buy more often: on SOXX over 3 years it
 picked RSI ≤ 35 (Avg return +6.23%, 27 candles) over ≤ 30 (+14.95%, 6 candles). Ranked by Avg return it picks ≤ 30.
