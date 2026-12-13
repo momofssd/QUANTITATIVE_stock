@@ -5,24 +5,24 @@
  * Options are remembered in localStorage.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BB_KS, CONV_LINES_MAX, CONV_LINES_MIN, CONV_RSIS, MA_LENS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, STRONGER_SCALES, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { BB_KS, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, CONV_WEIGHTS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, prepare, runStrategy, RSI_LEVELS, STRONGER_SCALES, VIX_DAYS, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
 const KEY = "qm.strategy.opts3";       // 3: all checked conditions required, one position at a time
 
 /** The strategy settings saved by the Live Charts backtest (the defaults if none). */
-/** once: the card's settings set to the MA bullish alignment defaults (SMA 5 / 10, rising, RSI of the cross K line ≤ the
- *  default; 2026-12-12), the rest of the saved settings kept */
-const CONV_PRESET = "qm.strategy.convPreset4";
+/** once: the card's settings set to the early bullish MA transition defaults (it replaced MA bullish alignment,
+ *  2026-12-12), the rest of the saved settings kept */
+const CONV_PRESET = "qm.strategy.convPreset7";
 
 export function loadOpts(): StrategyOptions {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<StrategyOptions> | null;
     if (!s || typeof s !== "object") return DEFAULT_STRATEGY;
     if (!localStorage.getItem(CONV_PRESET)) {
-      const { convMas, convMa, convRise, convRsi } = DEFAULT_STRATEGY;
-      Object.assign(s, { convMas, convMa, convRise, convRsi });
+      const { convSet, convMin, convW, convTrend } = DEFAULT_STRATEGY;
+      Object.assign(s, { convSet, convMin, convW: { ...convW }, convTrend });
       localStorage.setItem(KEY, JSON.stringify(s));      // saved, so every later load sees the same settings
       localStorage.setItem(CONV_PRESET, "1");
     }
@@ -60,17 +60,20 @@ export function normalizeOpts(s: Partial<StrategyOptions>): StrategyOptions {
   for (const k of ["streakN", "climaxVol"]) delete old[k];
   delete oldConds.streak; delete oldConds.climax;
   // the off-the-high card ("dd") and then volume near the bottom ("vol", both 2026-12-12) were removed
-  for (const k of ["offHigh", "offHighPct", "volPct", "convClose", "convSma", "convDays", "convTight"]) delete old[k];
+  for (const k of ["offHigh", "offHighPct", "volPct", "convClose", "convSma", "convDays", "convTight", "convMas", "convMa", "convRise", "convRsi"]) delete old[k];
   delete oldConds.dd; delete oldConds.vol;
-  // the merge card (key "conv"; MACD merging, then SMA merge, now MA merge breakout, 2026-12-12): unknown levels -> defaults
-  if (!CONV_RSIS.includes(o.convRsi)) o.convRsi = DEFAULT_STRATEGY.convRsi;
-  if (typeof o.convRise !== "boolean") o.convRise = DEFAULT_STRATEGY.convRise;
-  const ms = o.convMas;
-  o.convMas = Array.isArray(ms) && ms.length >= CONV_LINES_MIN && ms.length <= CONV_LINES_MAX && ms.every((n, i) => MA_LENS.includes(n) && (i === 0 || ms[i - 1] < n)) ? [...ms] : DEFAULT_STRATEGY.convMas;
-  if (o.convMa !== "ema" && o.convMa !== "sma") o.convMa = DEFAULT_STRATEGY.convMa;
+  // the "conv" card (MACD merging, SMA merge, MA merge breakout, MA bullish alignment, now early bullish MA transition,
+  // 2026-12-12): unknown levels -> defaults; each weight a whole number 0 - 50
+  if (!CONV_SET_KEYS.includes(o.convSet)) o.convSet = DEFAULT_STRATEGY.convSet;
+  if (!CONV_MINS.includes(o.convMin)) o.convMin = DEFAULT_STRATEGY.convMin;
+  if (!CONV_TRENDS.includes(o.convTrend)) o.convTrend = DEFAULT_STRATEGY.convTrend;
+  const w = (o.convW ?? {}) as Partial<Record<string, unknown>>;
+  o.convW = Object.fromEntries(CONV_FEATS.map((f) => { const v = w[f]; return [f, typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 50 ? v : CONV_WEIGHTS[f]]; })) as typeof o.convW;
   if (!["own", "fifo", "all", "cost", "profit", "fifo_cost"].includes(o.sellOrder)) o.sellOrder = DEFAULT_STRATEGY.sellOrder;
   if (typeof o.optLong !== "boolean") o.optLong = DEFAULT_STRATEGY.optLong;
   if (typeof o.optWin !== "boolean") o.optWin = DEFAULT_STRATEGY.optWin;
+  if (typeof o.optRoi !== "boolean") o.optRoi = DEFAULT_STRATEGY.optRoi;
+  if (o.optRoi) { o.optWin = false; o.optLong = false; }
   if (typeof o.sizeByWin !== "boolean") o.sizeByWin = DEFAULT_STRATEGY.sizeByWin;
   if (o.stronger !== null && !STRONGER_SCALES.includes(o.stronger)) o.stronger = DEFAULT_STRATEGY.stronger;
   // settings saved by an older version: its Fibonacci options (fib, fibSwing, fibTol) and the Fibonacci extension

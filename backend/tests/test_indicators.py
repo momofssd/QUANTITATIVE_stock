@@ -63,3 +63,13 @@ def test_three_ema_lengths_give_a_third_ema_column():
     assert p.ema == (5, 10, 20)
     assert {"ema1", "ema2", "ema3"} <= set(compute_all(frame(), intraday=False, p=p).columns)
     assert "ema3" not in compute_all(frame(), intraday=False, p=parse_params(None, "12,26", None, None, None)).columns
+
+
+def test_four_sma_lengths_give_a_fourth_sma_column():
+    p = parse_params("7,21,60,200", None, None, None, None)
+    assert p.sma == (7, 21, 60, 200)
+    out = compute_all(frame(), intraday=False, p=p)
+    assert {"sma1", "sma2", "sma3", "sma4"} <= set(out.columns)
+    assert "sma4" not in compute_all(frame(), intraday=False, p=parse_params("20,50,200", None, None, None, None)).columns
+    with pytest.raises(ValueError, match="sma must be 3 or 4"):
+        parse_params("1,2,3,4,5", None, None, None, None)

@@ -22,7 +22,7 @@ with SPY and QQQ.
 - Quote header (price, day change, 52-week range, volume) and symbol search.
 - Candlestick chart from 1-minute to monthly candles, with live updates over a WebSocket while the market is open.
   Pre- and post-market candles are optional.
-- Overlays: three SMAs, two EMAs, Bollinger Bands (20, 2.5) and VWAP. Panes below the chart: VIX, RSI (14), MACD and
+- Overlays: four SMAs (the fourth 200 by default), two EMAs, Bollinger Bands (20, 2.5) and VWAP. Panes below the chart: VIX, RSI (14), MACD and
   volume. Every length is adjustable.
 - Intraday intervals (1 min to 1 hour):
   - A dashed divider marks the start of each trading day, in every pane, and the time axis names the day ("Wed 12/9").
@@ -75,23 +75,20 @@ a minute on the free plan) is still reached, the server waits for the limit to r
 | RSI reaches the level | RSI (14) on the close is at or below 15 / 20 / 25 / 30 / 35 / 40 |
 | MACD bearish gap | buy into bearish momentum when the MACD gap is relatively large. Choose the MACD (5, 13, 4 · 7, 21, 5 · 8, 21, 5 · 12, 26, 9) and the percentile (80 / 85 / 90 / 95). The gap is the histogram, standardised as a z-score against the mean and standard deviation of the 252 candles before the current one (never the current one); an entry needs the signal line above the MACD line (histogram below 0) with the z-score at or beyond that percentile of those candles' bearish z-scores, and the histogram and MACD line still falling. One buy per bearish stretch; it ends when the MACD line crosses back above the signal line. While the condition is shown, the MACD pane draws the z-score (bars), the entry threshold (dotted) and the entries (arrows) |
 | VIX jumps | VIX is at least 10–30% above the average VIX of the previous 1 / 3 / 5 / 7 candles (default +30% above the 7-candle average; intraday candles use Yahoo's intraday VIX of the same interval) |
-| MA bullish alignment | the cross into bullish moving-average alignment: the picked lines (two or three of 5 / 10 / 20 / 50 / 60 / 200, each click toggles one; EMA or SMA; default SMA 5 / 10) line up bullishly - each shorter line above the next longer one - on this candle and did not on the one before. Options: every line rising too ("Rising": Required, the default, or Not needed) and RSI (14) on the cross candle at or below 45 / 50 / 55 / 60 / 65 (default 65), or Off. While it is checked the chart draws its lines (as EMA or SMA lines; the server sends a third EMA when asked for three), the chart's other moving averages hidden; your own come back when it is unchecked. On by default |
+| Early bullish MA transition | a weighted score (0 - 100) of an EMA set - fast / medium / slow: 5 / 8 / 13 aggressive, 5 / 10 / 20 balanced, 8 / 13 / 21 conservative (default) - at or above the minimum (50 / 60 / 70 / 80 / 90, default 80): MA compression ((max - min EMA) / ATR 14) in the lowest 20% of the 252 candles before, on this candle or one of the 4 before it, 20; the fast EMA's slope ((EMA - EMA 3 candles ago) / (3 ATR)) turned from negative to positive within 3 candles, 15; the medium EMA's slope accelerating, 15; the negative medium - slow gap (/ ATR) narrowing, 10; the slow EMA flat or rising (slope ≥ -0.03), 10; MACD (5, 13, 4) histogram up 2 candles in a row, 15; RSI (14) 40 - 60 and rising, 5; volume above 1.1 × its SMA 20, 5; the close crossing above the medium EMA, 5. The weights can be changed (0 - 50 each). It also needs the recent compression and the fast EMA rising, and optionally the close above SMA 50 / SMA 200 / both (default off); full alignment, every slope up, a MACD cross or ADX are not needed. One buy per setup: after a buy, none until the recent compression has ended. While it is checked the chart draws the three EMAs as its EMA lines; the SMAs stay as the Indicators menu has them. On by default |
 
-MA bullish alignment test (2026-12-12, 61 tickers, about 15 years of daily candles, first half / second half): the
-average 20-candle return after a buy (ATR) against 0.69 / 0.52 for a random candle - EMA 5 / 20 cross 0.71 / 0.60 (about
-random), SMA 20 / 50 cross 1.01 / 0.60, SMA 20 / 50 rising with an RSI 40 dip (the first defaults) 1.15 / 0.75 (416 / 418
-buys; 21% / 26% fell 3 ATR or more within 20 candles, random 29% / 30%), SMA 10 / 20 / 50 rising with the dip 0.97 /
-0.71. In the Back Test (ROI on peak capital) the 4 other cards gave 81.0 / 91.1%, with this card added 75.1 / 93.1%;
-alone 39.4 / 39.4% (defaults), 44.9 / 49.9% (no RSI dip), 80.8 / 80.5% (EMA 5 / 20, no rising or dip: many more buys,
-2,893 / 2,811). The defaults were then changed (2026-12-12, by the user after seeing it on SOXX) to SMA 5 / 10 rising with an RSI 35
-dip: alone 721 / 808 buys, 76% / 72% won, 67.6 / 56.0% (SMA 20 / 50 with an RSI 40 dip: 39.4 / 39.4%); with the 4
-cards 76.2 / 94.2%; SMA 5 / 10 with no dip, alone, 95.6 / 96.0%. Then (2026-12-12, the user) the RSI condition moved from the lowest RSI of the last 20 candles to the cross candle
-itself. RSI there is mostly 54 - 64 (median 58.8; 2 of 6,326 crosses at 35 or below), so the levels became 45 - 65. The
-win rate was 71 - 75% at every level, so a lower limit only cut buys - alone, by half: ≤ 50 44.8 / 42.7%, ≤ 55 63.2 /
-70.5%, ≤ 60 65.2 / 83.4%, ≤ 65 78.6 / 89.7% (the default; 2,316 / 2,340 buys), off 94.9 / 96.0%; with the 4 cards
-≤ 65 87.2 / 105.4% (4 cards 81.0 / 91.1%). It replaced (2026-12-12) "MA merge breakout" (2-3 lines merged by compression ratio, then fanning out
-upward; its last defaults EMA 5 / 10, ≤ 0.25, 5 candles, RSI ≤ 50 from a QQQ search: alone 60.7 / 70.6%, with the 4
-cards 88.1 / 103.7%), "SMA merge" and "MACD merging".
+Early bullish MA transition test (2026-12-12, 61 tickers, about 15 years of daily candles, first half / second half;
+the strategy data now carries volume for it). Average 20-candle return after a buy, in ATR, against 0.69 / 0.52 for a
+random candle: the defaults 0.74 / 0.52 (2,775 / 2,950 buys; 29% / 31% fell 3 ATR or more within 20 candles, random
+29% / 30%), 5 / 8 / 13 0.72 / 0.56, 8 / 13 / 21 0.73 / 0.60, score ≥ 90 0.82 / 0.64 (1,307 / 1,475), above SMA 200
+0.77 / 0.53 - about random. Recent compression alone 0.78 / 0.53; with each feature 0.71 - 0.78 / 0.51 - 0.67 (the
+narrowing gap best, 0.76 / 0.67). Back Test (ROI on peak capital): alone 55.6 / 86.9% (5 / 8 / 13 67.4 / 92.1%, 8 / 13
+/ 21 55.2 / 81.6%, above SMA 200 45.8 / 59.8%); with the 4 other cards 82.9 / 109.5% (the 4 cards 81.0 / 91.1%). The user then made 8 / 13 / 21 with a score ≥ 80 the
+default: alone 1,947 / 2,149 buys, 50.5 / 79.2%; with the 4 cards 80.9 / 103.7%. It
+replaced (2026-12-12) "MA bullish alignment" (the cross into bullish alignment of 2 - 3 picked SMAs / EMAs, every line
+rising, RSI of the cross candle at or below a level; last defaults SMA 5 / 10, RSI ≤ 55: alone 63.2 / 70.5%, with the 4
+cards 77.5 / 101.3%; a plain EMA 5 / 20 cross was about random, 0.71 / 0.60), which replaced "MA merge breakout" (its
+QQQ-picked defaults alone 60.7 / 70.6%, with the 4 cards 88.1 / 103.7%), "SMA merge" and "MACD merging".
 
 Entry cards tried and removed (2026-12): Off the high (how far the close was below the 30-candle high, against a
 percentile of the ticker's own history), Volume near the bottom (at most 5-25% of the last 250 candles' volume traded
@@ -117,7 +114,7 @@ next buy needs a condition it fires on to read stronger than it did at the last 
 | RSI | 5 points lower |
 | MACD gap | z-score 0.5 further past its threshold |
 | VIX jumps | a rise 10 percentage points larger (e.g. +40% instead of +30%) |
-| MA bullish alignment | RSI of the cross candle 5 points lower |
+| Early bullish MA transition | a score 5 points higher |
 
 "A bit stronger" is half a step and "Much stronger" two steps. A condition that wasn't met at the last buy needs to be
 one step past its own level. **Reset:** once 10 candles in a row pass with none of the checked conditions met, the
@@ -185,9 +182,9 @@ buy with its levels.
 
 **Exits and sizing**
 
-- **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop (0.5–6 ATR in steps of 0.5), and a max hold (or none).
-- **Defaults (and Reset):** all four conditions on, any one is enough; Bollinger 2.5 SD on the close; RSI ≤ 30; MACD
-  7/21/5 P95; VIX +30% vs the 7-candle average; take profit +3.5 ATR, max hold indefinite, stop 6 ATR; $100 each buy,
+- **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop (0.5–6 ATR in steps of 0.5, 7 to 10 ATR), and a max hold (or none).
+- **Defaults (and Reset):** all five conditions on, any one is enough; Bollinger 2.5 SD on the close; RSI ≤ 30; MACD
+  7/21/5 P90; VIX +30% vs the 7-candle average; early bullish MA transition EMA 8/13/21, score ≥ 80, no trend filter; take profit +3.5 ATR, max hold indefinite, stop 10 ATR; $100 each buy,
   no max lots; size by win rate on; sell FIFO: cost, keep profit (the oldest lot; at a gain only its cost);
   buy at the signal close.
 - **Size of each buy:** a fixed number of shares, or a fixed dollar amount (fractional shares). You can also cap the
@@ -235,56 +232,80 @@ buy with its levels.
 
 **Optimization**
 
-The **Optimization** button searches the entry conditions and the exits together. It looks for the highest ROI on
-capital used: total profit (sold + still held) ÷ the most money tied up at once. Ties go to the higher total profit.
+The **Optimization** button searches the levels of the entry cards you have checked and the exits together. It looks
+for the highest ROI on capital used: total profit (sold + still held) ÷ the most money tied up at once. Ties go to the
+higher total profit. It never turns a card on or off and never changes how the cards combine: only their levels.
+Every goal (Max profit, Long-term, Win rate, Avg return) judges on the **last 5 years** up to the end of the chart's
+selected range (usually today), from the loaded history whatever range the chart shows; all of it if shorter.
 
 - **What it searches:**
-  - which conditions are on (any of the 31 sets of the 5 cards) and how they combine (any one, or all within 1 / 3 / 5 / 10 candles);
-  - each condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles, MA bullish alignment lines, rising and RSI level (its type kept as set);
-  - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–6 ATR)
-    × max hold (5 / 10 / 20 / 40 candles or indefinite), 910 exits - in **Regular** mode.
-  - **Long-term** mode (the Regular / Long-term switch next to the Optimization button): no take profit and max hold
-    indefinite, × stop (none, 0.5–6 ATR) - 13 exits; with no stop a lot is never sold, held to the end. It carries the
+  - each checked condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles, early MA transition EMA set, minimum score and trend filter (its weights kept as set);
+  - the exits: take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR) × stop (none, 0.5–6 ATR, 7–10 ATR)
+    × max hold (5 / 10 / 20 / 40 candles or indefinite), 1,190 exits - in **Max profit** mode.
+  - **Long-term** mode (the Max profit / Long-term switch next to the Optimization button): no take profit and max hold
+    indefinite, × stop (none, 0.5–6 ATR, 7–10 ATR) - 17 exits; with no stop a lot is never sold, held to the end. It carries the
     best 10 entries (not 3) through the stages, since it has so few exits. The switch is saved with the settings; a
     result from the other mode shows as out of date.
-- **What it keeps as you set it:** buy at, the size of each buy, the max lots held and the
-  selling order.
+- **What it keeps as you set it:** which cards are checked, how they combine, buy at, the size of each buy, the max
+  lots held and the selling order.
 - **How it searches:** trying every combination would take millions of simulations, so it works in stages:
-  1. condition sets × how they combine, at your current levels and exit;
-  2. for the best 3 of those, each condition's levels in turn, twice over;
-  3. for the best 3 entries, all 496 exits. (If your current exit has no take profit, stages 1 and 2 use +3 ATR.)
+  1. each checked card's levels in turn (the others held), keeping the best 3 settings at each step, twice over, at
+     your current exit;
+  2. for the best 3 entries, every exit. (If your current exit has no take profit, stage 1 uses +3 ATR.)
 
-  That is about 1,500 simulations, a few seconds in the browser.
-- **Ranking:** by ROI on capital used in the search part. A candidate with fewer than 10 buys in the search part is
-  ranked last.
-- **Honesty check:** the history is split in time. The check period is the last 2 years up to the end of the
-  chart's selected range (usually today). The search period is the 5 years before that, taken from the loaded history
-  whatever range the chart shows. The search never sees the check period; the table shows what each combination did
-  there and where the pick ranks. A history too short for this (e.g. intraday) is split 70% search / 30% check
-  instead. Each part starts with nothing held. Lots still held at the end of a part are valued at its last close.
-- **Loaded automatically:** when the search ends, the best combination's conditions, levels and exits are loaded
-  into the backtest, so its results, the Results card and the buys / sells on the chart update straight away.
-  **Undo** puts your previous settings back; **Apply** on any other row loads that one instead.
+  With all 5 cards checked that is about 4,000 simulations in Max profit mode, a few seconds in the browser.
+- **Ranking:** by ROI on capital used over the last 5 years. A candidate with fewer than 10 buys there is ranked last.
+  The period starts with nothing held; lots still held at its end are valued at its last close.
+- **Nothing held back** (the user's choice, 2026-12-13): the pick is chosen on the same 5 years it is shown on, so it
+  always looks at least as good as your settings there - no promise for the years ahead. With the chart on a shorter
+  range (e.g. 3Y) the Back Test can show the pick doing worse than yours: set the chart to 5Y to see what it was
+  chosen on. Until 2026-12-13 it searched the 5 years before the last 2 and checked on those 2: on 61 tickers the
+  pick then beat the default in the unseen 2 years on only 25 (ROI 18.9% vs 23.4% on average).
+- **Loaded automatically:** when the search ends, the best combination's levels and exits are loaded into the
+  backtest, so its results, the Results card and the buys / sells on the chart update straight away. **Undo** puts
+  your previous settings back; **Apply** on any other row loads that one instead.
 
 **Optimization · Win rate goal**
 
-Choose **Win rate** on the Regular / Long-term / Win rate switch to give the optimization a different goal: the best
+Choose **Win rate** on the Max profit / Long-term / Win rate / Avg return switch to give the optimization a different goal: the best
 level of each entry card by that card's win rate (the rule above, with your exits).
 
-- **Each card on its own:** every level of the card is judged on the search period:
+- **Each card on its own:** every level of the card is judged on the last 5 years:
   - Bollinger: 3 widths × low / close;
   - RSI: 6 levels;
   - MACD: 4 sets × 4 percentiles;
-  - VIX: 4 rises × 4 lengths.
+  - VIX: 4 rises × 4 lengths;
+  - Early bullish MA transition: 3 EMA sets × 5 minimum scores × 4 trend filters (the weights kept).
 - **The best level wins:** ties go to more candles judged. Levels with fewer than 10 candles judged don't count.
-- **The 70% bar:** the card is turned on with its best level only if that wins **70% or more** in the search period.
-  Otherwise it is turned off.
-- **What it keeps as you set it:** exits, how the conditions combine, and everything else.
-- **Same periods as above:** the search and check periods are the same. The table shows each card's best level with
-  its win rate and average return in both periods. A card that is on but falls below 70% in the check period is
-  marked. "Show every level tried" lists all the levels.
-- **Loaded automatically:** the cards found are loaded into the backtest (Undo puts yours back). If no card reaches
-  70%, nothing changes.
+- **The 70% bar:** a mark only. A best level that wins **70% or more** is shown as reaching it;
+  one below is marked "Below 70%". No card is turned on or off.
+- **What it keeps as you set it:** which cards are checked, exits, how the conditions combine, and everything else.
+- **The table:** each card's best level with its win rate and average return over the 5 years. "Show every level
+  tried" lists all the levels.
+- **Loaded automatically:** each card's best level is loaded into the backtest (Undo puts yours back). A card with no
+  level judged on 10 candles or more keeps its level; if none has one, nothing changes.
+
+**Optimization · Avg return goal**
+
+Choose **Avg return** (the default goal) to find the best level of each entry card by that card's own **Avg return** over the **last 5
+years** up to the chart's end - the number the card shows (on a 5Y chart): every candle where it held, as a lot with
+your exits, sold or still held (valued at the period's last close).
+
+- **Each card on its own:** every level of the card (the same levels as the Win rate goal, 104 in all) goes through
+  the Back Test with only that card checked, with your exits and everything else, on the last 5 years.
+- **The best level wins:** the highest Avg return; ties go to the higher win rate, then more candles. A level that held
+  on fewer than 5 candles ranks last (marked "too few"); a card with no level reaching 5 keeps its level.
+- **Nothing else changes:** no card is turned on or off, and how the conditions combine ("any" / "all") and the exits
+  stay as set. Unchecked cards get their best level too, for when they are checked.
+- **The table:** each card's best level and yours with the card's Avg return, win rate and pullback, and beside them
+  the Back Test with only that card checked (its buys - fewer when the Stronger reading or max lots skip some - and
+  ROI). "Show every level tried" lists them all.
+- **Nothing held back:** the best level is the best on those 5 years, not a forecast. With the chart on a shorter range
+  the card's numbers can differ from the table's.
+- **Loaded automatically:** the levels found are loaded into the backtest; Undo puts yours back.
+
+It first ranked by ROI on capital (2026-12-12), which favoured levels that buy more often: on SOXX over 3 years it
+picked RSI ≤ 35 (Avg return +6.23%, 27 candles) over ≤ 30 (+14.95%, 6 candles). Ranked by Avg return it picks ≤ 30.
 
 **Overfitting: what is guarded against and what isn't**
 
@@ -298,15 +319,13 @@ Guarded against:
 - **Luck.** The 95% interval of the average return is bootstrapped by episode, and it must stay above zero.
 - **A rule that only works because the stock went up.** The rule must beat buying on random candles with the same
   exits, over the whole range and in each half of it.
-- **Picking the best of many combinations.** The optimization searches the 5 years before the last 2 years only, and
-  shows those 2 years, which it never saw.
 - **Too many knobs.** Indicator lengths (BB 20, RSI 14, ATR 14) are fixed, and each level has only a
   few choices.
 
 Not guarded against, so keep these in mind:
 
-- **Reusing the check period.** The 30% check is honest only the first time you look at it. If you change the
-  settings until the check period looks good, it has become part of the search.
+- **Picking the best of many combinations.** Every optimization goal picks on the last 5 years and holds nothing back,
+  so its pick always looks good on those years. Judge it on other years (move the chart's end date) before trusting it.
 - **One stock and one period.** The check is the same symbol in the latest 30% of its history, which is one market
   regime. Before trusting a rule, run it on many other symbols, and also on symbols you didn't pick because they
   looked good.

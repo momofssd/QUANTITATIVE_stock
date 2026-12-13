@@ -43,7 +43,7 @@ def compute_all(
 ) -> pd.DataFrame:
     """Return a frame of indicator columns aligned to df's index.
 
-    Column names are positional (sma1..sma3, ema1..ema2, ema3 when three EMA lengths are given) so they stay stable when lengths change;
+    Column names are positional (sma1..sma3, sma4 when four SMA lengths are given, ema1..ema2, ema3 when three EMA lengths are given) so they stay stable when lengths change;
     the lengths themselves are reported alongside the data.
     """
     p = p or IndicatorParams()

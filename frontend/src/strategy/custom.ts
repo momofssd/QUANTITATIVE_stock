@@ -14,18 +14,20 @@
  *   vix  the VIX jumped: its value at the K line's close is at least vixRise % above the average of the previous vixDays K
  *        lines' VIX (daily and longer: the period's VIX close; intraday: Yahoo intraday VIX of the same interval,
  *        which only covers the recent past - older K lines have no VIX and never meet the condition)
- *   conv MA bullish alignment cross: two or three moving averages of the close (convMas, of 5 / 10 / 20 / 50 / 60 /
- *        200, default 5 / 10; convMa EMA or SMA, default SMA) line up bullishly - each shorter one above the next
- *        longer one - on this K line and did not on the one before (the cross into alignment); with convRise every
- *        line also rising (default on), and RSI (14) on this K line at or below convRsi (45 - 65, or off; default 65).
- *        While it is checked the chart draws the lines.
- *        (SMA 5 / 10 picked by the user 2026-12-12. RSI on the cross K line is mostly 54 - 64; on 61 tickers the win
- *        rate was about the same at every level, so a lower limit only cut buys: alone, by half, 44.8 / 42.7% ROI at
- *        ≤ 50, 78.6 / 89.7% at ≤ 65, 94.9 / 96.0% off. Plain EMA crosses were about random.)
+ *   conv early bullish MA transition: a weighted score (CONV_FEATS, weights convW, default 100 in all) of the EMA
+ *        set convSet (fast / medium / slow: 5-8-13, 5-10-20, 8-13-21 default) at or above convMin (default 80) - MA
+ *        compression ((max - min EMA) / ATR 14) in the lowest 20% of the 252 K lines before, on this K line or one of
+ *        the 4 before it (also required); the fast EMA's slope ((EMA[t] - EMA[t-3]) / (3 ATR)) turned positive within
+ *        3 K lines; the medium EMA's slope accelerating; the negative medium - slow gap (/ ATR) narrowing; the slow
+ *        EMA flat or rising (slope >= -0.03); MACD (5, 13, 4) histogram up 2 K lines in a row; RSI (14) 40 - 60 and
+ *        rising; volume > 1.1 x its SMA 20; the close crossing above the medium EMA. It also needs the fast EMA
+ *        rising, and the close above SMA 50 / SMA 200 if convTrend asks. One buy per setup: after a buy, none until
+ *        the recent compression has ended. Full alignment, all slopes up, a MACD cross or ADX are not required.
+ *        While it is checked the chart draws the three EMAs.
  * Combine: "all" = every chosen condition held at some K line of the last `window` K lines (1 = the same K line) and
  * at least one of them at t itself (so a signal fires when the set completes); "any" = at least one holds at t.
  */
-import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr as atrF, ema as emaF, lowerBand, MACD_SETS, macdOf, rsi as rsiF, sma as smaF, type Macd, type MacdSet, type StrategyInput } from "./indicators";
+import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr as atrF, ema as emaF, lowerBand, MACD_SETS, macdOf, percentileOf, rsi as rsiF, sma as smaF, type Macd, type MacdSet, type StrategyInput } from "./indicators";
 
 export { MACD_SETS, type MacdSet };
 
@@ -44,15 +46,35 @@ export type BbK = 2 | 2.5 | 3;
 export const BB_KS: BbK[] = [2, 2.5, 3];
 /** the RSI levels offered */
 export const RSI_LEVELS = [15, 20, 25, 30, 35, 40];
-/** MA bullish alignment: the RSI levels it offers for the cross K line (100 = off; RSI there is mostly 54 - 64, as the
- *  price has been rising) and the lengths it can pick two or three of */
-export const CONV_RSIS = [45, 50, 55, 60, 65, 100];
-export const MA_LENS = [5, 10, 20, 50, 60, 200];
-/** how many lines may be picked (alignment needs two; the chart draws up to three of a type) */
-export const CONV_LINES_MIN = 2, CONV_LINES_MAX = 3;
-export type MaType = "ema" | "sma";
-/** a moving average of the close, as the chart draws it (EMA: pandas ewm span, adjust off; SMA: simple) */
-export const maOf = (x: number[], n: number, type: MaType) => (type === "ema" ? emaF(x, n) : smaF(x, n));
+/** Early bullish MA transition: the EMA sets (fast, medium, slow) and their names */
+export const CONV_SETS = { "5-8-13": [5, 8, 13], "5-10-20": [5, 10, 20], "8-13-21": [8, 13, 21] } as const;
+export type ConvSet = keyof typeof CONV_SETS;
+export const CONV_SET_KEYS = Object.keys(CONV_SETS) as ConvSet[];
+export const CONV_SET_NAME: Record<ConvSet, string> = { "5-8-13": "aggressive", "5-10-20": "balanced", "8-13-21": "conservative" };
+export const convSetLabel = (k: ConvSet) => CONV_SETS[k].join("/");
+/** the scored features, their names and default weights (100 in all) */
+export type ConvFeat = "comp" | "fastTurn" | "medAccel" | "gapNarrow" | "slowFlat" | "macdUp" | "rsiMid" | "relVol" | "closeCross";
+export const CONV_FEATS: ConvFeat[] = ["comp", "fastTurn", "medAccel", "gapNarrow", "slowFlat", "macdUp", "rsiMid", "relVol", "closeCross"];
+export const CONV_FEAT_NAME: Record<ConvFeat, string> = {
+  comp: "MA compression in the lowest 20% of the last 252 K lines", fastTurn: "Fast EMA slope turns from negative to positive",
+  medAccel: "Medium EMA slope accelerating", gapNarrow: "Negative medium - slow EMA gap narrowing", slowFlat: "Slow EMA flat or rising",
+  macdUp: "MACD (5, 13, 4) histogram up 2 K lines in a row", rsiMid: "RSI (14) between 40 and 60 and rising",
+  relVol: "Relative volume above 1.1", closeCross: "Close crosses above the medium EMA",
+};
+export const CONV_FEAT_SHORT: Record<ConvFeat, string> = {
+  comp: "compression", fastTurn: "fast turn", medAccel: "medium accel.", gapNarrow: "gap narrowing", slowFlat: "slow flat/up",
+  macdUp: "MACD up", rsiMid: "RSI 40-60 up", relVol: "volume", closeCross: "close > medium",
+};
+export const CONV_WEIGHTS: Record<ConvFeat, number> = { comp: 20, fastTurn: 15, medAccel: 15, gapNarrow: 10, slowFlat: 10, macdUp: 15, rsiMid: 5, relVol: 5, closeCross: 5 };
+/** the minimum scores offered, and the trend filters (close above SMA 50 / SMA 200 / both) */
+export const CONV_MINS = [50, 60, 70, 80, 90];
+export type ConvTrend = "off" | "50" | "200" | "both";
+export const CONV_TRENDS: ConvTrend[] = ["off", "50", "200", "both"];
+/** compression: at or below this percentile of the CONV_COMP_HIST K lines before, on this K line or one of the
+ *  CONV_COMP_RECENT - 1 before it; the fast slope turned positive within CONV_TURN K lines; the slow EMA counts as flat
+ *  down to a slope of CONV_FLAT (ATR per K line); relative volume above CONV_VOL (volume / its SMA 20) */
+export const CONV_COMP_PCT = 20, CONV_COMP_HIST = 252, CONV_COMP_RECENT = 5, CONV_TURN = 3, CONV_FLAT = -0.03, CONV_VOL = 1.1;
+const CONV_MACD: MacdSet = "5-13-4";
 
 export interface StrategyOptions {
   conds: Record<CondKey, boolean>;
@@ -69,12 +91,11 @@ export interface StrategyOptions {
   /** adaptive MACD: which MACD, and the percentile (80-95) of the history's positive gaps a bullish gap must reach */
   macdSet: MacdSet;
   macdPct: number;
-  /** MA bullish alignment: the lines (MA_LENS, shortest first) and their type; every line rising too (convRise); the
-   *  RSI (14) of the cross K line at or below convRsi (CONV_RSIS; 100 = off) */
-  convMas: number[];
-  convMa: MaType;
-  convRise: boolean;
-  convRsi: number;
+  /** early bullish MA transition: the EMA set, the score needed, each feature's weight, and the trend filter */
+  convSet: ConvSet;
+  convMin: number;
+  convW: Record<ConvFeat, number>;
+  convTrend: ConvTrend;
   /** take profit at close + target x ATR */
   target: number | null;     // null = indefinite: only the stop / max hold sells
   /** time exit: the close of the hold-th K line after the signal */
@@ -100,6 +121,9 @@ export interface StrategyOptions {
   optLong: boolean;
   /** optimization goal: each card's best levels by its win rate (cards under WIN_MIN off); exits kept */
   optWin: boolean;
+  /** optimization goal: each card's best levels by the card's own average return in the chart's date range; no card
+   *  turned on or off, combine and exits kept */
+  optRoi: boolean;
   /** size each buy by its card's win rate (see winSizer): the checked cards ranked by win rate get 1.5 / 1 / 0.5 /
    *  0.25 times the buy amount; a buy takes the best share of the cards that fired it */
   sizeByWin: boolean;
@@ -116,7 +140,7 @@ export interface StrategyOptions {
 
 /** Stronger reading: one step per condition - BB: 0.5 ATR further below the band, RSI: 5 points lower, MACD: gap z 0.5
  *  further past its threshold, VIX: a rise 10 percentage points larger. */
-export const STRONGER_STEP: Record<CondKey, number> = { bb: 0.5, rsi: 5, macd: 0.5, vix: 10, conv: 5 };
+export const STRONGER_STEP: Record<CondKey, number> = { bb: 0.5, rsi: 5, macd: 0.5, vix: 10, conv: 5 };  // conv: score points
 /** stronger reading: K lines in a row with no checked condition met that reset it */
 export const STRONGER_QUIET = 10;
 /** the step sizes offered (times STRONGER_STEP) */
@@ -125,7 +149,7 @@ export const STRONGER_SCALES = [0.5, 1, 2];
 export const strongerText = (k: CondKey, x: number) => {
   const v = STRONGER_STEP[k] * x, n = Number.isInteger(v) ? String(v) : v.toFixed(v * 10 % 1 ? 2 : 1);
   return k === "bb" ? `${n} ATR further below the band` : k === "rsi" ? `RSI ${n} points lower`
-    : k === "macd" ? `MACD gap z ${n} lower` : k === "conv" ? `RSI ${n} points lower` : `VIX rise ${n} points larger`;
+    : k === "macd" ? `MACD gap z ${n} lower` : k === "conv" ? `score ${n} points higher` : `VIX rise ${n} points larger`;
 };
 
 /** Shares one buy gets at `price`. */
@@ -137,18 +161,18 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, vix: true, conv: true }, combine: "any", window: 1,
-  bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, convRsi: 65, convMas: [5, 10], convMa: "sma", convRise: true,
-  macdSet: "7-21-5", macdPct: 95, target: 3.5, hold: null, entry: "close", stop: 6,
-  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false,
+  bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, convSet: "8-13-21", convMin: 80, convW: CONV_WEIGHTS, convTrend: "off",
+  macdSet: "7-21-5", macdPct: 90, target: 3.5, hold: null, entry: "close", stop: 10,
+  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false, optRoi: true,
   sizeByWin: true, stronger: 0.5,
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
   bb: "Breaks the lower Bollinger band", rsi: "RSI reaches the level", macd: "MACD bearish gap",
-  vix: "VIX jumps", conv: "MA bullish alignment",
+  vix: "VIX jumps", conv: "Early bullish MA transition",
 };
 
-export const COND_SHORT: Record<CondKey, string> = { bb: "BB", rsi: "RSI", macd: "MACD", vix: "VIX", conv: "MA align" };
+export const COND_SHORT: Record<CondKey, string> = { bb: "BB", rsi: "RSI", macd: "MACD", vix: "VIX", conv: "Early MA" };
 
 const BB_LEN = 20, WARM = 30;
 
@@ -172,8 +196,9 @@ export interface Prepared {
   /** each MACD over the whole loaded data (index = data index; chart row r is data index start + r): the adaptive
    *  MACD's history and state run from the first K line */
   macd: { sets: Record<MacdSet, Macd> };
-  /** each moving average of the close (MA_LENS, EMA and SMA) over the whole loaded data (index = data index) */
-  ma: Record<MaType, Record<number, number[]>>;
+  /** over the whole loaded data (index = data index), for the early MA transition: close, ATR (14), RSI (14), volume
+   *  (NaN when the server sent none), EMAs of the close (every CONV_SETS length), SMA 50 and SMA 200 */
+  full: { close: number[]; atr: number[]; rsi: number[]; vol: number[]; ema: Record<number, number[]>; sma50: number[]; sma200: number[] };
   scanned: number;
 }
 
@@ -209,7 +234,10 @@ export function prepare(d: StrategyInput): Prepared {
     },
     lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R),
     macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd> },
-    ma: { ema: Object.fromEntries(MA_LENS.map((n) => [n, maOf(d.close, n, "ema")])), sma: Object.fromEntries(MA_LENS.map((n) => [n, maOf(d.close, n, "sma")])) },
+    full: {
+      close: d.close, atr: A, rsi: R, vol: d.volume ?? d.close.map(() => NaN),
+      ema: Object.fromEntries([...new Set(Object.values(CONV_SETS).flat())].map((n) => [n, emaF(d.close, n)])), sma50: smaF(d.close, 50), sma200: smaF(d.close, 200),
+    },
     scanned: rows.length,
     vix: vixCol(d.vix), vixChg: Object.fromEntries(VIX_DAYS.map((n) => [n, vixCol(vixVsAvg(d.vix, n))])) as Record<VixDays, number[]>,
     vixAvailable: rows.length ? rows.filter((i) => Number.isFinite(d.vix?.[i] ?? NaN)).length / rows.length : 0,
@@ -243,14 +271,7 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
     if (!Number.isFinite(v)) return "no VIX data";
     return `${v.toFixed(2)}, ${Number.isFinite(ch) ? `${ch >= 0 ? "+" : "−"}${Math.abs(ch).toFixed(1)}%` : "—"} vs the average of the previous ${o.vixDays === 1 ? "K line" : `${o.vixDays} K lines`} (≥ ${o.vixRise}%)`;
   }
-  if (k === "conv") {
-    const st = convState(p, o), d = p.start + i, lines = o.convMas.map((k) => p.ma[o.convMa][k]), ty = o.convMa.toUpperCase();
-    if (!lines.every((v) => Number.isFinite(v[d]))) return `${ty} ${o.convMas.join(" / ")}: not enough data yet`;
-    const vals = o.convMas.map((k, j) => `${ty}${k} ${lines[j][d].toFixed(2)}`).join(", ");
-    const q = convAt(lines, d), rsiTxt = o.convRsi >= 100 ? "" : ` · RSI ${p.rsi[i].toFixed(1)} (needs ≤ ${o.convRsi})`;
-    const state = !q.aligned ? "not lined up bullishly" : st.aligned[i - 1] ? "lined up bullishly (since an earlier K line: no new cross)" : "crossed into bullish alignment on this K line";
-    return `${vals}: ${state}${o.convRise ? ` · ${q.rising ? "all rising" : "not all rising (needed)"}` : ""}${rsiTxt}${st.fires[i] ? " · entry on this K line" : ""}`;
-  }
+  if (k === "conv") return convText(o, convReadRow(p, o, i), convState(p, o).armed[i - 1] !== 0, convState(p, o).fires[i] === 1);
   const m = macdRows(p, o), d = p.start + i, ad = m.adaptive;
   const z = ad.z[d], thr = ad.bearThr[d], h = p.macd.sets[o.macdSet].hist[d];
   let last = "no entry yet";
@@ -260,43 +281,125 @@ export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number
     + ` (entry needs signal above and z ≤ ${Number.isFinite(thr) ? (-thr).toFixed(2) : "— (not enough history)"}, P${o.macdPct}) · ${last}`;
 }
 
-/** The lines at data index d (each line's values, shortest first): lined up bullishly (each above the next longer one)
- *  and every one rising. */
-export function convAt(lines: ArrayLike<number>[], d: number): { aligned: boolean; rising: boolean } {
-  let aligned = true, rising = true;
-  lines.forEach((v, k) => {
-    if (!(v[d] > v[d - 1])) rising = false;
-    if (!Number.isFinite(v[d]) || (k > 0 && !(lines[k - 1][d] > v[d]))) aligned = false;
-  });
-  return { aligned, rising };
+/** What the early MA transition reads, over the whole data (index = data index): the set's three EMAs (fast, medium,
+ *  slow), ATR (14), close, RSI (14), the MACD (5, 13, 4) histogram, volume, SMA 50 and SMA 200. */
+export interface ConvSrc {
+  F: ArrayLike<number>; M: ArrayLike<number>; S: ArrayLike<number>; A: ArrayLike<number>; close: ArrayLike<number>;
+  rsi: ArrayLike<number>; hist: ArrayLike<number>; vol: ArrayLike<number>; sma50: ArrayLike<number>; sma200: ArrayLike<number>;
 }
-/** Whether the alignment cross buys: lined up now and not before, rising if asked, RSI at or below the level if asked. Shared by the
- *  backtest and the hover so both judge alike. */
-export const convBuys = (o: Pick<StrategyOptions, "convRise" | "convRsi">, now: { aligned: boolean; rising: boolean }, before: boolean, rsi: number) =>
-  now.aligned && !before && (!o.convRise || now.rising) && (o.convRsi >= 100 || rsi <= o.convRsi);
+/** MA compression at data index d: (max - min of the three EMAs) / ATR (14). */
+export const convComp = (s: Pick<ConvSrc, "F" | "M" | "S" | "A">, d: number) =>
+  (Math.max(s.F[d], s.M[d], s.S[d]) - Math.min(s.F[d], s.M[d], s.S[d])) / s.A[d];
+/** an EMA's slope at d: (EMA[d] - EMA[d-3]) / (3 x ATR[d]) */
+const convSlope = (x: ArrayLike<number>, a: ArrayLike<number>, d: number) => (x[d] - x[d - 3]) / (3 * a[d]);
+/** The CONV_COMP_PCT percentile of the compression over the CONV_COMP_HIST K lines before d (NaN: fewer of them). */
+export function convCompThr(comp: (j: number) => number, d: number): number {
+  if (d < CONV_COMP_HIST) return NaN;
+  const v: number[] = [];
+  for (let j = d - CONV_COMP_HIST; j < d; j++) { const c = comp(j); if (!Number.isFinite(c)) return NaN; v.push(c); }
+  return percentileOf(v.sort((a, b) => a - b), CONV_COMP_PCT);
+}
+/** The early MA transition's reading at one K line. */
+export interface ConvRead {
+  ok: boolean; comp: number; thr: number;
+  /** compression in the lowest 20% on this K line or one of the CONV_COMP_RECENT - 1 before (required) */
+  recent: boolean;
+  /** the fast EMA rising (required) */
+  momentum: boolean;
+  above50: boolean; above200: boolean;
+  hits: Record<ConvFeat, boolean>;
+}
+/** The reading at data index d. thr: convCompThr at d; compBefore: compression in the lowest 20% on one of the
+ *  CONV_COMP_RECENT - 1 K lines before d. Shared by the backtest and the hover so both judge alike. */
+export function convRead(s: ConvSrc, d: number, thr: number, compBefore: boolean): ConvRead {
+  const comp = convComp(s, d), recent = (Number.isFinite(thr) && comp <= thr) || compBefore;
+  const sF = convSlope(s.F, s.A, d), sM = convSlope(s.M, s.A, d), sM1 = convSlope(s.M, s.A, d - 1), sS = convSlope(s.S, s.A, d);
+  let turned = false;
+  for (let k = 1; k <= CONV_TURN; k++) if (s.F[d - k] - s.F[d - k - 3] <= 0) turned = true;
+  const gap = (s.M[d] - s.S[d]) / s.A[d], gap1 = (s.M[d - 1] - s.S[d - 1]) / s.A[d - 1];
+  let vs = 0;
+  for (let j = d - 19; j <= d; j++) vs += s.vol[j];
+  const h = s.hist, r = s.rsi;
+  return {
+    ok: d >= 30 && [comp, sF, sM, sM1, sS, gap, gap1].every(Number.isFinite), comp, thr, recent, momentum: sF > 0,
+    above50: s.close[d] > s.sma50[d], above200: s.close[d] > s.sma200[d],
+    hits: {
+      comp: recent, fastTurn: sF > 0 && turned, medAccel: sM > sM1, gapNarrow: gap < 0 && gap > gap1, slowFlat: sS >= CONV_FLAT,
+      macdUp: h[d] > h[d - 1] && h[d - 1] > h[d - 2], rsiMid: r[d] >= 40 && r[d] <= 60 && r[d] > r[d - 1],
+      relVol: s.vol[d] > CONV_VOL * (vs / 20), closeCross: s.close[d] > s.M[d] && s.close[d - 1] <= s.M[d - 1],
+    },
+  };
+}
+type ConvOpts = Pick<StrategyOptions, "convSet" | "convMin" | "convW" | "convTrend">;
+/** The score: the weights of the features that hold. */
+export const convScore = (o: Pick<ConvOpts, "convW">, q: ConvRead) => CONV_FEATS.reduce((t, f) => t + (q.hits[f] ? o.convW[f] : 0), 0);
+export const convTrendOk = (o: Pick<ConvOpts, "convTrend">, q: ConvRead) =>
+  o.convTrend === "off" || (o.convTrend === "50" ? q.above50 : o.convTrend === "200" ? q.above200 : q.above50 && q.above200);
+/** Whether it buys: a new setup (armed: no buy since the last compression ended), recent compression, the fast EMA
+ *  rising, the trend filter, and the score at or above the minimum. */
+export const convBuys = (o: ConvOpts, q: ConvRead, armed: boolean) =>
+  armed && q.ok && q.recent && q.momentum && convTrendOk(o, q) && convScore(o, q) >= o.convMin;
+/** The reading in words. */
+export function convText(o: ConvOpts, q: ConvRead, armed: boolean, fires: boolean): string {
+  if (!q.ok) return "not enough data yet";
+  const sc = convScore(o, q), got = CONV_FEATS.filter((f) => q.hits[f] && o.convW[f] > 0).map((f) => `${CONV_FEAT_SHORT[f]} ${o.convW[f]}`);
+  const why = [!q.recent && "no MA compression in the lowest 20% within 5 K lines", q.recent && !armed && "already bought this setup",
+    !q.momentum && "fast EMA not rising", !convTrendOk(o, q) && `close not above SMA ${o.convTrend === "both" ? "50 and 200" : o.convTrend}`].filter(Boolean);
+  return `EMA ${convSetLabel(o.convSet)} · compression ${Number.isFinite(q.comp) ? q.comp.toFixed(2) : "—"} ATR (lowest 20% ≤ ${Number.isFinite(q.thr) ? q.thr.toFixed(2) : "—"})`
+    + ` · score ${sc} (needs ${o.convMin})${got.length ? `: ${got.join(", ")}` : ""}${why.length ? ` · ${why.join(" · ")}` : ""}${fires ? " · entry on this K line" : ""}`;
+}
 
-/** MA bullish alignment per chart row: aligned (the lines lined up bullishly) and fires (1 where it buys). (Computed
- *  once per history and setting.) */
-export interface ConvState { aligned: Uint8Array; fires: Int8Array }
+/** The set's inputs over the whole data. */
+export const convSrc = (p: Prepared, set: ConvSet): ConvSrc => {
+  const [f, m, s] = CONV_SETS[set], x = p.full;
+  return { F: x.ema[f], M: x.ema[m], S: x.ema[s], A: x.atr, close: x.close, rsi: x.rsi, hist: p.macd.sets[CONV_MACD].hist, vol: x.vol, sma50: x.sma50, sma200: x.sma200 };
+};
+/** Per data index: the compression, its lowest-20% threshold, and whether it was in the lowest 20% (per set). */
+interface ConvBase { comp: Float64Array; thr: Float64Array; low: Uint8Array }
+const convBaseCache = new WeakMap<Prepared, Map<ConvSet, ConvBase>>();
+function convBase(p: Prepared, set: ConvSet): ConvBase {
+  let cache = convBaseCache.get(p);
+  if (!cache) { cache = new Map(); convBaseCache.set(p, cache); }
+  const hit = cache.get(set);
+  if (hit) return hit;
+  const s = convSrc(p, set), n = p.full.close.length, comp = new Float64Array(n), thr = new Float64Array(n), low = new Uint8Array(n);
+  for (let d = 0; d < n; d++) comp[d] = convComp(s, d);
+  for (let d = 0; d < n; d++) { thr[d] = convCompThr((j) => comp[j], d); low[d] = comp[d] <= thr[d] ? 1 : 0; }
+  const b = { comp, thr, low };
+  cache.set(set, b);
+  return b;
+}
+/** compression in the lowest 20% on one of the CONV_COMP_RECENT - 1 data indexes before d */
+const convBefore = (low: ArrayLike<number>, d: number) => { for (let j = d - CONV_COMP_RECENT + 1; j < d; j++) if (low[j]) return true; return false; };
+/** The reading at chart row r. */
+export function convReadRow(p: Prepared, o: ConvOpts, r: number): ConvRead {
+  const b = convBase(p, o.convSet), d = p.start + r;
+  return convRead(convSrc(p, o.convSet), d, b.thr[d], convBefore(b.low, d));
+}
+
+/** Early MA transition per chart row: armed (after the row: no buy since the last compression ended) and fires (1 where
+ *  it buys). (Computed once per history and setting.) */
+export interface ConvState { armed: Uint8Array; fires: Int8Array }
 const convCache = new WeakMap<Prepared, Map<string, ConvState>>();
-type ConvOpts = Pick<StrategyOptions, "convMas" | "convMa" | "convRise" | "convRsi">;
 export function convState(p: Prepared, o: ConvOpts): ConvState {
-  const key = `${o.convMa}${o.convMas.join("/")}-${o.convRise}-${o.convRsi}`;
+  const key = JSON.stringify([o.convSet, o.convMin, o.convW, o.convTrend]);
   let cache = convCache.get(p);
   if (!cache) { cache = new Map(); convCache.set(p, cache); }
   const hit = cache.get(key);
   if (hit) return hit;
-  const c = p.chart, n = c.time.length, lines = o.convMas.map((k) => p.ma[o.convMa][k]);
-  const st: ConvState = { aligned: new Uint8Array(n), fires: new Int8Array(n) };
+  const c = p.chart, n = c.time.length;
+  const st: ConvState = { armed: new Uint8Array(n), fires: new Int8Array(n) };
+  let armed = true;
   for (let r = 0; r < n; r++) {
-    const d = p.start + r, q = convAt(lines, d), before = convAt(lines, d - 1).aligned;
-    st.aligned[r] = q.aligned ? 1 : 0;
-    if (c.usable[r] && convBuys(o, q, before, p.rsi[r])) st.fires[r] = 1;
+    const q = convReadRow(p, o, r);
+    if (!q.recent) armed = true;
+    if (c.usable[r] && convBuys(o, q, armed)) { st.fires[r] = 1; armed = false; }
+    st.armed[r] = armed ? 1 : 0;
   }
   cache.set(key, st);
   return st;
 }
-/** MA bullish alignment per chart row: 1 where it buys (convState.fires). */
+/** Early MA transition per chart row: 1 where it buys (convState.fires). */
 export const convRows = (p: Prepared, o: ConvOpts) => convState(p, o).fires;
 
 /** The adaptive MACD per chart row (state, signals) and over the whole data (z-scored gap, thresholds). */
@@ -325,7 +428,7 @@ export function depthAt(p: Prepared, o: StrategyOptions, k: CondKey, i: number):
   if (k === "bb") return (p.lower[o.bbK][i] - (o.bbPrice === "low" ? c.low[i] : c.close[i])) / c.atr[i];
   if (k === "rsi") return o.rsiLevel - p.rsi[i];
   if (k === "macd") { const ad = macdRows(p, o).adaptive, d = p.start + i; return -ad.z[d] - ad.bearThr[d]; }
-  if (k === "conv") return (o.convRsi >= 100 ? 70 : o.convRsi) - p.rsi[i];
+  if (k === "conv") return convScore(o, convReadRow(p, o, i)) - o.convMin;
   return p.vixChg[o.vixDays][i] - o.vixRise;
 }
 
@@ -869,7 +972,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const condNow: CondNow[] = chosen.map((k) => {
     const near = k === "bb" ? px - p.lower[o.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5
       : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise
-      : k === "conv" ? (() => { const d = p.start + last, v = o.convMas.map((k) => p.ma[o.convMa][k][d]); return !convState(p, o).aligned[last] && Math.max(...v) - Math.min(...v) <= 0.5 * a && (o.convRsi >= 100 || p.rsi[last] <= o.convRsi + 5); })() : false;
+      : k === "conv" ? (() => { const q = convReadRow(p, o, last); return !convState(p, o).fires[last] && q.recent && convScore(o, q) >= o.convMin - 15; })() : false;
     return { key: k, met: at[last][k], recent: within(k, last), near, now: condValue(p, o, k, last) };
   });
   // stronger reading: a signal on it that was not stronger than the last buy is no buy

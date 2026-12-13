@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useReducer } from "react";
 import {
-  cloneParams, DEFAULT_ENABLED, LEGACY_KEYS, NEW_DEFAULTS, PRESETS,
+  cloneParams, DEFAULT_ENABLED, LEGACY_KEYS, NEW_DEFAULTS, PRESETS, withSma4,
   type IndicatorKey, type IndicatorParams,
 } from "../config/indicators";
 import { effectiveTimeframe, RANGE_TFS } from "../config/timeframes";
@@ -62,7 +62,8 @@ function initial(): ChartSettingsState {
     chartType: load<ChartType>("type", "candles"),
     extended: load("extended", false),
     enabled: withNewDefaults([...new Set(load<string[]>("indicators", DEFAULT_ENABLED).map((k) => LEGACY_KEYS[k] ?? (k as IndicatorKey)))]),
-    overrides: load("indParams", {}),
+    // lengths saved before the fourth SMA: given its default
+    overrides: Object.fromEntries(Object.entries(load<Record<string, IndicatorParams>>("indParams", {})).map(([tf, p]) => [tf, withSma4(p)])),
     fib: FIB_MODES.includes(load<FibMode>("fib", "off")) ? load<FibMode>("fib", "off") : "off",
     fibSwing: FIB_SWINGS.includes(load<FibSwing>("fibSwing", 3)) ? load<FibSwing>("fibSwing", 3) : 3,
     volProfile: load<boolean>("volProfile", true) !== false,

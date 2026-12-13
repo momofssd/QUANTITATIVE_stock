@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, CONV_LINES_MAX, CONV_LINES_MIN, CONV_RSIS, MA_LENS, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, CONV_FEAT_NAME, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_SET_NAME, CONV_SETS, CONV_WEIGHTS, convSetLabel, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type ConvFeat, type ConvSet, type ConvTrend, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -24,22 +24,33 @@ const DESC: Record<CondKey, string | ((o: StrategyOptions) => string)> = {
   rsi: "RSI (14) on the close at or below the level",
   macd: (o) => `buy into bearish momentum when the MACD gap is relatively large: MACD (${MACD_SETS[o.macdSet].join(", ")}) signal line above the MACD line by a large standardised gap: the gap's z-score (vs the mean and standard deviation of the 252 K lines before this one) at or beyond the ${o.macdPct}th percentile of those K lines' bearish z-scores, with the histogram and MACD line still falling. One buy per bearish stretch (it ends when the MACD line crosses back above the signal line)`,
   vix: "the VIX at the K line's close is at least the margin above the average VIX of the previous 1, 3 or 5 K lines (intraday: VIX of the same interval)",
-  conv: (o) => `the cross into bullish moving-average alignment: ${o.convMa.toUpperCase()} ${o.convMas.join(", ")} of the close line up bullishly - ${o.convMas.join(" above ")} - on this K line and did not on the one before${o.convRise ? ", every line rising" : ""}${o.convRsi >= 100 ? "" : `, with RSI (14) at or below ${o.convRsi} on that K line`}. While it is checked the chart draws these lines`,
+  conv: (o) => `early bullish MA transition: a score of up to 100 from EMA ${convSetLabel(o.convSet)} (fast / medium / slow) and friends - ${CONV_FEATS.filter((f) => o.convW[f] > 0).map((f) => `${CONV_FEAT_NAME[f].toLowerCase()} ${o.convW[f]}`).join(", ")} - at or above ${o.convMin}. MA compression = (max - min EMA) / ATR 14; slope = (EMA now - 3 K lines ago) / (3 ATR). Needs recent compression (lowest 20% on this K line or one of the 4 before) and the fast EMA rising${o.convTrend === "off" ? "" : `, the close above SMA ${o.convTrend === "both" ? "50 and 200" : o.convTrend}`}; not full alignment, all slopes up or a MACD cross. One buy per setup. While it is checked the chart draws the three EMAs`,
 };
 
-/** MA merge breakout: the lines, picked from one row of lengths - each click toggles one, keeping two or three. */
-function MaPick({ value, onChange }: { value: number[]; onChange: (v: number[]) => void }) {
-  const on = (n: number) => value.includes(n);
-  const can = (n: number) => (on(n) ? value.length > CONV_LINES_MIN : value.length < CONV_LINES_MAX);
-  const toggle = (n: number) => { if (can(n)) onChange(on(n) ? value.filter((v) => v !== n) : [...value, n].sort((a, b) => a - b)); };
+/** the weights' names, short enough for the card */
+const FEAT_LABEL: Record<ConvFeat, string> = {
+  comp: "Compression (lowest 20%)", fastTurn: "Fast slope turns up", medAccel: "Medium slope accelerating",
+  gapNarrow: "Medium-slow gap narrowing", slowFlat: "Slow EMA flat or rising", macdUp: "MACD hist. up 2 K lines",
+  rsiMid: "RSI 40-60 and rising", relVol: "Rel. volume > 1.1", closeCross: "Close crosses medium EMA",
+};
+
+/** Early MA transition: each feature's weight (0 - 50), the defaults one click away. */
+function ConvWeights({ value, onChange }: { value: Record<ConvFeat, number>; onChange: (v: Record<ConvFeat, number>) => void }) {
+  const total = CONV_FEATS.reduce((t, f) => t + value[f], 0), same = CONV_FEATS.every((f) => value[f] === CONV_WEIGHTS[f]);
   return (
-    <div className="seg seg-sm" role="group" aria-label="The lines">
-      {MA_LENS.map((n) => (
-        <button key={n} className={on(n) ? "on" : ""} aria-pressed={on(n)} onClick={() => toggle(n)}
-          title={can(n) ? `${on(n) ? "remove" : "add"} ${n}` : on(n) ? `at least ${CONV_LINES_MIN} lines: add another before removing ${n}`
-            : `at most ${CONV_LINES_MAX} lines: remove one before adding ${n}`}>{n}</button>
-      ))}
-    </div>
+    <details className="cs-prow-wide cs-weights">
+      <summary>Weights · total {total}{same ? " (default)" : ""}</summary>
+      <span className="cs-weights-grid">
+        {CONV_FEATS.map((f) => (
+          <label key={f} title={`${CONV_FEAT_NAME[f]} (default ${CONV_WEIGHTS[f]})`}>
+            <span>{FEAT_LABEL[f]}</span>
+            <input type="number" min={0} max={50} step={5} value={value[f]} aria-label={`${CONV_FEAT_NAME[f]} weight`}
+              onChange={(e) => { const n = Math.round(Number(e.target.value)); if (Number.isFinite(n)) onChange({ ...value, [f]: Math.max(0, Math.min(50, n)) }); }} />
+          </label>
+        ))}
+      </span>
+      {!same && <button className="link cs-weights-reset" onClick={() => onChange({ ...CONV_WEIGHTS })}>Default weights</button>}
+    </details>
   );
 }
 
@@ -78,24 +89,21 @@ function CondParam({ k, o, set }: { k: CondKey; o: StrategyOptions; set: (p: Par
   if (k === "conv") return (
     <span className="cs-params cs-params-rows">
       <span className="cs-prow">
-        <small>Lines</small>
-        <MaPick value={o.convMas} onChange={(v) => set({ convMas: v })} />
+        <small>EMAs</small>
+        <Seg label="The EMA set: fast, medium, slow" value={o.convSet} onChange={(v) => set({ convSet: v })}
+          options={CONV_SET_KEYS.map((k) => [k, convSetLabel(k), `EMA ${CONV_SETS[k].join(", ")} - ${CONV_SET_NAME[k]}${k === DEFAULT_STRATEGY.convSet ? " (default)" : ""}`] as [ConvSet, string, string])} />
       </span>
       <span className="cs-prow">
-        <small>Type</small>
-        <Seg label="Moving average type" value={o.convMa} onChange={(v) => set({ convMa: v })}
-          options={[["ema", "EMA", "exponential moving averages (default)"], ["sma", "SMA", "simple moving averages"]]} />
+        <small>Score</small>
+        <Seg label="Minimum score (of 100)" value={o.convMin} onChange={(v) => set({ convMin: v })}
+          options={CONV_MINS.map((m) => [m, `≥ ${m}`, `a score of ${m} or more${m === DEFAULT_STRATEGY.convMin ? " (default)" : ""}`] as [number, string, string])} />
       </span>
       <span className="cs-prow">
-        <small>Rising</small>
-        <Seg label="Every line rising too" value={o.convRise} onChange={(v) => set({ convRise: v })}
-          options={[[true, "Required", "every line also rising on the cross K line (default)"], [false, "Not needed", "the cross alone"]]} />
+        <small>Trend (SMA)</small>
+        <Seg label="Trend filter" value={o.convTrend} onChange={(v) => set({ convTrend: v })}
+          options={[["off", "Off", "no trend filter (default)"], ["50", "> 50", "the close above SMA 50"], ["200", "> 200", "the close above SMA 200"], ["both", "Both", "the close above SMA 50 and SMA 200"]] as [ConvTrend, string, string][]} />
       </span>
-      <span className="cs-prow">
-        <small>RSI</small>
-        <Seg label="RSI (14) of the cross K line at or below" value={o.convRsi} onChange={(v) => set({ convRsi: v })}
-          options={CONV_RSIS.map((l) => (l >= 100 ? [l, "Off", "no RSI condition"] : [l, `≤ ${l}`, `RSI (14) at or below ${l} on the cross K line${l === DEFAULT_STRATEGY.convRsi ? " (default)" : ""}`]) as [number, string, string])} />
-      </span>
+      <ConvWeights value={o.convW} onChange={(v) => set({ convW: v })} />
     </span>
   );
   return (
@@ -295,7 +303,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
         </Ctl>
         <Ctl label="Stop, each lot" wide className="bt-stop">
           <Seg label="Stop loss" className="seg-grid seg-grid-start" value={o.stop} onChange={(v) => set({ stop: v })}
-            options={[[null, "None"], [0.5, "0.5 ATR"], [1, "1"], [1.5, "1.5"], [2, "2"], [2.5, "2.5"], [3, "3"], [3.5, "3.5"], [4, "4"], [4.5, "4.5"], [5, "5"], [5.5, "5.5"], [6, "6"]]} />
+            options={[[null, "None"], [0.5, "0.5 ATR"], [1, "1"], [1.5, "1.5"], [2, "2"], [2.5, "2.5"], [3, "3"], [3.5, "3.5"], [4, "4"], [4.5, "4.5"], [5, "5"], [5.5, "5.5"], [6, "6"], [7, "7"], [8, "8"], [9, "9"], [10, "10"]]} />
         </Ctl>
         {sizing ? <Ctl label="Each buy · max budget" className="bt-size">{sizing}</Ctl> : !fixedMoney && (
           <Ctl label="Each buy" className="bt-size">

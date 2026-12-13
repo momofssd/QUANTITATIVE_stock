@@ -18,7 +18,7 @@ def test_drops_the_forming_daily_bar(client, monkeypatch):
     assert 0 < n <= strategy_service.LOAD and d["limit"] == strategy_service.HISTORY_LIMIT == 5000
     assert d["dropped_incomplete"] == 1
     assert d["date"][-1] == (day - pd.offsets.BDay(1)).strftime("%Y-%m-%d")
-    assert all(len(d[k]) == n for k in ("date", "open", "high", "low", "close"))
+    assert all(len(d[k]) == n for k in ("date", "open", "high", "low", "close", "volume"))
     assert d["time"] == sorted(d["time"])
 
 

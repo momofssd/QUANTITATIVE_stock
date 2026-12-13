@@ -20,7 +20,7 @@ async def bars(
     end: str | None = Query(None, description="CUSTOM range end (inclusive), YYYY-MM-DD"),
     extended: bool = Query(False, description="intraday: include pre/post-market bars"),
     load_from: str | None = Query(None, description="intraday: extend history back to YYYY-MM-DD"),
-    sma: str | None = Query(None, description="three SMA lengths, e.g. 20,50,200"),
+    sma: str | None = Query(None, description="three or four SMA lengths, e.g. 20,50,200 or 20,50,100,200"),
     ema: str | None = Query(None, description="two (or three) EMA lengths, e.g. 12,26"),
     bb: str | None = Query(None, description="Bollinger length,multiplier, e.g. 20,2.5"),
     rsi: str | None = Query(None, description="RSI length, e.g. 14"),

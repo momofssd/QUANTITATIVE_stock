@@ -58,7 +58,7 @@ export interface Quote {
 
 /** Indicator lengths as echoed back by the server. */
 export interface ServerIndicatorParams {
-  sma: [number, number, number];
+  sma: [number, number, number] | [number, number, number, number];
   ema: [number, number] | [number, number, number];
   bb_len: number;
   bb_mult: number;
@@ -79,6 +79,7 @@ export interface BarColumns {
   sma1: (number | null)[];
   sma2: (number | null)[];
   sma3: (number | null)[];
+  // sma4: when four SMA lengths were asked for (the index signature covers it)
   ema1: (number | null)[];
   ema2: (number | null)[];
   // ema3: only when three EMA lengths were asked for (the index signature covers it)

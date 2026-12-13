@@ -4,11 +4,11 @@
  * (custom.ts condsAt), as if the K line closed at that price: the history before it comes from /api/strategy/data, the
  * K line itself from the chart (moved by the live ticks).
  */
-import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr, lowerBand, macdOf, MACD_SETS, percentileOf, rsi, type StrategyInput } from "./indicators";
-import { bookTrades, COND_KEYS, condsAt, convAt, convBuys, convState, maOf, prepare, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
+import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr, ema, lowerBand, macdOf, MACD_SETS, percentileOf, rsi, sma, type StrategyInput } from "./indicators";
+import { bookTrades, COND_KEYS, condsAt, CONV_COMP_RECENT, CONV_SETS, convBuys, convComp, convCompThr, convRead, convScore, convState, convText, prepare, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
 
 /** The K lines on the chart (oldest first; the last one is the current one). */
-export interface ChartBars { time: number[]; open: number[]; high: number[]; low: number[]; close: number[] }
+export interface ChartBars { time: number[]; open: number[]; high: number[]; low: number[]; close: number[]; volume?: number[] }
 
 export interface CondWatch {
   key: CondKey;
@@ -47,13 +47,13 @@ export interface Watch {
 /** Stronger reading at the K line after the loaded history (forming) or at its last one: the last buy, the quiet K
  *  lines before it, and the depth (custom.ts depthAt) each condition needs. */
 interface Gate { last: string; quiet: number; need: Record<CondKey, number> }
-type Bar = { open: number; high: number; low: number; close: number };
+type Bar = { open: number; high: number; low: number; close: number; volume: number };
 
 /** What comes before the current K line. */
 interface History {
-  close: number[]; vix: (number | null)[];
-  /** ATR 14 of the K line before (atr) and what the current one's ATR is from its true range */
-  atr: number; atrOf: (tr: number) => number;
+  close: number[]; vix: (number | null)[]; volume: number[];
+  /** ATR 14 of the K line before (atr; atrs: of every K line) and what the current one's ATR is from its true range */
+  atr: number; atrs: number[]; atrOf: (tr: number) => number;
   macd: Map<string, { hist: number; line: number; mean: number; sd: number; thr: number; state: number; ok: boolean }>;
 }
 
@@ -78,8 +78,8 @@ export class EntryWatch {
     if (n < 0 || t < this.lastTime || !Number.isFinite(c.close[n])) return null;
     const forming = t > this.lastTime;
     const q = this.d.time.length - 1;
-    const bar: Bar = forming ? { open: c.open[n], high: Math.max(c.high[n], c.close[n]), low: Math.min(c.low[n], c.close[n]), close: c.close[n] }
-      : { open: this.d.open[q], high: this.d.high[q], low: this.d.low[q], close: this.d.close[q] };
+    const bar: Bar = forming ? { open: c.open[n], high: Math.max(c.high[n], c.close[n]), low: Math.min(c.low[n], c.close[n]), close: c.close[n], volume: c.volume?.[n] ?? NaN }
+      : { open: this.d.open[q], high: this.d.high[q], low: this.d.low[q], close: this.d.close[q], volume: this.d.volume?.[q] ?? NaN };
     const vixNow = forming ? vix?.value ?? null : this.d.vix?.[q] ?? null, vixAt = forming && vix ? ` at ${vix.at}` : "";
     const key = JSON.stringify([t, c.time.length, bar, vixNow, vixAt, o]);
     if (this.memo?.key === key) return this.memo.w;
@@ -98,10 +98,11 @@ export class EntryWatch {
     const d = this.d;
     const m = d.time.findIndex((x) => x >= t), n = m < 0 ? d.time.length : m;
     const close = d.close.slice(0, n), high = d.high.slice(0, n), low = d.low.slice(0, n), vix = Array.from({ length: n }, (_, i) => d.vix?.[i] ?? null);
-    for (let i = first; i < first + extra; i++) { close.push(c.close[i]); high.push(c.high[i]); low.push(c.low[i]); vix.push(null); }
+    const volume = Array.from({ length: n }, (_, i) => d.volume?.[i] ?? NaN);
+    for (let i = first; i < first + extra; i++) { close.push(c.close[i]); high.push(c.high[i]); low.push(c.low[i]); vix.push(null); volume.push(c.volume?.[i] ?? NaN); }
     const a = atr(high, low, close), prev = a[a.length - 1] ?? NaN;
     // as indicators.ts atr: Wilder's average of the true range (14)
-    const h: History = { close, vix, atr: prev, atrOf: (tr) => (prev * 13 + tr) / 14, macd: new Map() };
+    const h: History = { close, vix, volume, atr: prev, atrs: a, atrOf: (tr) => (prev * 13 + tr) / 14, macd: new Map() };
     this.hist = { key, h };
     return h;
   }
@@ -198,16 +199,23 @@ export class EntryWatch {
         }, (x) => -(at(x).hist - b.mean) / b.sd - b.thr, now, (d) => `gap z ${(-b.thr - d).toFixed(2)} or less`);
       }
       if (key === "conv") {
-        const t = h.close.length, p = this.prep, r = t - p.start, ty = o.convMa.toUpperCase();
-        // the K line before, as the backtest has it: were the lines already lined up?
-        const before = r >= 1 && convState(p, o).aligned[r - 1] === 1;
-        // this K line closing at x: the lines, lined up and rising?, and its RSI
-        const at = (x: number) => { const c = [...h.close, x]; return convAt(o.convMas.map((k) => maOf(c, k, o.convMa)), t); };
-        const low = (x: number) => rsi([...h.close, x])[t];
-        const met = (x: number) => convBuys(o, at(x), before, low(x));
-        const q = at(px), rsiTxt = o.convRsi >= 100 ? "" : ` · RSI ${low(px).toFixed(1)}, needs ${o.convRsi} or less`;
-        const now = `${ty} ${o.convMas.join(" / ")}: ${before ? "already lined up bullishly (no new cross on this K line)" : q.aligned ? "crossing into bullish alignment" : "not lined up bullishly"}${o.convRise ? ` · ${q.rising ? "all rising" : "not all rising (needed)"}` : ""}${rsiTxt}`;
-        return onPrice(key, met, (x) => (o.convRsi >= 100 ? 70 : o.convRsi) - low(x), now, (d) => `RSI ${((o.convRsi >= 100 ? 70 : o.convRsi) - d).toFixed(1)} or less`);
+        const t = h.close.length, p = this.prep, r = t - p.start, [f, m, sl] = CONV_SETS[o.convSet], st = convState(p, o);
+        // the K line before, as the backtest has it: no buy since the last compression ended?
+        const armed = r < 1 || (st.armed[r - 1] ?? 1) === 1;
+        // the compression's lowest-20% threshold and the K lines before: the history alone (as convState's)
+        const base = { F: ema(h.close, f), M: ema(h.close, m), S: ema(h.close, sl), A: h.atrs };
+        const comp = (j: number) => convComp(base, j);
+        const thr = convCompThr(comp, t);
+        let before = false;
+        for (let j = t - CONV_COMP_RECENT + 1; j < t; j++) if (comp(j) <= convCompThr(comp, j)) before = true;
+        // this K line closing at x
+        const read = (x: number) => {
+          const c = [...h.close, x];
+          return convRead({ F: ema(c, f), M: ema(c, m), S: ema(c, sl), A: [...h.atrs, atrAt(x)], close: c, rsi: rsi(c), hist: macdOf(c, 5, 13, 4).hist,
+            vol: [...h.volume, bar.volume], sma50: sma(c, 50), sma200: sma(c, 200) }, t, thr, before);
+        };
+        const met = (x: number) => convBuys(o, read(x), armed);
+        return onPrice(key, met, (x) => convScore(o, read(x)) - o.convMin, convText(o, read(px), armed, false), (d) => `score ${o.convMin + d} or more`);
       }
       const prev = h.vix.slice(-o.vixDays);
       const ok = vix !== null && Number.isFinite(vix) && prev.length === o.vixDays && prev.every((v) => v !== null && Number.isFinite(v));

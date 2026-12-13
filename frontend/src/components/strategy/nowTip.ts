@@ -5,7 +5,7 @@ import { COND_SHORT, STRONGER_QUIET, type StrategyOptions } from "../../strategy
 import type { CondWatch, Watch } from "../../strategy/nowcast";
 
 const NAME: Record<CondWatch["key"], string> = {
-  bb: "Bollinger band", rsi: "RSI", macd: "MACD gap", vix: "VIX jumps", conv: "MA bullish alignment",
+  bb: "Bollinger band", rsi: "RSI", macd: "MACD gap", vix: "VIX jumps", conv: "Early MA transition",
 };
 const pct = (v: number) => `${Math.abs(v * 100).toFixed(2)}%`;
 

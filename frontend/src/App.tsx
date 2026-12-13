@@ -31,7 +31,7 @@ import { useHealth } from "./hooks/useHealth";
 import { useLiveStream } from "./hooks/useLiveStream";
 import { useEntryWatch } from "./hooks/useEntryWatch";
 import { loadOpts, useCustomStrategy } from "./hooks/useCustomStrategy";
-import { MACD_SETS, type BbK, type MacdSet } from "./strategy/custom";
+import { CONV_SETS, MACD_SETS, type BbK, type MacdSet } from "./strategy/custom";
 import { isIntraday } from "./config/timeframes";
 import { usePolling } from "./hooks/usePolling";
 import { useQuote } from "./hooks/useQuote";
@@ -65,9 +65,9 @@ export default function App() {
   const [stratMacd, setStratMacd] = useState<MacdSet | null>(() => { const o = loadOpts(); return o.conds.macd ? o.macdSet : null; });
   // likewise the Bollinger band follows the strategy's band (its Bollinger condition checked): length 20, the card's width
   const [stratBb, setStratBb] = useState<BbK | null>(() => { const o = loadOpts(); return o.conds.bb ? o.bbK : null; });
-  // and while the MA merge breakout card is checked the chart draws its three lines ("ema:5,10,20"): as its three EMA
-  // lines, or its three SMA lines, the chart's other moving averages hidden; the chart's own come back when unchecked
-  const [stratMa, setStratMa] = useState<string>(() => { const o = loadOpts(); return o.conds.conv ? `${o.convMa}:${o.convMas.join(",")}` : ""; });
+  // and while the early bullish MA transition card is checked the chart draws its three EMAs ("ema:5,10,20") as its
+  // EMA lines; the SMAs stay as the Indicators menu has them (the user can still turn them on / off and change them)
+  const [stratMa, setStratMa] = useState<string>(() => { const o = loadOpts(); return o.conds.conv ? `ema:${CONV_SETS[o.convSet].join(",")}` : ""; });
   const chartParams = useMemo(() => {
     if (!stratMacd && stratBb === null && !stratMa) return params;
     const [ty, ls] = stratMa ? stratMa.split(":") : ["", ""];
@@ -78,15 +78,14 @@ export default function App() {
       ...(stratBb !== null ? { bb: [20, stratBb] as [number, number] } : {}),
       // two or three lines: the SMA slots always take three lengths (the third hidden when two are drawn)
       ...(lines ? (ty === "ema" ? { ema: lines as [number, number] | [number, number, number] }
-        : { sma: [lines[0], lines[1], lines[2] ?? params.sma[2]] as [number, number, number] }) : {}),
+        : { sma: [lines[0], lines[1], lines[2] ?? params.sma[2], params.sma[3]] as [number, number, number, number] }) : {}),
     };
   }, [params, stratMacd, stratBb, stratMa]);
   const chartSettings = useMemo(() => {
     if (!stratMa) return settings;
+    // only the card's own lines are forced on; every other line is left to the Indicators menu
     const [ty, ls] = stratMa.split(":"), count = ls.split(",").length, enabledSet = new Set(settings.enabledSet);
-    for (const k of ["sma1", "sma2", "sma3", "ema1", "ema2", "ema3"] as const) {
-      if (k.startsWith(ty) && Number(k[3]) <= count) enabledSet.add(k); else enabledSet.delete(k);
-    }
+    for (const k of ["sma1", "sma2", "sma3", "ema1", "ema2", "ema3"] as const) if (k.startsWith(ty) && Number(k[3]) <= count) enabledSet.add(k);
     return { ...settings, enabledSet };
   }, [settings, stratMa]);
   const barsApi = useBars({ symbol, range, timeframe, from, to, extended, params: chartParams }, ready, banner.showApiError);
@@ -104,8 +103,8 @@ export default function App() {
   // the chart's MACD pane follows the strategy's MACD while the MACD bearish gap condition is checked
   const wantMacd = strat.opts.conds.macd ? strat.opts.macdSet : null;
   useEffect(() => setStratMacd(wantMacd), [wantMacd]);
-  // the chart's moving averages follow the MA merge breakout card's three lines while it is checked
-  const wantMa = strat.opts.conds.conv ? `${strat.opts.convMa}:${strat.opts.convMas.join(",")}` : "";
+  // the chart's moving averages follow the early MA transition card's three EMAs while it is checked
+  const wantMa = strat.opts.conds.conv ? `ema:${CONV_SETS[strat.opts.convSet].join(",")}` : "";
   useEffect(() => setStratMa(wantMa), [wantMa]);
   // and the chart's Bollinger band follows the card's band width while the Bollinger condition is checked
   const wantBb = strat.opts.conds.bb ? strat.opts.bbK : null;

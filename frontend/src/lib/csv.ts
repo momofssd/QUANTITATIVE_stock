@@ -4,7 +4,7 @@ import { barTimeISO } from "./format";
 
 function columnNames(p: BarsPayload["params"]): Record<string, string> {
   return {
-    sma1: `sma_${p.sma[0]}`, sma2: `sma_${p.sma[1]}`, sma3: `sma_${p.sma[2]}`,
+    sma1: `sma_${p.sma[0]}`, sma2: `sma_${p.sma[1]}`, sma3: `sma_${p.sma[2]}`, sma4: `sma_${p.sma[3]}`,
     ema1: `ema_${p.ema[0]}`, ema2: `ema_${p.ema[1]}`,
     bb_mid: `bb${p.bb_len}_mid`, bb_upper: `bb${p.bb_len}_upper`, bb_lower: `bb${p.bb_len}_lower`,
     rsi: `rsi_${p.rsi}`, macd: `macd_${p.macd[0]}_${p.macd[1]}`, macd_signal: `macd_signal_${p.macd[2]}`,

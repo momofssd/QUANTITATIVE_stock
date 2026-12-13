@@ -178,6 +178,7 @@ async def _strategy_data(symbol: str, tf: str, extended: bool, limit: int) -> tu
         "date": list(et.strftime(fmt)),
         "open": [float(v) for v in df["open"]], "high": [float(v) for v in df["high"]],
         "low": [float(v) for v in df["low"]], "close": [float(v) for v in df["close"]],
+        "volume": [float(v) for v in df["volume"]],
         **vix,
         "vix_rule": "last VIX close by the K line's close" if intraday else "VIX close of the K line's own period",
         "vix_source": vix_source,

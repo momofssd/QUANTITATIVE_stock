@@ -10,6 +10,8 @@ export interface StrategyInput {
   limit: number;
   time: number[]; date: string[];
   open: number[]; high: number[]; low: number[]; close: number[];
+  /** each K line's volume (older servers sent none) */
+  volume?: number[];
   /** the latest VIX value known at each K line's close (daily+: its period's close; intraday: the last Yahoo
    *  intraday VIX bar of the same interval) and its % change over 1 / 3 / 5 K lines; null where unavailable */
   vix?: (number | null)[]; vix_chg1?: (number | null)[]; vix_chg3?: (number | null)[]; vix_chg5?: (number | null)[];

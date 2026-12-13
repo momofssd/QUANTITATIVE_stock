@@ -8,8 +8,8 @@ MAX_PERIOD = 500
 
 @dataclass(frozen=True)
 class IndicatorParams:
-    sma: tuple[int, int, int] = (20, 50, 200)
-    ema: tuple[int, ...] = (12, 26)  # two lengths, or three (the strategy's MA merge breakout card draws three)
+    sma: tuple[int, ...] = (20, 50, 200)  # three lengths, or four (the chart sends a fourth, 200 by default)
+    ema: tuple[int, ...] = (12, 26)  # two lengths, or three (the strategy's early MA transition card draws three)
     bb_len: int = 20
     bb_mult: float = 2.5
     rsi: int = 14
@@ -57,7 +57,7 @@ def parse_params(sma: str | None, ema: str | None, bb: str | None, rsi: str | No
     if macd_v[0] >= macd_v[1]:
         raise ValueError("MACD fast length must be shorter than slow length.")
     return IndicatorParams(
-        sma=_ints(sma, 3, d.sma, "sma"),
+        sma=_ints(sma, (3, 4), d.sma, "sma"),
         ema=_ints(ema, (2, 3), d.ema, "ema"),
         bb_len=bb_len,
         bb_mult=bb_mult,

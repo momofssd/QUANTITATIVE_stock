@@ -10,10 +10,11 @@ import {
   COND_KEYS, COND_SHORT, positionAt, sizeText, STRONGER_QUIET, strongerText, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
-import { applyCandidate, sameSearched, WIN_MIN, type OptimalResult, type WinOptimal } from "../../strategy/optimize";
+import { applyCandidate, sameSearched, WIN_MIN, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { OptimalPanel, searchSig } from "./Optimal";
+import { RoiOptimalPanel } from "./RoiOptimal";
 import { WinOptimalPanel } from "./WinOptimal";
 import { spanText, StrategySettings, StrongerCtl } from "./StrategySettings";
 import { cls, Equity, pct, Seg, sp, StatsTable, Tile, usd } from "./ui";
@@ -54,12 +55,11 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
   // from (history, the entry settings and the range)
   // (before: the settings when the search started - the best combination is loaded into the backtest when it ends,
   // and Undo brings these back)
-  const [opt, setOpt] = useState<{ r: OptimalResult | WinOptimal | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
+  const [opt, setOpt] = useState<{ r: OptimalResult | WinOptimal | RoiOptimal | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
   const optsNow = useRef(o);
   optsNow.current = o;
   const [searching, setSearching] = useState<number | null>(null);    // share done while the search runs
   const [optError, setOptError] = useState<string | null>(null);
-  const optRef = useRef<HTMLDivElement>(null);
   const worker = useRef<Worker | null>(null);
   const [wantOpt, setWantOpt] = useState(false);      // pressed before the chart's history was loaded
   const sig = searchSig(o, s.span);
@@ -86,8 +86,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         // load the best entry and exit into the backtest (its results and the chart's marks follow) - unless the
         // settings were changed while it searched
         const r = m.result;
-        // win rate: the cards found (only if one reached the bar); otherwise the best ranked combination
-        const best = !r ? null : "kind" in r ? (r.cards.some((q) => q.on) ? r.o : null) : r.ranked[0] && r.ranked[0].score >= 0 ? r.ranked[0].o : null;
+        // win rate / avg return: the levels found (no card turned on or off); otherwise the best ranked
+        // combination
+        const best = !r ? null : "kind" in r ? (r.kind === "roi" ? r.o : r.cards.some((q) => q.best) ? r.o : null)
+          : r.ranked[0] && r.ranked[0].score >= 0 ? r.ranked[0].o : null;
         if (best && sameSearched(optsNow.current, before) && searchSig(optsNow.current, null) === searchSig(before, null)) {
           s.setOpts(applyCandidate(optsNow.current, best));
         }
@@ -97,7 +99,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
     w.postMessage({ p, o, span: s.span } satisfies OptimizeJob);
   };
   useEffect(() => () => worker.current?.terminate(), []);
-  useEffect(() => { if (opt) optRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [opt]);
+  // (the page stays where it is when the search ends: the results appear below, under Strategy backtest results)
   useEffect(() => { if (opt && opt.prep !== p) setOpt(null); }, [p, opt]);   // a new Run / symbol: drop the old search
   useEffect(() => { worker.current?.terminate(); worker.current = null; setSearching(null); }, [p]);
   // pressed before the history was loaded: search as soon as it is (declared after the effect above, which would
@@ -126,16 +128,18 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         {res && matches && (
           <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show on chart</label>
         )}
-        <Seg label="Optimization goal" value={o.optWin ? "win" : o.optLong ? "long" : "regular"}
-          onChange={(v) => s.setOpts({ ...o, optWin: v === "win", optLong: v === "long" })} options={[
-          ["regular", "Regular", "Optimization searches the entry and exits with a take profit (+1 to +10 ATR), a stop and a max hold, for the highest ROI"],
-          ["long", "Long-term", "Optimization searches the entry and exits with no take profit and max hold indefinite (a lot is sold only by its stop, or held), for the highest ROI"],
-          ["win", "Win rate", `Optimization finds each entry card's best level by its win rate; a card below ${Math.round(WIN_MIN * 100)}% is turned off. Exits are kept as set`]]} />
+        <Seg label="Optimization goal" value={o.optRoi ? "roi" : o.optWin ? "win" : o.optLong ? "long" : "regular"}
+          onChange={(v) => s.setOpts({ ...o, optRoi: v === "roi", optWin: v === "win", optLong: v === "long" })} options={[
+          ["regular", "Max profit", "Optimization tunes the checked cards' levels and the exits (take profit +1 to +10 ATR, stop, max hold) for the highest ROI over the last 5 years. No card is turned on or off"],
+          ["long", "Long-term", "Optimization tunes the checked cards' levels and the stop (no take profit, max hold indefinite: a lot is sold only by its stop, or held) for the highest ROI over the last 5 years. No card is turned on or off"],
+          ["win", "Win rate", `Optimization finds each entry card's best level by its win rate over the last 5 years (one below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; exits are kept as set`],
+          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return over the last 5 years (at least 5 K lines). No card is turned on or off; the combine and exits are kept"]]} />
         <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
           title={searching !== null || wantOpt ? "Cancel the search"
-            : o.optWin ? `Win rate: each card's best level by its win rate, turned on only at ${Math.round(WIN_MIN * 100)}% or better (exits kept)`
-            : o.optLong ? "Long term: search the entry conditions, their levels and the stop (no take profit, max hold indefinite) together for the highest ROI on capital used"
-              : "Search the entry conditions, their levels and the exits (take profit, stop, max hold) together for the highest ROI on capital used"}>
+            : o.optRoi ? "Avg return: each card's best level by the card's own Avg return over the last 5 years; cards on / off, combine and exits kept"
+            : o.optWin ? `Win rate: each card's best level by its win rate over the last 5 years; cards on / off and exits kept`
+            : o.optLong ? "Long term: tune the checked cards' levels and the stop (no take profit, max hold indefinite) for the highest ROI on capital used over the last 5 years; no card turned on or off"
+              : "Max profit: tune the checked cards' levels and the exits (take profit, stop, max hold) for the highest ROI on capital used over the last 5 years; no card turned on or off"}>
           {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
             : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimization"}
         </button>
@@ -172,8 +176,11 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
       </div>
       <div className="ml-body">
         {opt && p && opt.prep === p && (
-          <div ref={optRef}>
-            {opt.r && "kind" in opt.r ? (
+          <div>
+            {opt.r && "kind" in opt.r && opt.r.kind === "roi" ? (
+              <RoiOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
+                before={opt.before} onClose={() => setOpt(null)} />
+            ) : opt.r && "kind" in opt.r ? (
               <WinOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
                 before={opt.before} onClose={() => setOpt(null)} />
             ) : opt.r ? (
@@ -225,7 +232,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
                     sub={`${usd(a.pnl_avg)} per trade · buy & hold ${usd(a.pnl_hold)}`} />
                   <Tile label={`Holding now (${res.range.end})`} value={`${res.money.held} lot${res.money.held === 1 ? "" : "s"}`}
                     tone={res.money.held ? cls(res.money.unrealized) : undefined}
-                    sub={res.money.held ? `${shareText(res.money.shares)} · average cost ${price(res.money.cost / res.money.shares)} · open profit ${usd(res.money.unrealized)}` : "nothing held"} />
+                    sub={res.money.held ? `${shareText(res.money.shares)} · average cost ${price(res.money.cost / res.money.shares)} · value ${usd(res.money.cost + res.money.unrealized, false)} · open profit ${usd(res.money.unrealized)}` : "nothing held"} />
                   <Tile label="ROI on capital used" value={res.money.roi === null ? "—" : sp(res.money.roi, 1)} tone={cls(res.money.roi)}
                     sub={`${usd(res.money.total)} (sold + held) on ${usd(res.money.capital_peak, false)} peak capital · avg in use ${usd(res.money.capital_avg, false)}`} />
                 </div>
@@ -379,6 +386,7 @@ function SideSummary({ r }: { r: StrategyResult }) {
         <Tile label="Realized P/L" value={usd(m.realized)} tone={cls(m.realized)} sub={`${sizeText(r.options)} at every buy`} />
         <Tile label="Holding now" value={`${m.held} lot${m.held === 1 ? "" : "s"}`} tone={m.held ? cls(m.unrealized) : undefined}
           sub={m.held ? <>{shareText(m.shares)} · avg {price(m.cost / m.shares)}<br />
+            value <b>{usd(m.cost + m.unrealized, false)}</b> · cost {usd(m.cost, false)}<br />
             <b className={cls(m.unrealized)}>{usd(m.unrealized)} ({sp(m.unrealized / m.cost, 2)})</b></> : "nothing held"} />
         <Tile label="Most shares held" value={m.shares_peak > 0 ? shareText(m.shares_peak) : "—"}
           sub={m.shares_peak > 0 ? `${m.shares_peak_date} · ${usd(m.shares_peak_cost, false)}` : undefined} />
@@ -483,7 +491,7 @@ function HeldLots({ r, dates }: { r: StrategyResult; dates: string[] }) {
   return (
     <div className="cs-held">
       <div className="ml-section">
-        Holding now · {m.held} lot{m.held === 1 ? "" : "s"}, {shareText(m.shares)} at {r.range.end} (close {price(m.close)}) · cost {usd(m.cost, false)} ·
+        Holding now · {m.held} lot{m.held === 1 ? "" : "s"}, {shareText(m.shares)} at {r.range.end} (close {price(m.close)}) · value <b>{usd(m.cost + m.unrealized, false)}</b> · cost {usd(m.cost, false)} ·
         average cost <b>{price(m.cost / m.shares)}</b> a share ·
         unrealized <b className={cls(m.unrealized)}>{usd(m.unrealized)}</b> (<span className={cls(m.unrealized)}>{sp(m.unrealized / m.cost, 2)}</span>)
       </div>

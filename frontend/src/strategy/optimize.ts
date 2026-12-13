@@ -2,41 +2,37 @@
  * Optimization: searches the entry conditions and the exits together for the combination with the highest ROI on
  * capital used (total profit, sold + held, / the most money tied up at once); ties: the higher total profit.
  *
- * Kept as the user set them: buy at, the size of each buy, max lots held and the selling
- * order. Searched:
- *   entry  which conditions are on (any of the 31 non-empty sets of the 5) and how they combine (any one / all within
- *          1, 3, 5 or 10 K lines); each condition's levels - Bollinger width x price, RSI level, MACD set x percentile,
- *          VIX rise x K lines, MACD merging RSI x gap closed
- *   exit   regular (o.optLong off): take profit OPT_TARGETS x ATR (always one) x stop OPT_STOPS x ATR (or none) x max
+ * Kept as the user set them: which cards are checked and how they combine (no card is turned on or off), buy at, the
+ * size of each buy, max lots held and the selling order. Searched:
+ *   entry  each checked card's levels - Bollinger width x price, RSI level, MACD set x percentile, VIX rise x K lines,
+ *          early MA transition EMA set x score x trend filter
+ *   exit   max profit (o.optLong off): take profit OPT_TARGETS x ATR (always one) x stop OPT_STOPS x ATR (or none) x max
  *          hold OPT_HOLDS (or indefinite). Long term (o.optLong on): no take profit and max hold indefinite, x stop
  *          OPT_STOPS (none = a lot is never sold, held to the end). The user's rule: no take profit only in long term.
  * Every combination of all of them would be millions of simulations, so the search is staged:
- *   1. condition sets x combine, at the current levels and exit
- *   2. for the best STAGE_KEEP of them, each checked condition's levels in turn (the others held), twice over
- *   3. for the best STAGE_KEEP entries from 2, every exit
+ *   1-2. each checked card's levels in turn (the others held), the best STAGE_KEEP kept at each step, twice over
+ *   3. for those STAGE_KEEP entries, every exit
  * Score: a candidate's percentile rank by ROI on peak capital among the candidates compared (ties: by total profit);
  * candidates with fewer than MIN_BUYS buys are ranked last.
  *
- * Picking the best of many combinations on the same K lines flatters it, so the history is split in time: the check
- * period is the last CHECK_MONTHS months up to the end of the chart's selected range (usually today), the search period
- * the SEARCH_YEARS years before it (from the loaded history, whatever range the chart shows). The search never sees the
- * check period; its result there is shown beside it. A history too short for that (e.g. intraday) is split 70 / 30. Each period is simulated as if it ended at its own last K line (lots still held then are valued at
- * that close), so the search cannot peek into the check period.
+ * Other goals: optimizeWin (each card's level by its win rate) and optimizeRoi (each card's level by its own average
+ * return), below. No goal turns a card on or off or changes how the cards combine.
+ *
+ * Every goal judges on the same period (pickRange): the last PICK_YEARS years up to the end of the chart's selected
+ * range (usually today), from the loaded history whatever range the chart shows; all of it if shorter. Lots still held
+ * at its end are valued at its last close. No period is held back (the user's choice): the pick is chosen on these K
+ * lines, so it always looks at least as good as yours on them.
  */
-import { bookTrades, CONV_RSIS, MA_LENS, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { bookTrades, runStrategy, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
 import type { Bars } from "./simulate";
 
 /** take profits tried: always one (the search never leaves a lot without a take profit) */
 export const OPT_TARGETS: number[] = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10];
-export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6];
+export const OPT_STOPS: (number | null)[] = [null, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 7, 8, 9, 10];
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, null];
-export const OPT_WINDOWS = [1, 3, 5, 10];
-/** the check period: the last this many months; the search period: this many years before it */
-export const CHECK_MONTHS = 24;
-export const SEARCH_YEARS = 5;
-/** a history too short for those: the search period is this share of it */
-export const SEARCH_SHARE = 0.7;
-/** fewer buys than this in the search period: too few to judge (ranked last) */
+/** every goal judges on the last this many years up to the end of the chart's selected range */
+export const PICK_YEARS = 5;
+/** fewer buys than this in the period: too few to judge (ranked last) */
 export const MIN_BUYS = 10;
 /** entries carried from one stage to the next */
 export const STAGE_KEEP = 3;
@@ -56,7 +52,7 @@ export interface Score {
   capital: number; roi: number | null;
 }
 
-export interface Candidate { o: StrategyOptions; search: Score; check: Score; score: number }
+export interface Candidate { o: StrategyOptions; search: Score; score: number }
 
 export interface Period { start: string; end: string; k: number }
 
@@ -65,14 +61,10 @@ export interface OptimalResult {
   ranked: Candidate[];
   /** the current settings */
   current: Candidate;
-  /** the pick's place among the final candidates by the check period's score (1 = best) */
-  checkRank: number | null;
   /** simulations run */
   tried: number;
-  /** "dated": the last CHECK_MONTHS months vs the SEARCH_YEARS years before; "share": the loaded history split
-   *  SEARCH_SHARE / rest (too short for the dated split); short: the search period has less than SEARCH_YEARS years */
-  split: "dated" | "share"; short: boolean;
-  search: Period; check: Period;
+  /** the period judged on; short: the loaded history has less than PICK_YEARS years */
+  range: Period; short: boolean;
   /** searched in long-term mode (no take profit) */
   long: boolean;
   ms: number;
@@ -94,7 +86,7 @@ export const exitsGrid = (long: boolean): Exit[] => (long
   : OPT_TARGETS.flatMap((target) => OPT_STOPS.flatMap((stop) => OPT_HOLDS.map((hold) => ({ target, stop, hold })))));
 
 /** The settings the optimization searches (everything else is kept as set). */
-const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convMas", "convMa", "convRise", "convRsi", "target", "stop", "hold"] as const;
+const SEARCHED = ["conds", "combine", "window", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "target", "stop", "hold"] as const;
 type Searched = Pick<StrategyOptions, (typeof SEARCHED)[number]>;
 export const searchedOf = (o: StrategyOptions): Searched =>
   Object.fromEntries(SEARCHED.map((k) => [k, o[k]])) as Searched;
@@ -110,9 +102,8 @@ export const LEVELS: Record<CondKey, Partial<StrategyOptions>[]> = {
   rsi: RSI_LEVELS.map((rsiLevel) => ({ rsiLevel })),
   macd: MACD_SET_KEYS.flatMap((macdSet) => MACD_PCTS.map((macdPct) => ({ macdSet, macdPct }))),
   vix: [10, 15, 20, 30].flatMap((vixRise) => VIX_DAYS.map((vixDays) => ({ vixRise, vixDays }))),
-  // MA bullish alignment: every two or three of the lengths x rising or not x RSI level (the type kept as set)
-  conv: MA_LENS.flatMap((a, i) => MA_LENS.slice(i + 1).flatMap((b, j) => [[a, b], ...MA_LENS.slice(i + j + 2).map((c) => [a, b, c])]))
-    .flatMap((convMas) => [true, false].flatMap((convRise) => CONV_RSIS.map((convRsi) => ({ convMas, convRise, convRsi })))),
+  // early MA transition: EMA set x minimum score x trend filter (the weights kept as set)
+  conv: CONV_SET_KEYS.flatMap((convSet) => CONV_MINS.flatMap((convMin) => CONV_TRENDS.map((convTrend) => ({ convSet, convMin, convTrend })))),
 };
 
 /** Score of each candidate among `xs`: its percentile rank by ROI (0 worst .. 1 best; ties broken by total profit);
@@ -126,26 +117,22 @@ function rankScores(xs: Score[]): number[] {
   return xs.map((s, i) => (ok[i] ? pr(rois, roi(s)) + 1e-6 * pr(profits, s.profit) : -1));
 }
 
-/** The search period's first and last rows and the check period's last row (it starts right after the search's). */
-export function periodsOf(p: Prepared, span: Span | null): { lo: number; b: number; hi: number; split: "dated" | "share"; short: boolean } | null {
+/** The period every goal judges on: rows lo..hi, the last PICK_YEARS years up to the end of the chart's selected range
+ *  (all the loaded history if shorter: short); null if fewer than 50 K lines. span: the same rows as a date range. */
+export function pickRange(p: Prepared, span: Span | null): { lo: number; hi: number; short: boolean; span: Span } | null {
   const t = p.chart.time, [, hi] = spanRows(p, span);
-  const back = (sec: number, months: number) => { const d = new Date(sec * 1000); d.setUTCMonth(d.getUTCMonth() - months); return d.getTime() / 1000; };
-  const checkFrom = back(t[hi], CHECK_MONTHS), searchFrom = back(checkFrom, 12 * SEARCH_YEARS);
-  const firstAt = (sec: number) => { let i = 0; while (i < hi && t[i] < sec) i++; return i; };
-  const c0 = firstAt(checkFrom), lo = firstAt(searchFrom);
-  if (c0 - lo >= 50 && hi - c0 + 1 >= 5) return { lo, b: c0 - 1, hi, split: "dated", short: t[0] > searchFrom };
-  if (hi + 1 < 50) return null;
-  return { lo: 0, b: Math.floor((hi + 1) * SEARCH_SHARE) - 1, hi, split: "share", short: true };
+  const d = new Date(t[hi] * 1000); d.setUTCFullYear(d.getUTCFullYear() - PICK_YEARS);
+  const from = d.getTime() / 1000;
+  let lo = 0; while (lo < hi && t[lo] < from) lo++;
+  if (hi - lo + 1 < 50) return null;
+  return { lo, hi, short: t[0] > from, span: { from: t[lo], to: t[hi] } };
 }
 
-export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): OptimalResult | null {
-  const t0 = performance.now();
-  const per = periodsOf(p, span);
-  if (!per) return null;
-  const { lo, b, hi } = per;
-  const c = p.chart, cSearch = cut(c, b), cCheck = cut(c, hi);
+/** A candidate's Score in rows lo..hi, simulated as if hi were the last K line; the entries' signals are computed once
+ *  per entry setting. */
+function scorer(p: Prepared, lo: number, hi: number) {
+  const c = p.chart, cSearch = cut(c, hi);
   let tried = 0;
-
   const fireCache = new Map<string, { fires: ReturnType<typeof signalsOf>["fires"]; gate: StrongerGate }>();
   const sigOf = (x: StrategyOptions) => {
     const { target: _t, stop: _s, hold: _h, ...entry } = x;
@@ -163,8 +150,15 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     const held = bought.filter((t) => t.reason === "open" || t.exit > to).length;
     return { buys: bought.length, sold: bought.length - held, held, avg, profit: m.total, capital: m.capital_peak, roi: m.roi };
   };
-  const search = (x: StrategyOptions) => scoreIn(cSearch, x, lo, b);
-  const check = (x: StrategyOptions) => scoreIn(cCheck, x, b + 1, hi);
+  return { search: (x: StrategyOptions) => scoreIn(cSearch, x, lo, hi), tried: () => tried };
+}
+
+export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): OptimalResult | null {
+  const t0 = performance.now();
+  const per = pickRange(p, span);
+  if (!per) return null;
+  const { lo, hi } = per;
+  const c = p.chart, { search, tried } = scorer(p, lo, hi);
   /** the best `keep` of xs (distinct), by search score among them */
   const best = (xs: StrategyOptions[], keep: number) => {
     const seen = new Set<string>(), uniq = xs.filter((x) => { const k = keyOf(x); return seen.has(k) ? false : (seen.add(k), true); });
@@ -172,37 +166,24 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     return uniq.map((x, i) => ({ x, s: r[i] })).sort((a, z) => z.s - a.s).slice(0, keep).map((q) => q.x);
   };
 
-  // 1. which conditions, how they combine (current levels and exit)
-  // stages 1-2 use the current exit, made to fit the mode: regular, a take profit (+3 ATR) if it has none; long term,
-  // no take profit and no max hold
+  // stages 1-2 use the current exit, made to fit the mode: max profit, a take profit (+3 ATR) if it has none; long
+  // term, no take profit and no max hold. The cards checked and how they combine are kept as set: only their levels
+  // and the exits are searched.
   const long = o.optLong, grid = exitsGrid(long), keepEntries = long ? LONG_KEEP : STAGE_KEEP;
   const base: StrategyOptions = long ? { ...o, target: null, hold: null } : o.target === null ? { ...o, target: 3 } : o;
-  const sets: StrategyOptions[] = [];
-  for (let mask = 1; mask < 1 << COND_KEYS.length; mask++) {
-    const conds = Object.fromEntries(COND_KEYS.map((k, j) => [k, !!(mask & (1 << j))])) as Record<CondKey, boolean>;
-    const n = COND_KEYS.filter((k) => conds[k]).length;
-    sets.push({ ...base, conds, combine: "any", window: 1 });
-    if (n > 1) for (const window of OPT_WINDOWS) sets.push({ ...base, conds, combine: "all", window });
-  }
-  const stage1 = best(sets, keepEntries);
-  const total1 = sets.length, est = total1 + keepEntries * 2 * Object.values(LEVELS).reduce((s, l) => s + l.length, 0) + keepEntries * grid.length;
-  progress?.(total1 / est);
+  const checked = COND_KEYS.filter((k) => o.conds[k]);
+  const est = 1 + keepEntries * 2 * checked.reduce((t, k) => t + LEVELS[k].length + 1, 0) + keepEntries * grid.length;
 
-  // 2. each checked condition's levels in turn, the others held, two passes
-  let done = total1;
-  const stage2 = stage1.map((start) => {
-    let x = start;
-    for (let pass = 0; pass < 2; pass++) {
-      for (const k of COND_KEYS) {
-        if (!x.conds[k]) continue;
-        const tries = LEVELS[k].map((lv) => ({ ...x, ...lv }));
-        x = best([x, ...tries], 1)[0];
-        done += tries.length; progress?.(Math.min(0.95, done / est));
-      }
+  // 1-2. each checked card's levels in turn (the others held), the best keepEntries kept at each step, two passes
+  let beam = [base], done = 1;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const k of checked) {
+      const tries = beam.flatMap((x) => [x, ...LEVELS[k].map((lv) => ({ ...x, ...lv }))]);
+      beam = best(tries, keepEntries);
+      done += tries.length; progress?.(Math.min(0.95, done / est));
     }
-    return x;
-  });
-  const entries = best(stage2, keepEntries);
+  }
+  const entries = beam;
 
   // 3. every exit for the best entries; the final candidates are scored together
   const finals: StrategyOptions[] = [];
@@ -214,76 +195,130 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
     }
   }
   const sScores = finals.map((x, i) => { if (i % 20 === 0) progress?.(Math.min(0.99, (done + i) / est)); return search(x); });
-  const cScores = finals.map(check);
-  const sRank = rankScores(sScores), cRank = rankScores(cScores);
-  const all: Candidate[] = finals.map((x, i) => ({ o: x, search: sScores[i], check: cScores[i], score: sRank[i] }));
+  const sRank = rankScores(sScores);
+  const all: Candidate[] = finals.map((x, i) => ({ o: x, search: sScores[i], score: sRank[i] }));
   const ranked = [...all].sort((a, z) => z.score - a.score || z.search.profit - a.search.profit);
-  const pick = ranked[0];
-  const pickC = cRank[finals.indexOf(pick.o)];
-  const checkRank = pick && pick.score >= 0 ? cRank.filter((v) => v > pickC).length + 1 : null;
 
-  const curSearch = search(o), curCheck = check(o);
+  const curSearch = search(o);
   const withCur = rankScores([...sScores, curSearch]), curScore = withCur[withCur.length - 1];
-  const period = (from: number, to: number): Period => ({ start: c.date[from], end: c.date[to], k: to - from + 1 });
   return {
-    ranked, current: { o, search: curSearch, check: curCheck, score: curScore }, checkRank, tried, split: per.split, short: per.short, long,
-    search: period(lo, b), check: period(b + 1, hi), ms: performance.now() - t0,
+    ranked, current: { o, search: curSearch, score: curScore }, tried: tried(), short: per.short, long,
+    range: { start: c.date[lo], end: c.date[hi], k: hi - lo + 1 }, ms: performance.now() - t0,
   };
 }
 
-/** Win-rate goal: a card is turned on only if its best level wins at least this share in the search period. */
+/** Win-rate goal: a best level below this win rate is marked (no card is turned on or off). */
 export const WIN_MIN = 0.7;
 
 /** A card's win rate (null: fewer than MIN_BUYS K lines judged - too few to tell). */
 export const winRate = (w: CondWins): number | null => (w.won + w.lost >= MIN_BUYS ? w.won / (w.won + w.lost) : null);
 
-export interface WinLevel { lv: Partial<StrategyOptions>; search: CondWins; check: CondWins }
+export interface WinLevel { lv: Partial<StrategyOptions>; search: CondWins }
 export interface WinCard {
   key: CondKey;
   /** every level tried, best search win rate first (too few judged: last) */
   levels: WinLevel[];
-  /** the best level, and whether it reaches WIN_MIN in the search period (the card is turned on) */
+  /** the best level, and whether it reaches WIN_MIN (a mark only: no card is turned on or off) */
   best: WinLevel | null; on: boolean;
 }
 export interface WinOptimal {
   kind: "win";
-  /** the settings found: each card on with its best level, or off; everything else as set */
+  /** the settings found: each card with its best level; which cards are checked and everything else as set */
   o: StrategyOptions;
   cards: WinCard[];
   tried: number;
-  split: "dated" | "share"; short: boolean;
-  search: Period; check: Period;
+  /** the period judged on (pickRange); short: the loaded history has less than PICK_YEARS years */
+  range: Period; short: boolean;
   ms: number;
 }
 
 /**
  * Win-rate goal: each entry card on its own - every level of the card (LEVELS) is judged by the card's win rate
- * (condWins: every K line where the condition held, as if bought there, with the exits as set) in the search period;
- * the best (ties: more K lines judged) turns the card on if it wins at least WIN_MIN of at least MIN_BUYS K lines,
- * otherwise the card is turned off. Exits, combine and everything else are kept. The check period's win rate of
- * the same level is shown beside it (never used to choose).
+ * (condWins: every K line where the condition held, as if bought there, with the exits as set) on pickRange; the best
+ * (ties: more K lines judged) becomes the card's level if at least MIN_BUYS K lines were judged (else the card keeps
+ * its level); one below WIN_MIN is marked. No card is turned on or off; exits, combine and everything else are kept.
  */
 export function optimizeWin(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): WinOptimal | null {
   const t0 = performance.now();
-  const per = periodsOf(p, span);
+  const per = pickRange(p, span);
   if (!per) return null;
-  const { lo, b, hi } = per;
-  const c = p.chart, cSearch = cut(c, b), cCheck = cut(c, hi);
+  const { lo, hi } = per;
+  const c = p.chart, cSearch = cut(c, hi);
   const total = COND_KEYS.reduce((s, k) => s + LEVELS[k].length, 0);
   let tried = 0;
   const cards: WinCard[] = COND_KEYS.map((k) => {
     const levels = LEVELS[k].map((lv): WinLevel => {
       const x = { ...o, ...lv }, at = signalsOf(p, x).at;
       tried++; progress?.(tried / total);
-      return { lv, search: condWins(cSearch, x, at, lo, b)[k], check: condWins(cCheck, x, at, b + 1, hi)[k] };
+      return { lv, search: condWins(cSearch, x, at, lo, hi)[k] };
     });
     const rate = (l: WinLevel) => winRate(l.search) ?? -1;
     levels.sort((a, z) => rate(z) - rate(a) || (z.search.won + z.search.lost) - (a.search.won + a.search.lost));
     const best = levels[0] && winRate(levels[0].search) !== null ? levels[0] : null;
     return { key: k, levels, best, on: !!best && winRate(best.search)! >= WIN_MIN };
   });
-  let x: StrategyOptions = { ...o, conds: Object.fromEntries(cards.map((q) => [q.key, q.on])) as Record<CondKey, boolean> };
-  for (const q of cards) if (q.on && q.best) x = { ...x, ...q.best.lv };
-  const period = (from: number, to: number): Period => ({ start: c.date[from], end: c.date[to], k: to - from + 1 });
-  return { kind: "win", o: x, cards, tried, split: per.split, short: per.short, search: period(lo, b), check: period(b + 1, hi), ms: performance.now() - t0 };
+  let x: StrategyOptions = o;
+  for (const q of cards) if (q.best) x = { ...x, ...q.best.lv };
+  return { kind: "win", o: x, cards, tried, short: per.short, range: { start: c.date[lo], end: c.date[hi], k: hi - lo + 1 }, ms: performance.now() - t0 };
+}
+
+/** Avg return goal: a level needs at least this many K lines where its card held (in pickRange) to rank. */
+export const AVG_MIN = 5;
+/** A level: the card's own numbers (as the card shows them: every K line where it held, as a lot with your exits) and
+ *  the Back Test with only that card checked. */
+export interface RoiLevel { lv: Partial<StrategyOptions>; card: CondWins; search: Score }
+export interface RoiCard {
+  key: CondKey;
+  /** every level tried, best average return first (fewer than AVG_MIN K lines: last) */
+  levels: RoiLevel[];
+  /** the best level (null: no level had AVG_MIN K lines - the card's level is kept), and the card's level as it was */
+  best: RoiLevel | null; current: RoiLevel | null;
+}
+export interface RoiOptimal {
+  kind: "roi";
+  /** the settings found: each card's best level; which cards are on, the combine and everything else as set */
+  o: StrategyOptions;
+  cards: RoiCard[];
+  tried: number;
+  /** the period the levels were judged on (pickRange); short: the loaded history has less than PICK_YEARS years */
+  range: Period; short: boolean;
+  ms: number;
+}
+/** a level ranks if its card held on at least AVG_MIN K lines with an average return */
+export const avgOk = (w: CondWins) => w.n >= AVG_MIN && w.avg !== null;
+const rateOf = (w: CondWins) => (w.won + w.lost ? w.won / (w.won + w.lost) : 0);
+
+/**
+ * Avg return goal (option optRoi): each entry card on its own - every level of the card (LEVELS) is run through the
+ * Back Test (runStrategy) on pickRange (the last PICK_YEARS years up to the chart's end), with only that card checked and
+ * the exits and everything else as set, and ranked by the card's own average return (condWins: every K line where it
+ * held, as a lot with your exits - the Avg return the card shows); ties: the higher win rate, then more K lines. A
+ * level with fewer than AVG_MIN K lines ranks last; a card with no level reaching that keeps its level. Each card gets
+ * its best level; no card is turned on or off, and the combine ("any" / "all") is kept. No period is held back.
+ */
+export function optimizeRoi(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): RoiOptimal | null {
+  const t0 = performance.now();
+  const per = pickRange(p, span), c = p.chart;
+  if (!per) return null;
+  const { lo, hi } = per, range = per.span;
+  const total = COND_KEYS.reduce((t, k) => t + LEVELS[k].length, 0);
+  let tried = 0;
+  const run = (k: CondKey, lv: Partial<StrategyOptions>, alone: StrategyOptions): RoiLevel => {
+    tried++; progress?.(tried / total);
+    const r = runStrategy(p, { ...alone, ...lv }, range), m = r.money;
+    // the Back Test's average return per buy, sold or still held (valued at the range's last close)
+    const avg = r.trades.length ? r.trades.reduce((t, q) => t + q.net, 0) / r.trades.length : null;
+    return { lv, card: r.wins[k], search: { buys: r.buys, sold: r.buys - m.held, held: m.held, avg, profit: m.total, capital: m.capital_peak, roi: m.roi } };
+  };
+  const cards: RoiCard[] = COND_KEYS.map((k) => {
+    const alone = { ...o, conds: Object.fromEntries(COND_KEYS.map((q) => [q, q === k])) as Record<CondKey, boolean>, combine: "any" as const, window: 1 };
+    const levels = LEVELS[k].map((lv) => run(k, lv, alone));
+    const key = (l: RoiLevel) => [avgOk(l.card) ? 1 : 0, l.card.avg ?? -Infinity, rateOf(l.card), l.card.n];
+    const order = [...levels].sort((a, z) => { const x = key(a), y = key(z); for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return y[j] - x[j]; return 0; });
+    const same = (lv: Partial<StrategyOptions>) => Object.entries(lv).every(([f, v]) => o[f as keyof StrategyOptions] === v);
+    return { key: k, levels: order, best: order[0] && avgOk(order[0].card) ? order[0] : null, current: levels.find((l) => same(l.lv)) ?? null };
+  });
+  let x: StrategyOptions = o;
+  for (const q of cards) if (q.best) x = { ...x, ...q.best.lv };
+  return { kind: "roi", o: x, cards, tried, range: { start: c.date[lo], end: c.date[hi], k: hi - lo + 1 }, short: per.short, ms: performance.now() - t0 };
 }
