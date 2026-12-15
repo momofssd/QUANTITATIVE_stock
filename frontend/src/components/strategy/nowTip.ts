@@ -1,7 +1,7 @@
 /** The tooltip over the chart's current K line: how close each checked entry condition is (strategy/nowcast.ts). */
 import type { TipLine } from "../../chart/ChartEngine";
 import { price } from "../../lib/format";
-import { COND_SHORT, rulesOf, ruleWindow, STRONGER_QUIET, type StrategyOptions } from "../../strategy/custom";
+import { COND_SHORT, rulesOf, ruleWindow, STRONGER_QUIET, strongerName, type StrategyOptions } from "../../strategy/custom";
 import type { CondWatch, Watch } from "../../strategy/nowcast";
 
 const NAME: Record<CondWatch["key"], string> = {
@@ -45,6 +45,6 @@ export function nowTip(w: Watch, o: StrategyOptions): TipLine[] {
     const c = (onPrice.length ? onPrice : open).reduce<CondWatch | null>((a, x) => (!a || Math.abs(x.move!) < Math.abs(a.move!) ? x : a), null);
     head = `No entry${w.forming ? " yet" : ""}${c ? ` · closest: ${NAME[c.key]}, ${pct(c.move!)} away` : ""}`;
   }
-  const g = w.gate, gate: TipLine[] = g ? [`Last buy ${g.last} · the next buy needs a stronger reading until ${STRONGER_QUIET} K lines in a row pass with no condition met (${g.quiet} so far)`] : [];
+  const g = w.gate, gate: TipLine[] = g ? [`Last buy ${g.last} · the next buy needs: ${strongerName(g.scale).toLowerCase()}${g.by ? ` (the price is below the SMA ${g.by}, ${price(g.sma!)})` : ""}, until ${STRONGER_QUIET} K lines in a row pass with no condition met (${g.quiet} so far)`] : [];
   return [title, { text: head, strong: true }, ...gate, ...w.conds.map((x) => condLine(x, w, o))];
 }

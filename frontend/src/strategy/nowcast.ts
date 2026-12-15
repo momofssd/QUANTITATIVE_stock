@@ -5,7 +5,7 @@
  * K line itself from the chart (moved by the live ticks).
  */
 import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr, ema, lowerBand, macdOf, MACD_SETS, percentileOf, rsi, sma, type StrategyInput } from "./indicators";
-import { bookTrades, COND_KEYS, condsAt, CONV_COMP_RECENT, CONV_SETS, convBuys, convComp, convCompThr, convRead, convScore, convState, convText, prepare, ruleWindow, rulesFire, rulesOf, signalsOf, strongerGate, strongerNeed, type CondKey, type Prepared, type StrategyOptions } from "./custom";
+import { bookTrades, COND_KEYS, condsAt, CONV_COMP_RECENT, CONV_SETS, convBuys, convComp, convCompThr, convRead, convScore, convState, convText, prepare, ruleWindow, rulesFire, rulesOf, signalsOf, strongerBy, strongerGate, strongerNeed, strongerScale, type BelowSma, type CondKey, type Prepared, type StrategyOptions } from "./custom";
 
 /** The K lines on the chart (oldest first; the last one is the current one). */
 export interface ChartBars { time: number[]; open: number[]; high: number[]; low: number[]; close: number[]; volume?: number[] }
@@ -40,13 +40,16 @@ export interface Watch {
   /** the conditions that make an entry if it closed now ([] = no entry) */
   fired: CondKey[];
   /** stronger reading: the date of the last buy (the backtest of the loaded history) and the K lines in a row with no
-   *  checked condition met since (STRONGER_QUIET reset it); null = no gate */
-  gate: { last: string; quiet: number } | null;
+   *  checked condition met since (STRONGER_QUIET reset it); scale: the step size it needs at this price; by: the
+   *  average that set it, the price being below it (sma: the price where the close meets that average); null = no gate */
+  gate: { last: string; quiet: number; scale: number; by: 60 | 200 | null; sma: number | null } | null;
 }
 
 /** Stronger reading at the K line after the loaded history (forming) or at its last one: the last buy, the quiet K
- *  lines before it, and the depth (custom.ts depthAt) each condition needs. */
-interface Gate { last: string; quiet: number; need: Record<CondKey, number> }
+ *  lines before it, and the depth (custom.ts depthAt) each condition needs for a close below
+ *  its SMA 60 / SMA 200 or not (null: every signal buys). */
+type Need = Record<CondKey, number>;
+interface Gate { last: string; quiet: number; need: (b: BelowSma) => Need | null }
 type Bar = { open: number; high: number; low: number; close: number; volume: number };
 
 /** What comes before the current K line. */
@@ -110,7 +113,7 @@ export class EntryWatch {
   /** Stronger reading: the loaded history's backtest (as the Back Test runs it, from the history's first K line) up to
    *  the K line before the one judged - the last buy, and the K lines since with no checked condition met. */
   private gate(o: StrategyOptions, forming: boolean): Gate | null {
-    if (o.stronger == null) return null;
+    if (o.stronger == null && !o.strongerBelow && !o.strongerBelow60) return null;
     const key = JSON.stringify([forming, o]);
     if (this.gates.has(key)) return this.gates.get(key)!;
     const p = this.prep, q = p.chart.time.length - 1, sg = signalsOf(p, o), g0 = strongerGate(p, o, sg);
@@ -120,8 +123,13 @@ export class EntryWatch {
     const last = b.pending ? q : b.trades.length ? b.trades[b.trades.length - 1].signal : null;
     let active = to;
     while (active >= 0 && !g0.active(active)) active--;
-    const quiet = row - active - 1, need = strongerNeed(o, last, quiet, g0.depth);
-    const g = need && last !== null ? { last: p.chart.date[last], quiet, need } : null;
+    const quiet = row - active - 1, needs = new Map<number | null, Need | null>();
+    const need = (b: BelowSma) => {
+      const x = strongerScale(o, b);
+      if (!needs.has(x)) needs.set(x, strongerNeed(x, last, quiet, g0.depth));
+      return needs.get(x)!;
+    };
+    const g = last !== null && need({ s60: true, s200: true }) ? { last: p.chart.date[last], quiet, need } : null;
     this.gates.set(key, g);
     return g;
   }
@@ -149,8 +157,14 @@ export class EntryWatch {
     const chosen = COND_KEYS.filter((k) => (rules ? rules.some((r) => r.cards.includes(k)) : o.conds[k]));
     // "all" / combination rules: a card's reading alone counts (whether it buys is up to the window or rules, as in the backtest)
     const each = o.combine === "all" || !!rules;
-    // stronger reading: after a buy, until it resets
-    const gated = (_x: number) => !!gate;
+    // the price where this K line's close meets its SMA n: x < (the n - 1 closes before + x) / n is x < their average
+    // (fewer of them: never below)
+    const crossOf = (n: number) => (h.close.length >= n - 1 ? h.close.slice(1 - n).reduce((s, v) => s + v, 0) / (n - 1) : null);
+    const cross = { 60: crossOf(60), 200: crossOf(200) };
+    const below = (x: number): BelowSma => ({ s60: cross[60] !== null && x < cross[60], s200: cross[200] !== null && x < cross[200] });
+    // stronger reading: after a buy, until it resets - what is needed closing at x (more below the SMA 60, the SMA 200)
+    const needAt = (x: number): Need | null => gate?.need(below(x)) ?? null;
+    const gated = (x: number) => !!needAt(x);
     /** card k held on one of the w - 1 K lines before the current one */
     const earlier = (k: CondKey, w: number) => {
       const rows = this.prep.chart.time, n = forming ? rows.length : rows.length - 1;       // the rows before the current one
@@ -164,11 +178,19 @@ export class EntryWatch {
     /** a condition that a lower price brings about: met now?, and the price where that changes. depth: how far past
      *  its level it reads at x (custom.ts depthAt) - with a stronger reading needed, the level is where it reads that */
     const onPrice = (key: CondKey, met: (x: number) => boolean, depth: (x: number) => number, now: string, needs: (d: number) => string): CondWatch => {
-      const want = gate?.need[key];
+      const want = needAt(px)?.[key];
       // ("all conditions": the reading alone - its being met on this K line is up to the window, as in the backtest)
-      const buys = want === undefined ? met : (x: number) => (!gated(x) ? met(x) : (each || met(x)) && depth(x) >= want);
-      const is = buys(px), on = want !== undefined && gated(px);
+      const buys = (x: number) => { const n = needAt(x); return !n ? met(x) : (each || met(x)) && depth(x) >= n[key]; };
+      const is = buys(px), on = want !== undefined;
       let yes = is ? px : px * 0.5, no = is ? px * 1.5 : px, level: number | null = null;
+      // what is needed grows below each average: look for the nearest change on this price's side of them first
+      if (gate) {
+        const at = Object.values(cross).filter((v): v is number => v !== null && (is ? v * (1 - 1e-9) > px : v * (1 + 1e-9) < px)).sort((a, b) => (is ? a - b : b - a));
+        for (const v of at) {
+          if (!is && buys(v * (1 + 1e-9))) { yes = v * (1 + 1e-9); break; }        // falls into a buy before it goes below
+          if (is && !buys(v * (1 - 1e-9))) { no = v * (1 - 1e-9); break; }         // stops being one before it is back above
+        }
+      }
       if (buys(yes) && !buys(no)) {
         for (let k = 0; k < 50; k++) { const mid = (yes + no) / 2; if (buys(mid)) yes = mid; else no = mid; }
         level = yes;
@@ -223,7 +245,7 @@ export class EntryWatch {
       }
       const prev = h.vix.slice(-o.vixDays);
       const ok = vix !== null && Number.isFinite(vix) && prev.length === o.vixDays && prev.every((v) => v !== null && Number.isFinite(v));
-      const want = gated(px) ? gate!.need.vix : undefined, needs = want === undefined ? null : `a rise of +${(o.vixRise + want).toFixed(1)}% or more`;
+      const want = gated(px) ? needAt(px)!.vix : undefined, needs = want === undefined ? null : `a rise of +${(o.vixRise + want).toFixed(1)}% or more`;
       if (!ok) return { key, met: false, strong: want === undefined ? null : false, needs, recent: recentAt(key), near: false, level: null, move: null, now: "no VIX data" };
       // stronger reading: the rise needed is the level's plus the depth needed
       const rise = o.vixRise + (want ?? 0);
@@ -236,7 +258,9 @@ export class EntryWatch {
     let fired = rules ? rulesFire(rules, (k) => cw(k).met, (k, w) => cw(k).met || earlier(k, w))
       : o.combine === "any" ? met : met.length && conds.every((x) => x.met || x.recent) ? chosen : [];
     // stronger reading: a buy needs one of the conditions it fires on to read stronger than at the last buy
-    if (gate) fired = o.combine === "any" && !rules ? fired.filter((k) => cw(k).strong) : fired.some((k) => cw(k).strong) ? fired : [];
-    return { forming, price: px, conds, fired, gate: gate && { last: gate.last, quiet: gate.quiet } };
+    if (gated(px)) fired = o.combine === "any" && !rules ? fired.filter((k) => cw(k).strong) : fired.some((k) => cw(k).strong) ? fired : [];
+    const by = strongerBy(o, below(px));
+    return { forming, price: px, conds, fired, gate: gate && gated(px)
+      ? { last: gate.last, quiet: gate.quiet, scale: strongerScale(o, below(px))!, by, sma: by && cross[by] } : null };
   }
 }

@@ -146,21 +146,53 @@ export interface StrategyOptions {
    *  K lines in a row have passed with no checked condition met
    *  (null = off: every signal buys) */
   stronger: number | null;
+  /** dynamic stronger reading: a signal on a K line that closed below its SMA 200 needs STRONGER_BELOW (much stronger)
+   *  instead of `stronger`, whatever that is set to (the user's rule, 2026-12-14) */
+  strongerBelow: boolean;
+  /** and one that closed below its SMA 60 (but not below its SMA 200, if strongerBelow) at least STRONGER_BELOW60
+   *  (stronger); a larger `stronger` stays (the user's rule, 2026-12-15) */
+  strongerBelow60: boolean;
 }
 
 /** Stronger reading: one step per condition - BB: 0.5 ATR further below the band, RSI: 5 points lower, MACD: gap z 0.5
  *  further past its threshold, VIX: a rise 10 percentage points larger. */
 export const STRONGER_STEP: Record<CondKey, number> = { bb: 0.5, rsi: 5, macd: 0.5, vix: 10, conv: 5 };  // conv: score points
 /** stronger reading: K lines in a row with no checked condition met that reset it */
-export const STRONGER_QUIET = 10;
+export const STRONGER_QUIET = 7;
 /** the step sizes offered (times STRONGER_STEP) */
 export const STRONGER_SCALES = [0.5, 1, 2];
+/** the step size below the SMA 200 (option strongerBelow): much stronger */
+export const STRONGER_BELOW = 2;
+/** the smallest step size below the SMA 60 (option strongerBelow60): stronger */
+export const STRONGER_BELOW60 = 1;
+/** a close below its SMA 60 / its SMA 200 */
+export interface BelowSma { s60: boolean; s200: boolean }
+/** "A bit stronger" etc. of a step size (null: off) */
+export const strongerName = (x: number | null) => (x === null ? "Any signal" : x === 0.5 ? "A bit stronger" : x === 1 ? "Stronger" : "Much stronger");
+/** The average that sets the step size (null: neither, the one set applies). */
+export const strongerBy = (o: Pick<StrategyOptions, "strongerBelow" | "strongerBelow60">, b: BelowSma): 60 | 200 | null =>
+  (o.strongerBelow && b.s200 ? 200 : o.strongerBelow60 && b.s60 ? 60 : null);
+/** The step size in force: STRONGER_BELOW below the SMA 200 (option strongerBelow), at least STRONGER_BELOW60 below the
+ *  SMA 60 (option strongerBelow60), else the one set (null: every signal buys). */
+export const strongerScale = (o: Pick<StrategyOptions, "stronger" | "strongerBelow" | "strongerBelow60">, b: BelowSma): number | null => {
+  const by = strongerBy(o, b);
+  return by === 200 ? STRONGER_BELOW : by === 60 ? Math.max(o.stronger ?? 0, STRONGER_BELOW60) : o.stronger;
+};
 /** "RSI 5 points lower" etc. for scale x */
 export const strongerText = (k: CondKey, x: number) => {
   const v = STRONGER_STEP[k] * x, n = Number.isInteger(v) ? String(v) : v.toFixed(v * 10 % 1 ? 2 : 1);
   return k === "bb" ? `${n} ATR further below the band` : k === "rsi" ? `RSI ${n} points lower`
     : k === "macd" ? `MACD gap z ${n} lower` : k === "conv" ? `score ${n} points higher` : `VIX rise ${n} points larger`;
 };
+
+/** The stronger reading's steps in words, by where the K line closed (null: never asked for). */
+export function strongerRuleText(o: StrategyOptions, keys: CondKey[]): string | null {
+  const at = (s60: boolean, s200: boolean) => strongerScale(o, { s60, s200 }), steps = (x: number | null) => (x === null ? "none needed" : `${strongerName(x).toLowerCase()}: ${keys.map((k) => strongerText(k, x)).join(", ")}`);
+  const parts = [...(o.stronger !== null || o.strongerBelow60 || o.strongerBelow ? [steps(o.stronger)] : []),
+    ...(o.strongerBelow60 && at(true, false) !== o.stronger ? [`on a K line that closed below its SMA 60, ${steps(at(true, false))}`] : []),
+    ...(o.strongerBelow && at(false, true) !== o.stronger ? [`below its SMA 200, ${steps(at(false, true))}`] : [])];
+  return parts.length ? parts.join("; ") : null;
+}
 
 /** Shares one buy gets at `price`. */
 export const qtyAt = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars">, price: number) =>
@@ -172,9 +204,9 @@ export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, vix: true, conv: true }, combine: "any", window: 1, rules: null,
   bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, convSet: "8-13-21", convMin: 80, convW: CONV_WEIGHTS, convTrend: "off",
-  macdSet: "7-21-5", macdPct: 90, target: 3.5, hold: 120, entry: "close", stop: 10,
-  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false, optRoi: true, optCombo: false,
-  sizeByWin: true, stronger: 0.5,
+  macdSet: "7-21-5", macdPct: 90, target: 3.5, hold: null, entry: "close", stop: 10,
+  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false, optRoi: false, optCombo: false,
+  sizeByWin: true, stronger: 0.5, strongerBelow: true, strongerBelow60: true,
 };
 
 export const COND_LABEL: Record<CondKey, string> = {
@@ -235,8 +267,8 @@ export interface Prepared {
    *  MACD's history and state run from the first K line */
   macd: { sets: Record<MacdSet, Macd> };
   /** over the whole loaded data (index = data index), for the early MA transition: close, ATR (14), RSI (14), volume
-   *  (NaN when the server sent none), EMAs of the close (every CONV_SETS length), SMA 50 and SMA 200 */
-  full: { close: number[]; atr: number[]; rsi: number[]; vol: number[]; ema: Record<number, number[]>; sma50: number[]; sma200: number[] };
+   *  (NaN when the server sent none), EMAs of the close (every CONV_SETS length), SMA 50 and SMA 200; SMA 60 and 200 also set the stronger reading */
+  full: { close: number[]; atr: number[]; rsi: number[]; vol: number[]; ema: Record<number, number[]>; sma50: number[]; sma60: number[]; sma200: number[] };
   scanned: number;
 }
 
@@ -274,7 +306,7 @@ export function prepare(d: StrategyInput): Prepared {
     macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd> },
     full: {
       close: d.close, atr: A, rsi: R, vol: d.volume ?? d.close.map(() => NaN),
-      ema: Object.fromEntries([...new Set(Object.values(CONV_SETS).flat())].map((n) => [n, emaF(d.close, n)])), sma50: smaF(d.close, 50), sma200: smaF(d.close, 200),
+      ema: Object.fromEntries([...new Set(Object.values(CONV_SETS).flat())].map((n) => [n, emaF(d.close, n)])), sma50: smaF(d.close, 50), sma60: smaF(d.close, 60), sma200: smaF(d.close, 200),
     },
     scanned: rows.length,
     vix: vixCol(d.vix), vixChg: Object.fromEntries(VIX_DAYS.map((n) => [n, vixCol(vixVsAvg(d.vix, n))])) as Record<VixDays, number[]>,
@@ -470,22 +502,30 @@ export function depthAt(p: Prepared, o: StrategyOptions, k: CondKey, i: number):
   return p.vixChg[o.vixDays][i] - o.vixRise;
 }
 
-/** Stronger reading: each condition's reading (depthAt) at a K line, and whether any checked condition held on it. */
-export interface StrongerGate { depth: (k: CondKey, i: number) => number; active: (i: number) => boolean }
+/** Chart row i closed below its SMA 60 / SMA 200 (too few K lines loaded by then: no). */
+export const belowSma = (p: Prepared, i: number): BelowSma => {
+  const c = p.chart.close[i], d = p.start + i;
+  return { s60: c < p.full.sma60[d], s200: c < p.full.sma200[d] };
+};
+
+/** Stronger reading: each condition's reading (depthAt) at a K line, whether any checked condition held on it, and the
+ *  step size a signal on it needs (strongerScale; null: none). */
+export interface StrongerGate { depth: (k: CondKey, i: number) => number; active: (i: number) => boolean; scale: (i: number) => number | null }
 export const strongerGate = (p: Prepared, o: StrategyOptions, s: Pick<Signals, "chosen" | "at">): StrongerGate => ({
   depth: (k, i) => depthAt(p, o, k, i),
   active: (i) => s.chosen.some((k) => s.at[i][k]),
+  scale: (i) => strongerScale(o, belowSma(p, i)),
 });
 
 /** Stronger reading: the depth (depthAt) each condition must reach for a buy, the last buy having been on K line
- *  `last` - its reading there (a condition not met there: its level) plus one step. quiet: K lines in a row with no
- *  checked condition met just before the one judged; STRONGER_QUIET of them reset it. null: no gate (the option is off,
+ *  `last` - its reading there (a condition not met there: its level) plus one step x scale (strongerScale). quiet: K lines in a row with no
+ *  checked condition met just before the one judged; STRONGER_QUIET of them reset it. null: no gate (scale null,
  *  no buy yet, or reset). */
-export function strongerNeed(o: StrategyOptions, last: number | null, quiet: number, depth: (k: CondKey, i: number) => number): Record<CondKey, number> | null {
-  if (o.stronger == null || last === null || quiet >= STRONGER_QUIET) return null;
+export function strongerNeed(scale: number | null, last: number | null, quiet: number, depth: (k: CondKey, i: number) => number): Record<CondKey, number> | null {
+  if (scale === null || last === null || quiet >= STRONGER_QUIET) return null;
   return Object.fromEntries(COND_KEYS.map((k) => {
     const d = depth(k, last);
-    return [k, (Number.isFinite(d) ? Math.max(0, d) : 0) + STRONGER_STEP[k] * o.stronger!];
+    return [k, (Number.isFinite(d) ? Math.max(0, d) : 0) + STRONGER_STEP[k] * scale];
   })) as Record<CondKey, number>;
 }
 
@@ -883,7 +923,7 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
   };
   // stronger reading: the last K line (before the one judged) on which a checked condition held
   let active = -1;
-  const useGate = !!gate && o.stronger != null;
+  const useGate = !!gate && (o.stronger != null || o.strongerBelow || o.strongerBelow60);
   for (let i = lo; i <= hi; i++) {
     const fired = fires(i), quiet = i - active - 1;
     if (useGate && gate!.active(i)) active = i;
@@ -894,8 +934,8 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     if (sellAll && first && (o.entry === "close" ? first.exit <= e : first.exit < e)) settle();
     if (o.maxLots !== null && (sellAll ? group.length : heldAt(e)) >= o.maxLots) { skipped++; continue; }
     // stronger reading: after a buy (until STRONGER_QUIET quiet K lines in a row), a condition it fires on must read a
-    // step past its reading at the last buy
-    const need = useGate && trades.length ? strongerNeed(o, trades[trades.length - 1].signal, quiet, gate!.depth) : null;
+    // step past its reading at the last buy - a larger step below the SMA 60 / SMA 200 (strongerScale)
+    const need = useGate && trades.length ? strongerNeed(gate!.scale(i), trades[trades.length - 1].signal, quiet, gate!.depth) : null;
     if (need && !fired.some((k) => gate!.depth(k, i) >= need[k])) { weaker++; weakRows.push(i); continue; }
     const stake = stakeOf?.(i, fired) ?? undefined;
     if (e > last) { pending = { target: tp, stop: sl, ...(stake ? { stake } : {}) }; continue; }

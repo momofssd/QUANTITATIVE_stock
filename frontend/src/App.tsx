@@ -30,8 +30,9 @@ import { useClock } from "./hooks/useClock";
 import { useHealth } from "./hooks/useHealth";
 import { useLiveStream } from "./hooks/useLiveStream";
 import { useEntryWatch } from "./hooks/useEntryWatch";
-import { loadOpts, useCustomStrategy } from "./hooks/useCustomStrategy";
-import { CONV_SETS, MACD_SETS, type BbK, type MacdSet } from "./strategy/custom";
+import { useCustomStrategy } from "./hooks/useCustomStrategy";
+import { useAdmin } from "./hooks/useAdmin";
+import { CONV_SETS, DEFAULT_STRATEGY, MACD_SETS, type BbK, type MacdSet } from "./strategy/custom";
 import { isIntraday } from "./config/timeframes";
 import { usePolling } from "./hooks/usePolling";
 import { useQuote } from "./hooks/useQuote";
@@ -51,6 +52,8 @@ const scrollTo = (id: string) => window.setTimeout(() => document.getElementById
 export default function App() {
   const page = useRoute(); // "#/portfolio" -> Portfolio Strategy; "#/benchmark" -> Backtest Benchmark; otherwise Quote & Chart
   const settings = useChartSettings();
+  // a guest sees only the Back Test and its results; the admin (password) the strategy settings too
+  const adminApi = useAdmin(), { admin } = adminApi;
   const { symbol, range, timeframe, from, to, extended, params } = settings;
   const banner = useBanner();
   const health = useHealth(banner.showApiError);
@@ -62,12 +65,12 @@ export default function App() {
   const annual = useAnnualReturns(symbol, ready, quote.quote?.price ?? null);
   // the MACD pane follows the strategy's MACD (its MACD condition checked): the chart's own MACD setting is left as it
   // is and comes back when the condition is unchecked. Set from the strategy's options below (declared after this).
-  const [stratMacd, setStratMacd] = useState<MacdSet | null>(() => { const o = loadOpts(); return o.conds.macd ? o.macdSet : null; });
+  const [stratMacd, setStratMacd] = useState<MacdSet | null>(() => { const o = DEFAULT_STRATEGY; return o.conds.macd ? o.macdSet : null; });
   // likewise the Bollinger band follows the strategy's band (its Bollinger condition checked): length 20, the card's width
-  const [stratBb, setStratBb] = useState<BbK | null>(() => { const o = loadOpts(); return o.conds.bb ? o.bbK : null; });
+  const [stratBb, setStratBb] = useState<BbK | null>(() => { const o = DEFAULT_STRATEGY; return o.conds.bb ? o.bbK : null; });
   // and while the early bullish MA transition card is checked the chart draws its three EMAs ("ema:5,10,20") as its
   // EMA lines; the SMAs stay as the Indicators menu has them (the user can still turn them on / off and change them)
-  const [stratMa, setStratMa] = useState<string>(() => { const o = loadOpts(); return o.conds.conv ? `ema:${CONV_SETS[o.convSet].join(",")}` : ""; });
+  const [stratMa, setStratMa] = useState<string>(() => { const o = DEFAULT_STRATEGY; return o.conds.conv ? `ema:${CONV_SETS[o.convSet].join(",")}` : ""; });
   const chartParams = useMemo(() => {
     if (!stratMacd && stratBb === null && !stratMa) return params;
     const [ty, ls] = stratMa ? stratMa.split(":") : ["", ""];
@@ -99,7 +102,7 @@ export default function App() {
   const spanTo = payTimes?.length ? payTimes[payTimes.length - 1] : undefined;
   const span = useMemo(() => (spanFrom !== undefined && spanTo !== undefined && pay?.symbol === symbol && pay.timeframe === timeframe
     ? { from: spanFrom, to: spanTo } : null), [spanFrom, spanTo, pay?.symbol, pay?.timeframe, symbol, timeframe]);
-  const strat = useCustomStrategy(banner.showApiError, span);
+  const strat = useCustomStrategy(banner.showApiError, span, admin);
   // the chart's MACD pane follows the strategy's MACD while the MACD bearish gap condition is checked
   const wantMacd = strat.opts.conds.macd ? strat.opts.macdSet : null;
   useEffect(() => setStratMacd(wantMacd), [wantMacd]);
@@ -110,11 +113,13 @@ export default function App() {
   const wantBb = strat.opts.conds.bb ? strat.opts.bbK : null;
   useEffect(() => setStratBb(wantBb), [wantBb]);
   const [stratOn, setStratOn] = useState(true);
+  /** a guest's Back Test is still tuning: its results and marks wait for the tuned settings */
+  const [stratBusy, setStratBusy] = useState(false);
   /** the column beside the chart, where the strategy backtest's settings card is shown */
   const [sideEl, setSideEl] = useState<HTMLElement | null>(null);
   const sp = strat.prep;
   const stratMatches = !!sp && sp.symbol === symbol && sp.timeframe === timeframe && (!intradayTf || sp.extended === extended);
-  const stratShown = !!strat.result && stratMatches && stratOn && strat.result.chosen.length > 0;
+  const stratShown = !!strat.result && stratMatches && stratOn && !stratBusy && strat.result.chosen.length > 0;
   const stratOv = useMemo(() => (stratShown && sp && strat.result ? buildStrategyOverlays(sp, strat.result) : null),
     [stratShown, sp, strat.result]);
   const runStrat = strat.run;
@@ -204,7 +209,7 @@ export default function App() {
         {/* Mounted from the start and kept (settings, results) - it runs its saved tickers the first time it is shown. */}
         <div hidden={page !== "benchmark"}>
           <Boundary label="The backtest benchmark">
-            <BenchmarkPage active={page === "benchmark"} opts={strat.opts} setOpts={strat.setOpts}
+            <BenchmarkPage active={page === "benchmark"} opts={admin ? strat.opts : DEFAULT_STRATEGY} setOpts={strat.setOpts} admin={adminApi}
               onOpen={(sym) => { settings.actions.setSymbol(sym); window.location.hash = "#/"; }} />
           </Boundary>
         </div>
@@ -236,7 +241,7 @@ export default function App() {
 
         <Boundary label="The strategy backtest" onReset={strat.clear}>
           <StrategyPanel s={strat} chart={{ symbol, timeframe, extended: intradayTf && extended }} onRun={onRunStrategy}
-            shown={stratOn} onShown={setStratOn} matches={stratMatches} side={sideEl} />
+            shown={stratOn} onShown={setStratOn} matches={stratMatches} side={sideEl} admin={adminApi} onBusy={setStratBusy} />
         </Boundary>
         <HistoryTable payload={bars?.payload ?? null} version={tickVersion} resetKey={fitKey} />
         </div>

@@ -5,7 +5,8 @@
  *   Buy                 green arrow under the K line where the entry rules fired (1 share); on the latest K line
  *                       with its take profit (TP) and cut loss (SL)
  *   Sell +1.2%          arrow over the K line where that share was sold, with its return (green = profit, red = loss);
- *   Sell ×3 avg +0.8%   several shares sold on the same K line
+ *   Sell ×3 avg +0.8%   several shares sold on the same K line; hover a sell: what triggered it (take profit, cut
+ *                       loss or max hold), which lot it sold and why that one (sellTip)
  *   Holding ×2 +0.5%    shares still held at the latest K line
  *   Buy next open       the rules fired on the latest completed K line ("buy at" = next open)
  * The held lots' details are in the backtest's "Holding now" table.
@@ -104,6 +105,46 @@ function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], tr
   return lines;
 }
 
+const signedMoney = (v: number) => `${v >= 0 ? "+" : "−"}${money(Math.abs(v))}`;
+/** sales (or lots, selling everything) of one K line listed in the tooltip; the rest are summed up on one line */
+const TIP_SALES = 3;
+
+/** What triggered a sale, in a few words: "Take profit 171.13", "Cut loss 260.90 (opened 259.94)", "Max hold 120 K";
+ *  and the lot whose level it was. With FIFO the sold lot carries that lot's levels; otherwise they are its own. */
+function triggerOf(res: StrategyResult, t: StrategyTrade): { lot: StrategyTrade; text: string } {
+  const o = res.options, lot = t.sell_signal === undefined || t.sell_signal === t.signal ? t
+    : res.trades.find((x) => x.signal === t.sell_signal) ?? t;
+  const from = o.sellOrder === "all" ? lot : t, level = t.reason === "target" ? from.target : t.reason === "stop" ? from.stop : null;
+  if (level === null) return { lot, text: `Max hold ${o.hold} K` };
+  const past = Math.abs(t.exit_price - level) > 1e-9 * level;      // opened beyond the level: sold at that open
+  return { lot, text: `${t.reason === "target" ? "Take profit" : "Cut loss"} ${price(level)}${past ? ` (opened ${price(t.exit_price)})` : ""}` };
+}
+
+/** A sell arrow's tooltip, two short lines a sale: what triggered it with its result (bold), then the lot it sold -
+ *  that lot, or the oldest one (FIFO) and whose level was hit. Selling everything: the trigger, then the lots. */
+function sellTip(p: Prepared, res: StrategyResult, i: number, sells: StrategyTrade[]): TipLine[] {
+  const o = res.options, d = p.chart.date, n = sells.length, all = o.sellOrder === "all";
+  const fifo = o.sellOrder === "fifo" || o.sellOrder === "fifo_cost";
+  const lot = (t: StrategyTrade) => `${d[t.entry]} at ${price(t.entry_price)}`;
+  const result = (t: StrategyTrade) => `${ret(t.net)} (${signedMoney(t.pnl)})`;
+  const sum = (l: StrategyTrade[]) => signedMoney(l.reduce((s, t) => s + t.pnl, 0));
+  const lines: TipLine[] = [`Sell${n > 1 ? ` ×${n}` : ""} · ${d[i]}${n === 1 || all ? ` at ${price(sells[0].exit_price)}` : ""}${n > 1 ? ` · ${sum(sells)}` : ""}`];
+  if (all && n > 1) {
+    const tr = triggerOf(res, sells[0]);
+    lines.push({ text: tr.text, strong: true }, `Sold everything · hit by lot ${d[tr.lot.entry]}`);
+    for (const t of sells.slice(0, TIP_SALES)) lines.push(`· ${lot(t)} · ${result(t)}`);
+  } else {
+    for (const t of sells.slice(0, TIP_SALES)) {
+      const tr = triggerOf(res, t);
+      lines.push({ text: `${tr.text} · ${result(t)}`, strong: true });
+      lines.push(fifo ? `FIFO: sold lot ${lot(t)} · hit by ${tr.lot === t ? "its own level" : `lot ${d[tr.lot.entry]}`}`
+        : `Sold ${all ? "everything" : "that lot"}: ${lot(t)}`);
+    }
+  }
+  if (n > TIP_SALES) lines.push(`+ ${n - TIP_SALES} more: ${sum(sells.slice(TIP_SALES))}`);
+  return lines;
+}
+
 export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlays {
   const c = p.chart, last = c.time.length - 1;
   const at = new Map<number, { trade: StrategyTrade; role: Role }[]>();
@@ -126,7 +167,7 @@ export function buildStrategyOverlays(p: Prepared, res: StrategyResult): Overlay
     const sells = list.filter((x) => x.role === "sell").map((x) => x.trade);
     if (sells.length) {
       const avg = sells.reduce((s, t) => s + t.net, 0) / sells.length;
-      markers.push({ time: c.time[i], position: "aboveBar", shape: "arrowDown", color: avg > 0 ? COLORS.win : COLORS.loss,
+      markers.push({ time: c.time[i], position: "aboveBar", shape: "arrowDown", color: avg > 0 ? COLORS.win : COLORS.loss, id: `sell-${i}`, tip: sellTip(p, res, i, sells),
         text: sells.length === 1 ? `Sell ${ret(avg)}` : `Sell ×${sells.length} avg ${ret(avg)}` });
     }
     const open = list.filter((x) => x.role === "open").map((x) => x.trade);

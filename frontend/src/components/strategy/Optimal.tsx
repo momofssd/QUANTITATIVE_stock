@@ -1,14 +1,15 @@
 /**
- * Optimization results: the checked cards' levels and the exits searched together, ranked by ROI on capital used over
- * the PICK_YEARS full years before the chart's end year (pickRange). Apply loads a combination into the backtest.
+ * Optimization results: the checked cards' levels and the exits searched together, ranked by ROI on capital used -
+ * max profit: over the picked years (pickYears), each run on its own; long term: over the PICK_YEARS full years before
+ * the chart's end year (pickRange). Apply loads a combination into the backtest.
  */
 import { useState } from "react";
 import { COND_KEYS, convSetLabel, macdSetLabel, rulesOf, type CondKey, type StrategyOptions } from "../../strategy/custom";
 import {
-  exitsGrid, MIN_BUYS, OPT_HOLDS, pickText, sameSearched, searchedOf, STAGE_KEEP, LONG_KEEP,
+  exitsGrid, leftText, MIN_BUYS, OPT_HOLDS, pickText, sameSearched, searchedOf, STAGE_KEEP, LONG_KEEP,
   type Candidate, type OptimalResult, type Score,
 } from "../../strategy/optimize";
-import { cls, sp, usd } from "./ui";
+import { cls, PickedYears, sp, usd } from "./ui";
 
 const holdText = (h: number | null) => (h === null ? "no max hold" : `max hold ${h} K`);
 const stopText = (s: number | null) => (s === null ? "no stop" : `stop ${s} ATR`);
@@ -97,6 +98,8 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
     </th>
   );
   const curIn = list.some((x) => sameSearched(x.o, r.current.o));
+  /** the period in words: "2017 · 2018 · 2021" (picked years) / its first and last K line */
+  const when = r.pick ? r.pick.years.map((y) => y.year).join(" · ") : `${r.range.start} → ${r.range.end}`;
 
   return (
     <div className="op-box" id="optimal">
@@ -107,8 +110,14 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
       </div>
       <p className="op-note">
         Goal: the highest <b>ROI on capital used</b> (total profit, sold + still held, / the most money tied up at once);
-        ties go to the higher total profit. Judged on <b>{r.range.start} → {r.range.end}</b> ({pickText(r)}, {r.range.k.toLocaleString()} K lines), whatever range the chart shows.
+        ties go to the higher total profit. {r.pick
+          ? <>Judged on {r.pick.years.length} years picked from {r.pick.first}–{r.pick.last} ({leftText(r.pick.end)} left out) by the ticker&apos;s
+            annual yield (buy and hold, last close to last close): the worst year, the best year and the {r.pick.years.length - 2} nearest
+            the average - {r.range.k.toLocaleString()} K lines, whatever range the chart shows. Each year is run on its own, starting with
+            nothing held; profits are added up and the capital is the most tied up at once in any of them.</>
+          : <>Judged on <b>{when}</b> ({pickText(r)}, {r.range.k.toLocaleString()} K lines), whatever range the chart shows.</>}
       </p>
+      {r.pick && <PickedYears pick={r.pick} />}
       {stale && <div className="ml-check warn">A kept setting or the chart's date range changed since this search: press Optimization again.</div>}
 
       {pick ? (
@@ -117,7 +126,7 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
             <b>Best: {entryText(pick.o)}</b>
             <span className="op-sub">{exitText(pick.o)}</span>
             <span className="op-sub">
-              {r.range.start} → {r.range.end}: {pick.search.buys} buys, average {sp(pick.search.avg, 2)}, {usd(pick.search.profit)} profit, ROI {sp(pick.search.roi, 1)}
+              {when}: {pick.search.buys} buys, average {sp(pick.search.avg, 2)}, {usd(pick.search.profit)} profit, ROI {sp(pick.search.roi, 1)}
               {" "}(yours: {r.current.search.buys} buys, {r.current.search.avg === null ? "—" : sp(r.current.search.avg, 2)}, {usd(r.current.search.profit)}, ROI {r.current.search.roi === null ? "—" : sp(r.current.search.roi, 1)}).
             </span>
           </div>
@@ -130,7 +139,7 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
           ) : <button className="btn btn-primary op-apply" onClick={() => onApply(pick.o)}>Apply</button>}
         </div>
       ) : (
-        <p className="bt-summary">No combination had at least {MIN_BUYS} buys in {r.range.start} → {r.range.end}, so there is nothing to pick.</p>
+        <p className="bt-summary">No combination had at least {MIN_BUYS} buys in {when}, so there is nothing to pick.</p>
       )}
 
       <div className="table-scroll">
@@ -138,7 +147,7 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
           <thead>
             <tr>
               <th rowSpan={2}><button className="link bm-sort" title="the ranking (by ROI)" onClick={() => setSort(null)}>Rank{sort ? "" : " ▲"}</button></th><th rowSpan={2} className="l">Entry</th><th rowSpan={2} className="l">Exit</th>
-              <th colSpan={4} className="op-grp">{r.range.start} → {r.range.end} (ranked)</th>
+              <th colSpan={4} className="op-grp">{when} (ranked)</th>
               <th rowSpan={2} />
             </tr>
             <tr>
@@ -161,8 +170,8 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
         and stop are never changed. Ranked: by ROI on capital used (ties: total profit);
         fewer than {MIN_BUYS} buys are ranked last. Kept as you set them: buy at,
         the size of each buy, max lots held and the selling order. Average return counts every buy: sold at its sell, still
-        held at the period's last close. The period starts with nothing held. The best of this many combinations is chosen on
-        these same K lines (only the current year is left out), so it always looks at least as good as yours here - that is
+        held at the {r.pick ? "year" : "period"}&apos;s last close. {r.pick ? "Each year" : "The period"} starts with nothing held. The best of this many combinations is chosen on
+        these same K lines ({r.pick ? `${leftText(r.pick.end)} are left out` : "only the current year is left out"}), so it always looks at least as good as yours here - that is
         no promise for the years ahead. Without trading costs; past results on one symbol, not advice.
       </p>
     </div>

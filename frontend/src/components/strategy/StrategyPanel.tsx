@@ -7,12 +7,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { price } from "../../lib/format";
 import {
-  COND_KEYS, COND_SHORT, DEFAULT_STRATEGY, positionAt, rulesOf, spanRows, sizeText, STRONGER_QUIET, strongerText, type StrategyOptions, type StrategyResult,
+  belowSma, COND_KEYS, COND_SHORT, DEFAULT_STRATEGY, positionAt, rulesOf, spanRows, sizeText, STRONGER_QUIET, strongerRuleText, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
-import { applyCandidate, COMBO_MIN, COMBO_QUALIFY, pickRange, pickYears, PICK_YEARS, sameSearched, WIN_MIN, type ComboOptimal, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
+import { applyCandidate, COMBO_MIN, COMBO_QUALIFY, leftText, PICKED_MIN, PICKED_YEARS, pickRange, pickYears, PICK_YEARS, sameSearched, WIN_MIN, type ComboOptimal, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
+import type { AdminApi } from "../../hooks/useAdmin";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
+import { AdminLock } from "./AdminLock";
 import { OptimalPanel, searchSig } from "./Optimal";
 import { ComboOptimalPanel } from "./ComboOptimal";
 import { RoiOptimalPanel } from "./RoiOptimal";
@@ -47,6 +49,11 @@ interface Props {
   matches: boolean;
   /** where the settings card goes (the column beside the chart); null = in place, above the results */
   side?: HTMLElement | null;
+  /** a guest gets only the Back Test button (the default settings, tuned by Max profit first) and the results; the
+   *  settings and the optimization are the admin's */
+  admin: AdminApi;
+  /** a guest's Back Test is loading or tuning: its results wait until that ends */
+  onBusy: (v: boolean) => void;
 }
 
 const ROLE = { worst: "worst", best: "best", average: "near avg" } as const;
@@ -57,16 +64,16 @@ const yr = (date: string) => Number(date.slice(0, 4));
 function TrainYears({ goal, p, span }: { goal: string; p: StrategyApi["prep"]; span: StrategyApi["span"] }) {
   if (!p) return <div className="ss-train"><span className="ss-train-h">Training years</span><small>load the history (Back Test or Optimization) to see them</small></div>;
   let body: ReactNode;
-  if (goal === "roi") {
-    const y = pickYears(p, span);
-    body = !y ? <small>fewer than 4 full years before this year - the goal cannot run</small> : (
+  if (goal === "roi" || goal === "regular") {
+    const y = pickYears(p, span), end = yr(p.chart.date[spanRows(p, span)[1]]);
+    body = !y ? <small>fewer than {PICKED_MIN} full years before {end - 1} ({leftText(end)} are left out) - the goal cannot run</small> : (
       <>
         {y.years.map((q) => (
-          <span key={q.year} className="ss-train-y" title={`${q.year}: annual yield ${sp(q.ret, 1)} (buy and hold) - ${q.role === "average" ? "one of the 2 nearest the average" : `the ${q.role} year`}`}>
+          <span key={q.year} className="ss-train-y" title={`${q.year}: annual yield ${sp(q.ret, 1)} (buy and hold) - ${q.role === "average" ? `one of the ${y.years.length - 2} nearest the average` : `the ${q.role} year`}`}>
             <b>{q.year}</b> <small className={q.ret < 0 ? "down" : "up"}>{sp(q.ret, 0)}</small> <small>{ROLE[q.role]}</small>
           </span>
         ))}
-        <small>picked from {y.first}–{y.last} (avg {sp(y.avg, 1)} a year); {y.left} left out</small>
+        <small>picked from {y.first}–{y.last} (avg {sp(y.avg, 1)} a year); {leftText(y.end)} left out</small>
       </>
     );
   } else if (goal === "combo") {
@@ -79,7 +86,7 @@ function TrainYears({ goal, p, span }: { goal: string; p: StrategyApi["prep"]; s
   return <div className="ss-train"><span className="ss-train-h">Training years</span>{body}</div>;
 }
 
-export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }: Props) {
+export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, admin: adminApi, onBusy }: Props) {
   const [showAll, setShowAll] = useState(false);
   const o = s.opts, res = s.result, p = s.prep;
   // optimization (entry conditions and exits) over the chart's selected date range (the backtest's range): the result with what it was computed
@@ -154,6 +161,29 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
     s.setOpts(next);
     if (p && matches) startOptimal(next, o);
   };
+  // a guest's Back Test: the default settings, the history loaded, then Max profit (the default goal) tunes them on it
+  const { admin } = adminApi;
+  const guestRun = () => { setOpt(null); setOptError(null); s.setOpts(DEFAULT_STRATEGY); setWantOpt(true); onRun(); };
+  const guestBusy = !admin && (wantOpt || searching !== null);
+  useEffect(() => onBusy(guestBusy), [guestBusy, onBusy]);
+  // the admin view opened or locked: the other view's search and its result are dropped
+  const wasAdmin = useRef(admin);
+  useEffect(() => {
+    if (wasAdmin.current === admin) return;
+    wasAdmin.current = admin;
+    stopOptimal(); setWantOpt(false); setOpt(null); setOptError(null);
+    if (!admin) { s.clear(); s.setOpts(DEFAULT_STRATEGY); }          // a guest starts from a Back Test of their own
+  }, [admin]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // a guest picked another symbol or interval: the result tuned for the old one goes with it
+  useEffect(() => {
+    if (admin || !p || matches || wantOpt || s.loading) return;
+    s.clear(); s.setOpts(DEFAULT_STRATEGY);
+  }, [admin, p, matches, wantOpt, s.loading]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const maxProfit = opt?.r && !("kind" in opt.r) ? opt.r : null;
+  const guestNote = !opt || opt.prep !== p ? null
+    : !maxProfit ? "Not enough history on this chart to tune the strategy, so these are its standard settings' results."
+    : !(maxProfit.ranked[0]?.score >= 0) ? "Too few buys in the training years to tune the strategy, so these are its standard settings' results."
+    : p && maxProfit.pick && maxProfit.pick.end !== yr(p.chart.date[spanRows(p, s.span)[1]]) ? "The chart's end date changed: press Back Test to tune the strategy again." : null;
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
   const a = res?.all ?? null;
   const edge = a?.base ? a.avg - a.base.avg : null;
@@ -163,30 +193,51 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
   if (res?.all) cols.push(["All history", res.all]);
   res?.halves.forEach((h, j) => { if (h) cols.push([j ? "Second half" : "First half", h]); });
 
-  const settings = (
+  const settings = !admin ? (
+    <section className="card strat-side" id="strategy-settings">
+      <div className="card-title">
+        <h2>Strategy backtest <small>{chart.symbol} · {chart.timeframe}{chart.extended ? " · extended hours" : ""} · counted in the chart's date range</small></h2>
+      </div>
+      <div className="ss-actions">
+        <button className="btn btn-primary" onClick={guestRun} disabled={guestBusy || s.loading}>
+          {searching !== null ? <><span className="spinner spinner-sm" /> Optimizing… {Math.round(searching * 100)}%</>
+            : guestBusy || s.loading ? <><span className="spinner spinner-sm" /> Loading…</> : "Back Test"}
+        </button>
+      </div>
+      <div className="ml-body">
+        {!guestBusy && res && p && nOn > 0 && matches && <SideSummary r={res} />}
+        {!guestBusy && guestNote && <div className="ml-check warn">{guestNote}</div>}
+        {optError && <div className="ml-check warn">{optError}</div>}
+        {s.error && <div className="ml-check warn">{s.error}</div>}
+        {!p && !guestBusy && !s.loading && <p className="bt-summary">Press <b>Back Test</b> to tune the strategy for {chart.symbol} and see how it did. It takes a few seconds.</p>}
+        <AdminLock a={adminApi} />
+      </div>
+    </section>
+  ) : (
     <section className="card strat-side" id="strategy-settings">
       <div className="card-title">
         <h2>Strategy backtest <small>your entry rules on {chart.symbol} · {chart.timeframe}{chart.extended ? " · extended hours" : ""} · counted in the chart's date range</small></h2>
       </div>
-      <div className="ss-stronger"><StrongerCtl o={o} set={(q) => s.setOpts({ ...o, ...q })} /></div>
+      <div className="ss-stronger"><StrongerCtl o={o} set={(q) => s.setOpts({ ...o, ...q })}
+        now={p && matches ? { symbol: p.symbol, below: belowSma(p, p.chart.time.length - 1) } : null} /></div>
       <div className="ss-actions">
         {res && matches && (
           <label className="cs-show"><input type="checkbox" checked={shown} onChange={(e) => onShown(e.target.checked)} /> Show on chart</label>
         )}
         <Seg label="Optimization goal" value={goal}
           onChange={(v) => switchGoal(v)} options={[
-          ["regular", "Max profit", "Optimization tunes the checked cards' levels and the max hold for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
+          ["regular", "Max profit", "Optimization tunes the checked cards' levels and the max hold for the highest ROI over 5 picked years: the worst, the best and the 3 nearest the average annual yield (this year and last year left out). Your take profit and stop are kept; no card is turned on or off"],
           ["long", "Long-term", "Optimization tunes the checked cards' levels, max hold indefinite (a lot is sold only by your take profit or stop, or held), for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
           ["win", "Win rate", `Optimization finds each entry card's best level by its win rate over the 7 full years before this year (one below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; exits are kept as set`],
-          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return in 4 years picked from the history before this year: the worst year, the best year and 2 years nearest the average annual yield (at least 5 K lines). No card is turned on or off; the exits are kept"],
+          ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return in 5 picked years: the worst, the best and the 3 nearest the average annual yield (this year and last year left out; at least 5 K lines). A checked card that does not beat a random entry is turned off; the exits are kept"],
           ["combo", "Best combo", `Optimization finds every combination of entry cards whose win rate (as on the cards) is ${Math.round(COMBO_QUALIFY * 100)}% or more over the whole history before this year (at least ${COMBO_MIN} K lines judged): one card alone, or 2 to 4 met together (same K line or within 3 / 5 / 10 K). They are applied together - a buy when any one fires. Levels and exits kept - this goal does turn cards on and off`]]} />
         <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
           title={searching !== null || wantOpt ? "Cancel the search"
             : o.optCombo ? `Best combo: every combination of entry cards (one alone, or 2 to 4 met together) whose card win rate is ${Math.round(COMBO_QUALIFY * 100)}%+ over the whole history before this year, applied together (any one buys); levels and exits kept`
-            : o.optRoi ? "Avg return: each card's best level by the card's own Avg return in 4 years picked from the history before this year (worst, best, 2 nearest the average annual yield); cards on / off and exits kept"
+            : o.optRoi ? "Avg return: each card's best level by the card's own Avg return in 5 picked years (worst, best, 3 nearest the average annual yield; this year and last year left out); checked cards that do not beat a random entry turned off, exits kept"
             : o.optWin ? `Win rate: each card's best level by its win rate over the 7 full years before this year; cards on / off and exits kept`
             : o.optLong ? "Long term: tune the checked cards' levels, max hold indefinite, for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"
-              : "Max profit: tune the checked cards' levels and the max hold for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"}>
+              : "Max profit: tune the checked cards' levels and the max hold for the highest ROI on capital used over 5 picked years (worst, best, 3 nearest the average annual yield; this year and last year left out); take profit, stop and cards kept"}>
           {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
             : wantOpt ? <><span className="spinner spinner-sm" /> Loading {chart.timeframe} history… · Cancel</> : "Optimization"}
         </button>
@@ -210,11 +261,12 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         )}
         <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null} wins={res?.wins ?? null}
           vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} strongerElsewhere />
+        <AdminLock a={adminApi} />
       </div>
     </section>
   );
-  const optShown = !!(opt && p && opt.prep === p);
-  const resShown = !!(res && p && nOn > 0);
+  const optShown = admin && !!(opt && p && opt.prep === p);
+  const resShown = !!(res && p && nOn > 0) && !guestBusy;
 
   return (
     <>
@@ -225,7 +277,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
         <h2>Strategy backtest results <small>{p ? `${p.symbol} · ${p.timeframe}` : ""}</small></h2>
       </div>
       <div className="ml-body">
-        {opt && p && opt.prep === p && (
+        {optShown && opt && (
           <div>
             {opt.r && "kind" in opt.r && opt.r.kind === "combo" ? (
               <ComboOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
@@ -240,7 +292,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
               <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
                 before={opt.before} onClose={() => setOpt(null)} />
             ) : (
-              <div className="ml-check warn">{o.optRoi ? "The loaded history is too short for the Avg return goal (it needs 4 full calendar years before this year)." : "The loaded history is too short for the optimization (at least 50 K lines are needed)."} <button className="link" onClick={() => setOpt(null)}>Close</button></div>
+              <div className="ml-check warn">{goal === "roi" || goal === "regular" ? `The loaded history is too short for this goal: it picks ${PICKED_YEARS} years (at least ${PICKED_MIN}) with this year and last year left out.` : "The loaded history is too short for the optimization (at least 50 K lines are needed)."} <button className="link" onClick={() => setOpt(null)}>Close</button></div>
             )}
           </div>
         )}
@@ -371,7 +423,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           </>
         )}
 
-        <p className="ml-note">
+        {!admin ? (
+          <p className="ml-note">{!guestNote && "The strategy's settings were tuned on past years of this symbol (this year and last year left out). "}Returns are
+            price changes from buy to sell, without trading costs. Past results on one symbol, not a forecast; not investment advice.</p>
+        ) : <p className="ml-note">
           Each condition is known at the close of its K line (no look-ahead); a MACD signal counts on the K line whose
           close completes it. With "All checked conditions must be met" on, an entry needs every checked condition on the same K
           line (or within the chosen last K lines, at least one on the signal K line); off, any one checked condition is
@@ -402,12 +457,12 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side }
           {o.maxLots !== null && <> Max lots held: {o.maxLots} - a signal while {o.maxLots} lot{o.maxLots === 1 ? " is" : "s are"} held is skipped
           (a lot sold on the buy's K line frees its place for a buy at that close, not at that open); with a limit, the exits
           therefore also decide which later signals are bought.</>}
-          {o.stronger !== null && <> Stronger reading: after a buy, a signal buys only if a condition it fires on reads
-          stronger than at the last buy by at least {COND_KEYS.map((k) => strongerText(k, o.stronger!)).join(", ")} (a condition not
+          {strongerRuleText(o, COND_KEYS) && <> Stronger reading: after a buy, a signal buys only if a condition it fires on reads
+          stronger than at the last buy by at least a step - {strongerRuleText(o, COND_KEYS)} (a condition not
           met at the last buy: that much past its level); once {STRONGER_QUIET} K lines in a row pass with no checked condition met, the next signal buys as usual.</>}
           Returns are price changes from buy to sell, without trading costs. Random entry = the same exits from every K line. Overlapping trades are one episode for the 95%
           interval. Past results on one symbol, not a forecast; not investment advice.
-        </p>
+        </p>}
       </div>
     </section>
       )}
@@ -443,7 +498,7 @@ function SideSummary({ r }: { r: StrategyResult }) {
             <b className={cls(m.unrealized)}>{usd(m.unrealized)} ({sp(m.unrealized / m.cost, 2)})</b></> : "nothing held"} />
         <Tile label="Most shares held" value={m.shares_peak > 0 ? shareText(m.shares_peak) : "—"}
           sub={m.shares_peak > 0 ? `${m.shares_peak_date} · ${usd(m.shares_peak_cost, false)}` : undefined} />
-        <Tile label="Total profit" value={usd(m.total)} tone={cls(m.total)} sub={`sold + held · B&H ${usd(r.decisions.pnl_hold)}`} />
+        <Tile label="Total profit" value={usd(m.total)} tone={cls(m.total)} sub={<>sold + held<br /><span style={{ whiteSpace: "nowrap" }}>B&amp;H {usd(r.decisions.pnl_hold)}</span></>} />
         <Tile label="ROI, peak capital" value={m.roi === null ? "—" : sp(m.roi, 1)} tone={cls(m.roi)}
           sub={`on ${usd(m.capital_peak, false)}`} />
       </div>

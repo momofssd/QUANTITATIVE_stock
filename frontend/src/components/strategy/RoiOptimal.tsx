@@ -1,16 +1,16 @@
 /**
- * Optimization results, Avg return goal: each entry card's best level by the card's own average return over ROI_YEARS
- * picked years before the chart's end year - the worst, the best and two near the average annual yield (every K line
+ * Optimization results, Avg return goal: each entry card's best level by the card's own average return over the
+ * picked years (pickYears) - the worst, the best and those nearest the average annual yield (every K line
  * where it held, as a lot with your exits - the Avg return the card shows), with its win rate,
  * pullback and the Back Test's ROI with only that card checked beside it. No card is turned on or off and the combine
  * is kept; Apply loads the levels into the backtest.
  */
 import { useState } from "react";
 import { COND_LABEL, type CondKey, type CondWins, type StrategyOptions } from "../../strategy/custom";
-import { AVG_MIN, ROI_YEARS, sameSearched, type PickedYear, type RoiCard, type RoiLevel, type RoiOptimal } from "../../strategy/optimize";
+import { AVG_MIN, leftText, sameSearched, type PickedYear, type RoiCard, type RoiLevel, type RoiOptimal } from "../../strategy/optimize";
 import { exitText } from "./Optimal";
 import { levelText } from "./WinOptimal";
-import { cls, sp } from "./ui";
+import { cls, PickedYears, sp } from "./ui";
 
 const pct = (v: number) => `${v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(2)}%`;
 
@@ -30,7 +30,6 @@ function CardCells({ w }: { w: CondWins }) {
   );
 }
 
-const ROLE: Record<PickedYear["role"], string> = { worst: "worst year", best: "best year", average: "near the average" };
 const yearsText = (ys: PickedYear[]) => ys.map((y) => y.year).join(" · ");
 
 const same = (a: RoiLevel | null, b: RoiLevel | null) => !!a && !!b && JSON.stringify(a.lv) === JSON.stringify(b.lv);
@@ -68,21 +67,12 @@ export function RoiOptimalPanel({ r, o, stale, onApply, before, onClose }: Props
         Avg return is not above a <b>random entry</b> - a lot bought at every K line of those years with your exits:
         {" "}<b>{r.base === null ? "—" : sp(r.base, 2)}</b> - or no level reaches {AVG_MIN} K lines. No card is turned on
         (unchecked cards get their best level too, for when you check them).
-        Judged on {ROI_YEARS} years picked from the whole history before {r.pick.left} ({r.pick.left} left out) by the
+        Judged on {r.pick.years.length} years picked from {r.pick.first}–{r.pick.last} ({leftText(r.pick.end)} left out) by the
         ticker&apos;s annual yield (buy and hold, last close to last close): the worst year, the best year and the
-        {" "}{ROI_YEARS - 2} nearest the average - {r.range.k.toLocaleString()} K lines, whatever range the chart shows, so the numbers
-        here can differ from the card&apos;s. Nothing is held back, so the best level is the best in these years, not a forecast.
+        {" "}{r.pick.years.length - 2} nearest the average - {r.range.k.toLocaleString()} K lines, whatever range the chart shows, so the numbers
+        here can differ from the card&apos;s. A lot still held at the end of {r.pick.last} is valued at its last close. Nothing is held back, so the best level is the best in these years, not a forecast.
       </p>
-      <div className="op-years">
-        {r.pick.years.map((y) => (
-          <span key={y.year} className={`op-year op-year-${y.role}`}>
-            <b>{y.year}</b>
-            <span className={y.ret < 0 ? "down" : "up"}>{sp(y.ret, 1)}</span>
-            <small>{ROLE[y.role]}</small>
-          </span>
-        ))}
-        <small className="op-years-t">Average annual yield {sp(r.pick.avg, 1)} over {r.pick.of} full years ({r.pick.first}–{r.pick.last})</small>
-      </div>
+      <PickedYears pick={r.pick} />
       {(stale || o.target !== r.o.target || o.stop !== r.o.stop || o.hold !== r.o.hold) && (
         <div className="ml-check warn">The exits, another kept setting or the chart's date range changed since this search (each card's numbers depend on them): press Optimization again.</div>
       )}

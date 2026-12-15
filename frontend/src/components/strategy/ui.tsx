@@ -1,6 +1,7 @@
 /** Building blocks of the strategy backtest panel: segmented buttons, toolbar controls, number tiles, the growth
  * chart and the statistics table. */
 import { useState, type MouseEvent, type ReactNode } from "react";
+import { leftText, type PickedYear, type YearPick } from "../../strategy/optimize";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
 
 export const pct = (v: number | null | undefined, d = 1) => (v === null || v === undefined ? "—" : `${(v * 100).toFixed(d)}%`);
@@ -10,6 +11,23 @@ export const cls = (v: number | null | undefined) => (v === null || v === undefi
 /** money: "+$12.34" / "-$3.10" (signed) or "$12.34" */
 export const usd = (v: number | null | undefined, signed = true) => (v === null || v === undefined || !Number.isFinite(v) ? "—"
   : `${signed ? (v >= 0 ? "+" : "−") : v < 0 ? "−" : ""}$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+
+const ROLE: Record<PickedYear["role"], string> = { worst: "worst year", best: "best year", average: "near the average" };
+/** The years an optimization was judged on (Max profit, Avg return): each one's annual yield and why it was picked. */
+export function PickedYears({ pick }: { pick: YearPick }) {
+  return (
+    <div className="op-years">
+      {pick.years.map((y) => (
+        <span key={y.year} className="op-year">
+          <b>{y.year}</b>
+          <span className={y.ret < 0 ? "down" : "up"}>{sp(y.ret, 1)}</span>
+          <small>{ROLE[y.role]}</small>
+        </span>
+      ))}
+      <small className="op-years-t">Average annual yield {sp(pick.avg, 1)} over {pick.of} full years ({pick.first}–{pick.last}); {leftText(pick.end)} left out</small>
+    </div>
+  );
+}
 
 export interface EquityCurve { time: number[]; strategy: number[]; hold: number[] }
 

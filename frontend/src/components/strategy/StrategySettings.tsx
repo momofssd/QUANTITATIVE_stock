@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, CONV_FEAT_NAME, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_SET_NAME, CONV_SETS, CONV_WEIGHTS, convSetLabel, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, rulesOf, ruleText, STRONGER_QUIET, STRONGER_SCALES, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type CondKey, type CondWins, type ConvFeat, type ConvSet, type ConvTrend, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, CONV_FEAT_NAME, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_SET_NAME, CONV_SETS, CONV_WEIGHTS, convSetLabel, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, rulesOf, ruleText, STRONGER_BELOW, STRONGER_BELOW60, STRONGER_QUIET, STRONGER_SCALES, strongerBy, strongerName, strongerScale, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type BelowSma, type CondKey, type CondWins, type ConvFeat, type ConvSet, type ConvTrend, type MacdSet, type StrategyOptions,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -337,14 +337,29 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
   );
 }
 
-/** "After a buy, the next buy needs": the stronger-reading option (Live Charts shows it above the Back Test button). */
-export function StrongerCtl({ o, set }: { o: StrategyOptions; set: (p: Partial<StrategyOptions>) => void }) {
+/** "After a buy, the next buy needs": the stronger-reading option (Live Charts shows it above the Back Test button) and
+ *  its SMA 60 / SMA 200 switches. now: the loaded ticker's latest completed K line closed below them or not. */
+export function StrongerCtl({ o, set, now }: { o: StrategyOptions; set: (p: Partial<StrategyOptions>) => void; now?: { symbol: string; below: BelowSma } | null }) {
+  const by = now ? strongerBy(o, now.below) : null;
   return (
+    <>
     <Ctl label="After a buy, the next buy needs" wide className="bt-stronger">
       <Seg label="Stronger reading: after a buy, the next buy needs a stronger reading than the last buy" value={o.stronger} onChange={(v) => set({ stronger: v })} options={[
         [null, "Any signal", "every signal buys, even one just like the last buy (several buys in a row as the price keeps falling)"],
-        ...STRONGER_SCALES.map((x): [number, string, string] => [x, x === 0.5 ? "A bit stronger" : x === 1 ? "Stronger" : "Much stronger",
+        ...STRONGER_SCALES.map((x): [number, string, string] => [x, strongerName(x),
           `after a buy, a signal buys only if a condition it fires on reads stronger than at the last buy by at least: ${COND_KEYS.map((k) => strongerText(k, x)).join(", ")} (a condition that was not met at the last buy: that much past its level). Once ${STRONGER_QUIET} K lines in a row pass with no checked condition met, it resets and the next signal buys as usual`])]} />
     </Ctl>
+    <label className="cs-show ss-below" title={`On: a signal on a K line that closed below its SMA 60 (60 K lines of the chart's interval) needs at least "${strongerName(STRONGER_BELOW60)}"; "Much stronger" picked above stays. Below the SMA 200 the next rule comes first`}>
+      <input type="checkbox" checked={o.strongerBelow60} onChange={(e) => set({ strongerBelow60: e.target.checked })} />
+      <span>Below the 60 SMA: switch to <b>{strongerName(STRONGER_BELOW60)}</b></span>
+    </label>
+    <label className="cs-show ss-below" title={`On: a signal on a K line that closed below its SMA 200 (200 K lines of the chart's interval) needs "${strongerName(STRONGER_BELOW)}", whatever is picked above. Judged K line by K line in the Back Test, the buy marks, the live hover and the Optimization's backtests`}>
+      <input type="checkbox" checked={o.strongerBelow} onChange={(e) => set({ strongerBelow: e.target.checked })} />
+      <span>Below the 200 SMA: switch to <b>{strongerName(STRONGER_BELOW)}</b></span>
+    </label>
+    {now && (o.strongerBelow || o.strongerBelow60) && (
+      <small className="ss-below-now">{now.symbol} closed {by ? `below its ${by} SMA` : `above ${o.strongerBelow && o.strongerBelow60 ? "both" : `its ${o.strongerBelow ? 200 : 60} SMA`}`}, so now: <b>{strongerName(strongerScale(o, now.below))}</b></small>
+    )}
+    </>
   );
 }

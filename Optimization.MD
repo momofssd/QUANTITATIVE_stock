@@ -23,25 +23,47 @@ Code: `frontend/src/strategy/optimize.ts` (the search), `optimizeWorker.ts` (run
 ## Rules every goal follows
 
 - **Never tuned:** take profit, stop, buy at (signal close / next open), the size of each buy, max lots held, the sell
-  order and the Stronger reading. They are kept as you set them, but they are used while judging, so changing one
-  changes the result.
+  order and the Stronger reading ("After a buy, the next buy needs"). They are kept as you set them, but they are used
+  while judging, so changing one changes the result.
+- **The next-buy rule is dynamic and the backtests follow it** (2026-12-14): with "Below the 200 SMA: switch to Much
+  stronger" on (the default), a signal on a K line that closed below its SMA 200 must read much stronger than the last
+  buy, and with "Below the 60 SMA: switch to Stronger" on (also the default) one that closed below its SMA 60 at least
+  stronger; otherwise the picked choice applies. Every backtest the search runs uses it: Max profit and Long-term rank by it,
+  and Avg return's Back Test columns show it. Win rate, Avg return and Best combo *rank* by the cards' own numbers, which
+  count every K line where a card held, bought or not, so no next-buy rule changes their pick.
 - **Current year left out.** The year of the chart's selected range's end (usually this year) never takes part in the
-  pick. Which years are used depends on the goal (below).
+  pick. Max profit and Avg return leave out **last year too**. Which years are used depends on the goal (below).
 - **Whatever range the chart shows.** The training years come from the loaded history, not from the chart's visible
   range.
 - **Training years are shown** under the Optimization / Back Test buttons as soon as the history is loaded, before
-  anything runs (e.g. Avg return on SPY: `2019 +29% best · 2020 +16% near avg · 2022 −19% worst · 2025 +16% near avg`).
+  anything runs (e.g. Max profit or Avg return on SPY: `2017 +19% near avg · 2019 +29% best · 2020 +16% near avg · 2022 −19% worst ·
+  2024 +23% near avg`).
 - **Loaded automatically.** When a search ends, its result is loaded into the backtest (cards, levels, max hold). The
   result panel has **Undo**, which puts back the settings from before.
 - **Stale warning.** If a setting the result depends on changes afterwards (an exit, a card level, the chart's range),
   the panel says to press Optimization again.
 - **Switching the goal** first puts the cards (all five checked, no combination rules), every card level and the max
-  hold (120 K) back to their defaults, drops the previous result and runs the new goal from there, so its result
+  hold (indefinite) back to their defaults, drops the previous result and runs the new goal from there, so its result
   replaces the previous one instead of building on it. Take profit, stop and the other kept settings stay. Undo then
   puts back the settings from before the switch. Pressing Optimization again on the same goal searches from the current
   settings.
 - **Nothing is held back.** Each goal picks on its training years, so its pick always looks at least as good as your
   settings on those years. That is not a forecast (see "Tests" at the end).
+
+## The 5 picked years (Max profit and Avg return)
+
+- Every full calendar year **before last year** gets its annual yield - the ticker's buy and hold, the year's last close
+  ÷ the year before's last close − 1. The history's first year has no close before it, so it is skipped. **This year and
+  last year are never used** (with the chart ending in 2026: 2026 and 2025).
+- Picked: the **worst** year, the **best** year and the **3 years nearest the average** annual yield of all those years.
+  - SPY (2017 – 2024, average +14.1 %): 2019 +28.7 % (best), 2022 −19.5 % (worst), 2017 +19.4 %, 2020 +16.3 % and 2024
+    +23.3 % (nearest the average).
+  - TSLA (average +121 %, pulled up by 2020): 2020 +743 % (best), 2022 −65 % (worst), 2021 +50 %, 2023 +102 % and 2024
+    +63 %.
+- **Shorter history:** with only 3 or 4 such years all of them are used; with fewer than 3 the goal does not run and the
+  panel says so (e.g. a ticker listed in 2022 or later, or an interval whose loaded history starts too late).
+- **Nothing later is seen:** the price history is cut at the end of the last year allowed. A lot bought late in 2024 and
+  still held is valued at 2024's last close, not by what it did in 2025.
 
 ## How a K line is judged ("the card's" numbers)
 
@@ -60,15 +82,15 @@ some buys, so its win rate and number of buys differ.
 
 ## The five goals
 
-### 1. Max profit
+### 1. Max profit (the default goal)
 
 - **Tunes:** the levels of the **checked** cards, and the max hold (5 / 10 / 20 / 40 / 60 / 90 / 120 / 180 K or
   indefinite).
-- **Trains on:** the 7 full calendar years before the current year (2019 – 2025 with the chart ending in 2026); all of
-  the history before it if shorter.
-- **Score:** ROI on capital used = total profit (sold + still held, valued at the period's last close) ÷ the most
-  money tied up at once, from the real Back Test (Stronger reading, max lots and the sell order included). Candidates
-  are ranked by ROI; ties go to the higher total profit. A candidate with fewer than 10 buys ranks last.
+- **Trains on:** the 5 picked years (above). Each year is run on its own, starting with nothing held.
+- **Score:** ROI on capital used = total profit of the 5 years (sold + still held, valued at each year's last close) ÷
+  the most money tied up at once in any of them, from the real Back Test (Stronger reading, max lots and the sell order
+  included). Candidates are ranked by ROI; ties go to the higher total profit. A candidate with fewer than 10 buys over
+  the 5 years ranks last.
 - **Search (staged, since every combination would be far too many backtests):**
   1. With your max hold, each checked card's levels in turn, the other cards held; the best 3 entries are kept after
      each card.
@@ -78,8 +100,10 @@ some buys, so its win rate and number of buys differ.
 
 ### 2. Long-term
 
-The same as Max profit, but the max hold is always **indefinite** (a lot is sold only by your take profit or stop, or
-held), and the best 10 entries are carried from step to step instead of 3. Trains on the same 7 years.
+The same search as Max profit, but the max hold is always **indefinite** (a lot is sold only by your take profit or stop, or
+held), and the best 10 entries are carried from step to step instead of 3. Trains on the 7 full
+calendar years before the current year (2019 – 2025 with the chart ending in 2026) in one run; all of the history before
+it if shorter.
 
 ### 3. Win rate
 
@@ -90,26 +114,19 @@ held), and the best 10 entries are carried from step to step instead of 3. Train
   keeps its level.
 - **Result:** each card gets its best level. A best level below 70 % is marked, but no card is turned on or off.
 
-### 4. Avg return (the default goal)
+### 4. Avg return
 
 - **Tunes:** every card's level (checked or not), each card on its own, and it may **turn checked cards off**.
-- **Trains on 4 picked years.** Every full calendar year before the current year gets its annual yield - the ticker's
-  buy and hold, the year's last close ÷ the year before's last close − 1 (the history's first year has no close before
-  it, so it is skipped). Picked: the **worst** year, the **best** year and the **2 years nearest the average** annual
-  yield. Fewer than 4 such years: the goal does not run.
-  - SPY (chart ending 2026): 2019 +28.7 % (best), 2020 +16.3 % and 2025 +16.4 % (nearest the +14.4 % average), 2022
-    −19.5 % (worst).
-  - TSLA: 2020 +743 % (best), 2022 −65 % (worst), 2023 +102 % and 2024 +63 % (nearest its +109 % average, pulled up by
-    2020).
-- **Process:** every level (104 in all) is judged by the card's own **Avg return** over the K lines of those 4 years.
+- **Trains on:** the 5 picked years (above).
+- **Process:** every level (104 in all) is judged by the card's own **Avg return** over the K lines of those 5 years.
   Highest wins; ties go to the higher win rate, then more K lines. A level needs at least 5 K lines; a card with none
   keeps its level. Beside it the panel shows the Back Test with that card alone, each picked year run on its own (buys
   added up, ROI averaged over the years).
 - **Turning cards off:** a checked card is turned off when its best Avg return is **not above a random entry** - a lot
-  bought at every K line of the same 4 years with your exits (shown in the panel) - or when no level reaches 5 K lines.
+  bought at every K line of the same 5 years with your exits (shown in the panel) - or when no level reaches 5 K lines.
   No card is turned on. Undo turns them back on.
-  - SPY: random entry +3.08 %; BB best +2.31 % and MACD best +1.60 % are turned off; RSI ≤ 40 (+4.14 %), VIX
-    (+3.97 %) and early MA (+5.92 %) stay on.
+  - SPY: random entry +2.50 %; BB best +2.13 % and MACD best +1.66 % are turned off; RSI ≤ 40 (+3.15 %), VIX
+    (+2.83 %) and early MA (+5.23 %) stay on.
 - **Result:** each card gets its best level; cards with no edge are unchecked.
 
 ### 5. Best combo
@@ -140,10 +157,10 @@ held), and the best 10 entries are carried from step to step instead of 3. Train
 
 | Goal | Tunes | Trains on | Ranked by | Cards on / off |
 |------|-------|-----------|-----------|----------------|
-| Max profit | checked cards' levels + max hold | 7 full years before this year | ROI on capital used (Back Test) | kept |
+| Max profit | checked cards' levels + max hold | 5 picked years before last year: worst, best, 3 near average | ROI on capital used (Back Test) | kept |
 | Long-term | checked cards' levels (hold indefinite) | 7 full years before this year | ROI on capital used (Back Test) | kept |
 | Win rate | every card's level, each alone | 7 full years before this year | the card's win rate | kept (below 70 % marked) |
-| Avg return | every card's level, each alone | 4 picked years: worst, best, 2 near average | the card's Avg return | checked cards with no edge over a random entry turned off |
+| Avg return | every card's level, each alone | the same 5 picked years | the card's Avg return | checked cards with no edge over a random entry turned off |
 | Best combo | which cards / combinations | all history before this year | the card win rate, 85 % to qualify | all qualified applied as rules |
 
 ## Tests (2026-12-13)
@@ -153,10 +170,21 @@ saw - as the holdout. Named tickers were used to find problems, not to tune.
 
 - **Max profit:** in an earlier 2-year check, its pick beat the default levels on only 25 of 61 tickers (ROI 18.9 % vs
   23.4 %).
-- **Avg return, 4 picked years vs 7 years:** in 2026 the cards' Avg return was +2.6 % at the 4-year levels, +2.8 % at
+- **Avg return, 4 picked years vs 7 years** (the rule of 2026-12-13, replaced by 5 years before last year): in 2026 the cards' Avg return was +2.6 % at the 4-year levels, +2.8 % at
   the 7-year levels and +2.8 % at the default levels; the 4-year level was better on 120 of 248 cards - a coin flip.
 - **Avg return, cards turned off:** 31 of 325 cards were turned off (never all five). In 2026 the entry with them off
   averaged +2.04 % a K line vs +2.31 % with all five on at the same levels, better on 35 of 65 tickers - mixed.
+- **5 picked years, this year and last year left out (2026-12-14, 61 tickers):** the Back Test's ROI in the two years the
+  search never saw, averaged over the tickers:
+
+  | Settings | 2025 | beat the defaults | 2026 | beat the defaults |
+  |---|---:|---:|---:|---:|
+  | Defaults | +16.5 % | - | +9.2 % | - |
+  | Max profit | +12.8 % | 20 of 61 | +7.6 % | 26 of 61 |
+  | Avg return | +16.1 % | 31 of 61 | +6.6 % | 18 of 61 |
+
+  With the rules before this change (7 years / 4 years, last year included) 2026 was +8.3 % (24 of 61) for Max profit
+  and +6.2 % (21 of 61) for Avg return - no real difference.
 - **Best combo:** 59 of 61 tickers had something qualify. Before 2026 the rules together won 91.1 % vs 87.7 % for all
   five cards; in 2026 76.3 % vs 75.9 %.
 

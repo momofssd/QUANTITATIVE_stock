@@ -306,9 +306,13 @@ input[type="checkbox"] { accent-color: var(--green); width: 15px; height: 15px; 
 .ss-stronger { padding: 10px 12px 0; }
 .ss-stronger .bt-ctl { display: flex; flex-direction: column; gap: 4px; }
 .ss-stronger .seg { display: flex; width: 100%; }
+.cs-show.ss-below { display: flex; align-items: flex-start; margin-top: 7px; white-space: normal; font-size: 12.5px; } .ss-below-now { display: block; margin: 4px 0 0 22px; color: var(--ink-3); font-size: 12px; }
 .ss-stronger .seg button { flex: 1 1 0; min-width: 0; white-space: nowrap; }
 .ss-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px 0; }
 .ss-actions .btn { flex: 1 1 auto; }
+.al-link { display: block; margin: 8px 0 0 auto; font-size: 11.5px; color: var(--ink-3); }
+.al-form { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; font-size: 12px; }
+.al-form input { width: 140px; height: 28px; padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius); font-size: 12.5px; }
 .strat-side .ml-body { padding: 10px 12px 12px; }
 /* condition cards two in a row: each setting's label above its buttons, the buttons sharing the card's width */
 /* (compact: smaller type and buttons than elsewhere) */

@@ -7,14 +7,16 @@
  *   compute  in a Web Worker (benchWorker.ts), one ticker per message; settings changes re-run from the cached data
  *            (debounced), results stream in
  * Tickers are typed one at a time (Enter adds one; Enter on an empty box runs the benchmark).
- * Tickers, interval and money are kept in localStorage (the strategy settings with the Live Charts backtest's).
+ * Tickers, interval and money are kept in localStorage; the strategy settings are the Live Charts backtest's (the defaults after a refresh).
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, isAbort } from "../../services/api";
 import { BENCH_INTERVALS, BENCH_MONEY, loadLimit, moneyOk, longYears, periodLabel, rangesFor, spanLabel, yearsFor, type BenchInterval, type BenchPeriod, type BenchStats, type BenchMoney } from "../../strategy/benchmark";
 import type { BenchJob, BenchReply } from "../../strategy/benchWorker";
-import { COND_KEYS, prepare, STRONGER_QUIET, strongerText, type Prepared, type StrategyOptions } from "../../strategy/custom";
+import { COND_KEYS, prepare, STRONGER_QUIET, strongerRuleText, type Prepared, type StrategyOptions } from "../../strategy/custom";
 import { WIN_WITHIN } from "../../strategy/simulate";
+import type { AdminApi } from "../../hooks/useAdmin";
+import { AdminLock } from "../strategy/AdminLock";
 import { StrategySettings } from "../strategy/StrategySettings";
 import { AssetChart } from "./AssetChart";
 import { cls, Ctl, pct, Seg, sp, usd } from "../strategy/ui";
@@ -410,9 +412,11 @@ interface PageProps {
   /** the strategy settings - the Live Charts backtest's, shared with it */
   opts: StrategyOptions;
   setOpts: (o: StrategyOptions) => void;
+  /** the strategy settings are shown to the admin only; a guest runs the defaults */
+  admin: AdminApi;
 }
 
-export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
+export function BenchmarkPage({ active, onOpen, opts, setOpts, admin }: PageProps) {
   const [saved, setSaved] = useState<Saved>(loadSaved);
   const set = (q: Partial<Saved>) => setSaved((s) => ({ ...s, ...q }));
   useEffect(() => {      // (strategy settings saved by an older version under this key are dropped)
@@ -554,9 +558,11 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
         </div>
         {added.length > 0 && <div className="ml-check warn">Not tested yet: {added.join(", ")} - press Run benchmark.</div>}
 
-        <StrategySettings o={o} setOpts={setOpts} timeframe={saved.interval}
+        {admin.admin ? <StrategySettings o={o} setOpts={setOpts} timeframe={saved.interval}
           fixedMoney sizing={<MoneyBox money={money} sizeByWin={o.sizeByWin} onChange={(m) => set({ money: m })} />}
           headExtra={<span className="cs-mode-t" title="the same settings as the Live Charts backtest: a change here or there applies to both">shared with Live Charts</span>} />
+          : <div className="bt-bar"><Ctl label="Each buy · max budget" className="bt-size"><MoneyBox money={money} sizeByWin={o.sizeByWin} onChange={(m) => set({ money: m })} /></Ctl></div>}
+        <AdminLock a={admin} />
 
         {run && shown.length > 0 && (
           <>
@@ -586,7 +592,7 @@ export function BenchmarkPage({ active, onOpen, opts, setOpts }: PageProps) {
               Your strategy buys {o.sizeByWin
                 ? `${money0(money.buy)} × its card's share at each signal (size by win rate: the checked cards ranked by win rate get 1.5 / 1 / 0.5 / 0.25 times it, so ${money0(money.buy * 1.5)} to ${money0(money.buy * 0.25)}; each ticker ranks its own cards on its own history)`
                 : `${money0(money.buy)} at each signal`}
-              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{o.stronger !== null ? `, and so is one after a buy (until ${STRONGER_QUIET} K lines in a row with no checked condition met) unless a condition it fires on reads stronger than at the last buy (${COND_KEYS.filter((k) => o.conds[k]).map((k) => strongerText(k, o.stronger!)).join(", ")})` : ""}.
+              {" "}and holds at most its budget in lots (at cost): {money0(money.budget)} at the start, plus the profit it has realized so far (minus losses); a signal whose buy would go past it is skipped{strongerRuleText(o, COND_KEYS) ? `, and so is one after a buy (until ${STRONGER_QUIET} K lines in a row with no checked condition met) unless a condition it fires on reads stronger than at the last buy (${strongerRuleText(o, COND_KEYS.filter((k) => o.conds[k]))})` : ""}.
               {" "}A buy is won if sold at a profit, lost if sold at a loss; a lot still held is won if it is above its buy price at the close of its {WIN_WITHIN}th K line, lost if not (not counted before that). Click a column to sort,
               a ticker to open it in Live Charts; in More statistics, the best value of a column is highlighted.
               {intraday && ` On ${run.interval === "4Hour" ? "4-hour" : "1-hour"} K lines the long range is ${years} years: Alpaca sends intraday history in small pieces, and 10 years of one ticker would use the free plan's whole request limit for a minute.`}

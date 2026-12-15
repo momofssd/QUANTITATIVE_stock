@@ -118,10 +118,30 @@ next buy needs a condition it fires on to read stronger than it did at the last 
 | Early bullish MA transition | a score 5 points higher |
 
 "A bit stronger" is half a step and "Much stronger" two steps. A condition that wasn't met at the last buy needs to be
-one step past its own level. **Reset:** once 10 candles in a row pass with none of the checked conditions met, the
+one step past its own level. **Reset:** once 7 candles in a row pass with none of the checked conditions met, the
 next signal buys as usual (and becomes the new reference). For example: bought on day 0, signals on days 1–3 (not
-stronger, not bought), nothing from day 4 on → from day 14 any signal buys again. Selling the lots doesn't reset it.
-"A bit stronger" by default (Reset sets it back to that). The hover on the current candle takes it into account: it shows the last buy, the
+stronger, not bought), nothing from day 4 on → from day 11 any signal buys again. Selling the lots doesn't reset it.
+"A bit stronger" by default (Reset sets it back to that).
+
+**Below the 200 SMA: Much stronger (2026-12-14, on by default).** The step is dynamic: a signal on a candle that closed
+below its SMA 200 (200 candles of the chart's interval) needs "Much stronger", whatever is picked; at or above it the
+picked choice applies (with "Any signal" picked, only signals below the SMA 200 are held back). It is decided candle by
+candle, with that candle's own close and SMA. The line under the buttons says which applies now. The Back Test, the buy
+marks, the Benchmark, the live hover (which moves with the price across the SMA 200) and the Optimization's backtests all
+follow it: Max profit and Long-term search with it on, and the Back Test columns of Avg return use it. Win rate, Avg
+return and Best combo rank by the cards' own numbers - every candle where the card held, bought or not - which no
+next-buy rule changes. With fewer than 200 candles loaded before a signal there is no SMA 200 yet and the picked choice
+applies. Test (61 tickers, default settings, rule off → on): buys 8,665 → 7,586 over 2016 - 2026; ROI on peak capital
+averaged 321% → 307% (median 123% → 146%) and was better on 19 of 61; most capital used $855 → $671 and profit $2,690 →
+$2,231 a ticker. 2016 - 2021: 140% → 123% (better on 15); 2022 - 2026: 51% → 52% (better on 30). So it ties up less money
+and earns less; it does not raise ROI on most tickers.
+
+**Below the 60 SMA: Stronger (2026-12-15, on by default).** A second, milder tier that works the same way: a signal on a
+candle that closed below its SMA 60 needs at least "Stronger" ("Much stronger" picked stays). Below the SMA 200 the rule
+above comes first. Test (the same 61 tickers, 2016 - 2026, the 200 rule alone → with the 60 rule): buys 7,586 → 7,315, ROI
+307% → 305% (median 146% → 134%), better on 24 of 61; most capital used $671 → $638 and profit $2,231 → $2,028 a ticker.
+
+The hover on the current candle takes it into account: it shows the last buy, the
 quiet candles so far and the reading each condition needs. With the default settings on 20 large US tickers (about 6
 years of daily candles), "Stronger" cut the buys from 1,833 to 826. The win rate went from 67% to 68% and profit on
 peak capital from 35% to 48% (better on 16 of 20 tickers), while dollar profit fell, since fewer buys were made.
@@ -186,9 +206,10 @@ buy with its levels.
 
 - **Exits:** each lot has its own take profit (+1 to +5 ATR in steps of 0.5, +6 to +10 ATR, or Indefinite: none), an optional stop (0.5–6 ATR in steps of 0.5, 7 to 10 ATR), and a max hold (5, 10, 20, 40, 60, 90, 120 or 180 candles, or Indefinite: none).
 - **Defaults (and Reset):** all five conditions on, any one is enough; Bollinger 2.5 SD on the close; RSI ≤ 30; MACD
-  7/21/5 P90; VIX +30% vs the 7-candle average; early bullish MA transition EMA 8/13/21, score ≥ 80, no trend filter; take profit +3.5 ATR, max hold 120 candles (2026-12-13; was indefinite), stop 10 ATR; $100 each buy,
+  7/21/5 P90; VIX +30% vs the 7-candle average; early bullish MA transition EMA 8/13/21, score ≥ 80, no trend filter; take profit +3.5 ATR, max hold indefinite (2026-12-15; was 120 candles), stop 10 ATR; $100 each buy,
   no max lots; size by win rate on; sell FIFO: cost, keep profit (the oldest lot; at a gain only its cost);
-  buy at the signal close.
+  buy at the signal close; goal Max profit. The settings are never saved: refreshing or reopening the page goes back to
+  these defaults. Moving between the app's own pages keeps them.
 - **Size of each buy:** a fixed number of shares, or a fixed dollar amount (fractional shares). You can also cap the
   number of lots held at once.
 - **Size by win rate (on by default):** the checked cards are ranked by their win rate (the card win rule above).
@@ -203,6 +224,9 @@ buy with its levels.
   - Hover a buy to see what it spent ("Bought $100.00 · 0.145 shares at 689.81") and why ("1× $100 · BB ranks
     2nd of 4 by win rate (85% of 66 settled K lines)").
   - The Optimization still compares exits with equal-size buys.
+- **Hover a sell** on the chart for a short summary, two lines a sale: what triggered it (take profit, cut loss or max
+  hold) with its return and profit, then the lot sold: "that lot", "FIFO" with the lot whose level was hit, or
+  "everything". With FIFO a take profit can sell an older lot at a loss. Shares sold and kept are in the trades table.
 - **When a sell level is hit, sell:** that lot only, the oldest lot first (FIFO), everything held, **Lot: cost, keep profit** (that lot only): like
   "that lot", but a take profit sells only the shares worth what the lot cost (cost / take profit price, fractional
   shares) and keeps the rest held to the end with no sell level. The kept shares tie up no money (their cost came
@@ -232,6 +256,18 @@ buy with its levels.
   open, it fills at the open. If both levels are hit in one candle, the stop counts.
 - **No trading costs:** returns are price changes only.
 
+**Guest and admin view (2026-12-15)**
+
+A visitor is a **guest**: the Strategy backtest card shows only **Back Test** and the results. Back Test starts from the
+default settings, tunes them with Max profit (the default goal) for the symbol on the chart, then shows the result; with
+too little history to tune, it shows the default settings' result and says so. Changing the symbol or interval clears it.
+The **admin** clicks "Admin" at the bottom of the card and types the password to see and edit the entry conditions,
+exits, goals and Optimization; "Admin · Lock" goes back. The unlock is never stored: refreshing, closing or leaving the
+page is a guest again (moving between the app's own pages keeps it). The Backtest Benchmark
+uses the same lock, as it shares the settings (a guest's benchmark runs the defaults). The admin's changes last until
+the page is refreshed or closed and do not change what guests get. The lock only hides the settings on the page: the app runs in
+the browser, password included (`frontend/src/hooks/useAdmin.ts`), so it is not real protection.
+
 **Optimization**
 
 The **Optimization** button searches the levels of the entry cards you have checked (and, in Max profit mode, the max
@@ -246,20 +282,26 @@ profit, stop, the buy size, max lots, sell order, the Stronger reading and the r
 back the settings from before the switch. (Without the history loaded yet, the switch only resets; press
 Optimization.) Pressing Optimization again on the same goal searches from the current settings.
 **Training years:** under the goal buttons, a line shows the years the selected goal trains on, from the loaded
-history, before it runs - e.g. Avg return on SPY "2019 +29% best · 2020 +16% near avg · 2022 −19% worst · 2025 +16%
-near avg", Max profit "2019 – 2025", Best combo "2016 – 2025".
+history, before it runs - e.g. Max profit and Avg return on SPY "2017 +19% near avg · 2019 +29% best · 2020 +16% near
+avg · 2022 −19% worst · 2024 +23% near avg", Long-term "2019 – 2025", Best combo "2016 – 2025".
 
-Max profit, Long-term and Win rate judge on the **7 full calendar years before the current year** (Avg return: 4
-picked years, Best combo: all the history before the current year - see below): the year of the chart's selected range's end (usually this year) is left out. With the chart ending in 2026
-that is 2019-01-01 → 2025-12-31, from the loaded history whatever range the chart shows; all the history before that
-year if shorter.
+**Max profit and Avg return judge on 5 picked years (2026-12-14), with this year and last year left out.** Every full
+calendar year before last year gets its **annual yield** (the ticker's buy and hold: the year's last close ÷ the year
+before's last close − 1). Picked: the **worst** year, the **best** year and the **3 years nearest the average**. With only
+3 or 4 such years all are used; with fewer than 3 the goal does not run. (So these two goals do not run on 1-hour and
+shorter charts, whose loaded history starts too late; daily, weekly and 4-hour charts are fine.) Nothing after the last year allowed is seen: a
+lot still held then is valued at that year's last close.
+
+Long-term and Win rate judge on the **7 full calendar years before the current year** (Best combo: all the history before
+it - see below): with the chart ending in 2026 that is 2019-01-01 → 2025-12-31, all the history before that year if
+shorter. Every goal uses the loaded history, whatever range the chart shows.
 
 - **What it searches:**
   - each checked condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles, early MA transition EMA set, minimum score and trend filter (its weights kept as set);
   - **Max profit** mode: the max hold (5 / 10 / 20 / 40 / 60 / 90 / 120 / 180 candles or indefinite - the same choices as the Max hold control), with your take profit and stop.
   - **Long-term** mode (the Max profit / Long-term switch next to the Optimization button): max hold indefinite - a
     lot is sold only by your take profit or stop, or held to the end. It carries the best 10 entries (not 3) through
-    the stages. The switch is saved with the settings; a result from the other mode shows as out of date.
+    the stages. A result from the other mode shows as out of date.
 - **What it keeps as you set it:** the take profit and the stop, which cards are checked, how they combine, buy at, the
   size of each buy, the max lots held and the selling order.
 - **How it searches:** it works in stages:
@@ -268,11 +310,13 @@ year if shorter.
   2. for the best 3 entries, every max hold (Long-term: indefinite only).
 
   With all 5 cards checked that is about 600 simulations in Max profit mode, a few seconds in the browser.
-- **Ranking:** by ROI on capital used over those 7 years. A candidate with fewer than 10 buys there is ranked last.
-  The period starts with nothing held; lots still held at its end are valued at its last close.
-- **Only the current year is held back** (the user's choice, 2026-12-13): the pick always looks at least as good as
-  your settings on the 7 years it was chosen on - no promise for the years ahead. The Back Test on the chart's range
-  mixes those years with the current one, so it can show the pick doing worse than yours. Until 2026-12-13 it searched the 5 years before the last 2 and checked on those 2: on 61 tickers the
+- **Ranking:** by ROI on capital used over those years. A candidate with fewer than 10 buys there is ranked last.
+  Max profit runs each of the 5 years on its own, starting with nothing held: the profits are added up and divided by the
+  most money tied up at once in any of them. Long-term runs its 7 years in one go. Lots still held at the end are valued
+  at the last close.
+- **The pick always looks at least as good as your settings on the years it was chosen on** - no promise for the years
+  ahead. The Back Test on the chart's range can include years the search left out, so it can show the pick doing worse
+  than yours. Until 2026-12-13 it searched the 5 years before the last 2 and checked on those 2: on 61 tickers the
   pick then beat the default in the unseen 2 years on only 25 (ROI 18.9% vs 23.4% on average).
 - **Loaded automatically:** when the search ends, the best combination's levels and exits are loaded into the
   backtest, so its results, the Results card and the buys / sells on the chart update straight away. **Undo** puts
@@ -300,36 +344,37 @@ level of each entry card by that card's win rate (the rule above, with your exit
 
 **Optimization · Avg return goal**
 
-Choose **Avg return** (the default goal) to find the best level of each entry card by that card's own **Avg return** in
-**4 years picked from the history before the current year** - the number the card shows on those years: every candle
+Choose **Avg return** to find the best level of each entry card by that card's own **Avg return** in
+**5 picked years** (this year and last year left out) - the number the card shows on those years: every candle
 where it held, as a lot with your exits, sold or still held.
 
-- **The 4 years (2026-12-13):** every full calendar year before the current year gets its **annual yield** - the
-  ticker's buy and hold, the year's last close ÷ the year before's last close − 1 (the history's first year has no close
-  before it; the current year is left out). Picked: the **worst** year, the **best** year and the **2 years nearest the
-  average** annual yield. The panel shows them, e.g. "2022 −65.0% worst year". Fewer than 4 such years: the goal does
-  not run.
+- **The 5 years:** the same as Max profit's (above): the worst, the best and the 3 nearest the average annual yield. The
+  panel shows them, e.g. "2022 −65.0% worst year".
 
 - **Each card on its own:** every level of the card (the same levels as the Win rate goal, 104 in all) goes through
-  the Back Test with only that card checked, with your exits and everything else, on those 4 years.
+  the Back Test with only that card checked, with your exits and everything else, on those 5 years.
 - **The best level wins:** the highest Avg return; ties go to the higher win rate, then more candles. A level that held
   on fewer than 5 candles ranks last (marked "too few"); a card with no level reaching 5 keeps its level.
 - **Cards turned off (2026-12-13):** a checked card is turned off when its best Avg return is not above a **random
-  entry** - a lot bought at every candle of the same 4 years with your exits, shown in the panel - or when no level
+  entry** - a lot bought at every candle of the same 5 years with your exits, shown in the panel - or when no level
   reaches 5 candles. No card is turned on; the exits stay as set. Unchecked cards get their best level too, for when
   they are checked. Undo turns them back on.
 - **The table:** each card's best level and yours with the card's Avg return, win rate and pullback, and beside them
   the Back Test with only that card checked, each picked year run on its own (its buys added up - fewer when the
   Stronger reading or max lots skip some - and the average of the years' ROI). "Show every level tried" lists them all.
-- **Nothing held back:** the best level is the best in those 4 years, not a forecast. With the chart on a shorter range
+- **Nothing held back:** the best level is the best in those 5 years, not a forecast. With the chart on a shorter range
   the card's numbers can differ from the table's.
 - **Loaded automatically:** the levels found are loaded into the backtest; Undo puts yours back.
 
-Test of the 4-year pick (2026-12-13, 61 tickers, 305 cards, default settings): in 2026, which neither pick saw, the
+Test of the earlier 4-year pick (2026-12-13, last year still included; 61 tickers, 305 cards, default settings): in 2026, which neither pick saw, the
 cards' Avg return at the levels picked on the 4 years was +2.6% (2,140 candles) vs +2.8% at the levels picked on the 7
 full years and +2.8% at the default levels; the 4-year level was better than the 7-year one on 120 of 248 cards, about
 a coin flip. It changes which years decide, not how well the levels hold up. TSLA picks 2020 (+743%, best), 2022
 (−65%, worst), 2023 and 2024 (+102%, +63%, nearest its +109% average - pulled up by 2020).
+
+Test of the 5 picked years (2026-12-14, 61 tickers, 2025 and 2026 both unseen): average Back Test ROI in 2025 / 2026 was
++12.8% / +7.6% with Max profit's pick, +16.1% / +6.6% with Avg return's and +16.5% / +9.2% at the defaults. Neither goal
+beat the defaults on most tickers in either year (Avg return 2025: 31 of 61).
 
 Turning cards off (2026-12-13, 65 tickers incl. TSLA, QQQ, SPY, IWM): 31 of 325 cards were turned off (MACD 11, BB
 8, the others 4 each), never all five. SPY: BB (+2.31%) and MACD (+1.60%) vs a random entry +3.08%. In 2026, which the
@@ -403,8 +448,8 @@ Guarded against:
 
 Not guarded against, so keep these in mind:
 
-- **Picking the best of many combinations.** Every optimization goal picks on the 7 full years before the current
-  year, so its pick always looks good on those years; only the current year is left out. Judge it on other years (move the chart's end date) before trusting it.
+- **Picking the best of many combinations.** Every optimization goal picks on its training years, so its pick always
+  looks good on those years; only the current year (Max profit and Avg return: and last year) is left out. Judge it on other years (move the chart's end date) before trusting it.
 - **One stock and one period.** The check is the same symbol in the latest 30% of its history, which is one market
   regime. Before trusting a rule, run it on many other symbols, and also on symbols you didn't pick because they
   looked good.
