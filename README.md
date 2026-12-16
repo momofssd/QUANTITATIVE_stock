@@ -259,7 +259,7 @@ buy with its levels.
 **Guest and admin view (2026-12-15)**
 
 A visitor is a **guest**: the Strategy backtest card shows only **Back Test** and the results. Back Test starts from the
-default settings, tunes them with Max profit (the default goal) for the symbol on the chart, then shows the result; with
+default settings, tunes them with Dynamic for the symbol on the chart, then shows the result; with
 too little history to tune, it shows the default settings' result and says so. Changing the symbol or interval clears it.
 The **admin** clicks "Admin" at the bottom of the card and types the password to see and edit the entry conditions,
 exits, goals and Optimization; "Admin · Lock" goes back. The unlock is never stored: refreshing, closing or leaving the
@@ -270,31 +270,32 @@ the browser, password included (`frontend/src/hooks/useAdmin.ts`), so it is not 
 
 **Optimization**
 
-The **Optimization** button searches the levels of the entry cards you have checked (and, in Max profit mode, the max
-hold). It looks for the highest ROI on capital used: total profit (sold + still held) ÷ the most money tied up at once.
-Ties go to the higher total profit. It never changes your **take profit** or **stop**, never turns a card on or off and
-never changes how the cards combine: only their levels.
+The **Optimization** button uses the selected goal. **Max profit** ranks entries and max holds by ROI on peak
+capital, breaking ties by total profit. **Dynamic** ranks phase-specific entries by total dollar profit and keeps
+all exits fixed. Every goal keeps the selected take profit and stop.
 
-**Switching the goal** (Max profit / Long-term / Win rate / Avg return / Best combo) first puts the cards, every card
-level and the max hold back to their defaults (all five cards checked, no combination rules), drops the previous goal's
-result and runs the new goal from there - so its result replaces the previous one instead of building on it. Take
-profit, stop, the buy size, max lots, sell order, the Stronger reading and the rest are kept. Undo in the new result puts
-back the settings from before the switch. (Without the history loaded yet, the switch only resets; press
-Optimization.) Pressing Optimization again on the same goal searches from the current settings.
+**Dynamic is the default** on page load, refresh and every ticker change. Changing tickers clears the previous
+symbol's trained phases and results. Changing the date range or timeframe keeps your selected goal.
+
+**Switching to Dynamic** keeps your checked cards, combination rules, entry levels, max hold, sizing and other
+order settings. Switching to any other goal restores the default cards, combination, levels and max hold before
+searching. With history loaded the search starts automatically. Otherwise press **Optimization** to load it.
 **Training years:** under the goal buttons, a line shows the years the selected goal trains on, from the loaded
-history, before it runs - e.g. Max profit and Avg return on SPY "2017 +19% near avg · 2019 +29% best · 2020 +16% near
+history, before it runs - e.g. Max profit, Dynamic, Win rate and Avg return on SPY "2017 +19% near avg · 2019 +29% best · 2020 +16% near
 avg · 2022 −19% worst · 2024 +23% near avg", Long-term "2019 – 2025", Best combo "2016 – 2025".
 
-**Max profit and Avg return judge on 5 picked years (2026-12-14), with this year and last year left out.** Every full
+**Max profit, Dynamic, Win rate (since 2026-12-15) and Avg return judge on 5 picked years (2026-12-14), with this year and last year left out.** Every full
 calendar year before last year gets its **annual yield** (the ticker's buy and hold: the year's last close ÷ the year
-before's last close − 1). Picked: the **worst** year, the **best** year and the **3 years nearest the average**. With only
-3 or 4 such years all are used; with fewer than 3 the goal does not run. (So these two goals do not run on 1-hour and
+before's last close − 1). Picked: the **worst** year, the **best** year and the **3 years nearest the average**. Dynamic requires all five. The other goals in this group
+can use three or four years when history is short. (So these goals do not run on 1-hour and
 shorter charts, whose loaded history starts too late; daily, weekly and 4-hour charts are fine.) Nothing after the last year allowed is seen: a
 lot still held then is valued at that year's last close.
 
-Long-term and Win rate judge on the **7 full calendar years before the current year** (Best combo: all the history before
+Long-term judges on the **7 full calendar years before the current year** (Best combo: all the history before
 it - see below): with the chart ending in 2026 that is 2019-01-01 → 2025-12-31, all the history before that year if
 shorter. Every goal uses the loaded history, whatever range the chart shows.
+
+**Max profit and Long-term**
 
 - **What it searches:**
   - each checked condition's levels: Bollinger width and price, RSI level, MACD set and percentile, VIX rise and candles, early MA transition EMA set, minimum score and trend filter (its weights kept as set);
@@ -322,12 +323,36 @@ shorter. Every goal uses the loaded history, whatever range the chart shows.
   backtest, so its results, the Results card and the buys / sells on the chart update straight away. **Undo** puts
   your previous settings back; **Apply** on any other row loads that one instead.
 
+**Optimization · Dynamic goal (2026-12-15)**
+
+Dynamic tunes the checked entry cards for three phases. The backtest selects the levels at the signal close,
+including when the order fills at the next open. The middle phase works with either ordering of the averages.
+
+| Phase | Signal close |
+|---|---|
+| Above SMA 60 | At or above both the 60 and 200 SMAs |
+| Between SMA 60 & 200 | At or above the lower average and below the higher one |
+| Below SMA 200 | Below both averages |
+
+The search uses exactly five years from before the last two years of the chart. It selects the worst annual
+return, the best, and the three closest to the mean. Each year starts with an empty portfolio. The score adds
+realized profit and the year-end unrealized profit on open lots and retained shares across the five years.
+All phases share the same portfolio within a year, including FIFO sales, buy limits and sizing by card.
+
+The search tries each checked card twice per phase and keeps the three highest-profit combinations after each
+step. It can miss the global optimum. The result panel shows profit before and after training. Check the excluded
+years separately to evaluate performance on data outside the search.
+
+The phase selector edits entry levels. Take profit, stop, max hold, sell order and sizing apply to every phase.
+**Undo** restores the prior entry levels. **One setting everywhere** returns to the shared levels. The chart's
+indicator lines use the latest phase while historical signals use each candle's own phase.
+
 **Optimization · Win rate goal**
 
 Choose **Win rate** on the Max profit / Long-term / Win rate / Avg return switch to give the optimization a different goal: the best
 level of each entry card by that card's win rate (the rule above, with your exits).
 
-- **Each card on its own:** every level of the card is judged on the same 7 full years:
+- **Each card on its own:** every level of the card is judged on the 5 picked years (above):
   - Bollinger: 3 widths × low / close;
   - RSI: 6 levels;
   - MACD: 4 sets × 4 percentiles;
@@ -337,7 +362,7 @@ level of each entry card by that card's win rate (the rule above, with your exit
 - **The 70% bar:** a mark only. A best level that wins **70% or more** is shown as reaching it;
   one below is marked "Below 70%". No card is turned on or off.
 - **What it keeps as you set it:** which cards are checked, exits, how the conditions combine, and everything else.
-- **The table:** each card's best level with its win rate and average return over the 7 years. "Show every level
+- **The table:** each card's best level with its win rate and average return in the picked years. "Show every level
   tried" lists all the levels.
 - **Loaded automatically:** each card's best level is loaded into the backtest (Undo puts yours back). A card with no
   level judged on 10 candles or more keeps its level; if none has one, nothing changes.

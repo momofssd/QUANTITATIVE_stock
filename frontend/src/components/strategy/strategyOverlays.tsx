@@ -12,8 +12,8 @@
  * The held lots' details are in the backtest's "Holding now" table.
  */
 import type { ChartMarker, MacdZ, TipLine } from "../../chart/ChartEngine";
-import { price } from "../../lib/format";
-import { COND_LABEL, COND_SHORT, condsAt, condValue, entryWords, rulesOf, ruleWindow, macdRows, macdSetLabel, qtyAt, sizeText, type Prepared, type Stake, type StrategyOptions, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
+import { price, smaPosition } from "../../lib/format";
+import { COND_LABEL, COND_SHORT, condsAt, condValue, entryWords, optsAt, PHASE_NAME, PHASES, rulesOf, ruleWindow, macdRows, macdSetLabel, qtyAt, sizeText, type Prepared, type Stake, type StrategyOptions, type StrategyResult, type StrategyTrade } from "../../strategy/custom";
 
 const COLORS = { buy: "#368727", win: "#368727", loss: "#c8102e", open: "#b7791f" };
 /** " · TP 123.45" (nothing when there is no take profit) */
@@ -35,15 +35,17 @@ const MACD_COLORS = { up: "#368727" };
  *  (signal line above the MACD line by at least the percentile) - the buy. */
 function macdMarks(p: Prepared, res: StrategyResult): Pick<Overlays, "macdMarkers" | "macdNote" | "macdZ"> {
   if (!res.chosen.includes("macd")) return { macdMarkers: [] };
-  const o = res.options, m = macdRows(p, o), t = p.chart.time, out: ChartMarker[] = [];
+  // settings by phase: each K line by its own phase's MACD; the note tells the latest K line's
+  const t = p.chart.time, at = (i: number) => optsAt(res.options, p.chart, i), rows = (i: number) => macdRows(p, at(i));
+  const o = at(t.length - 1), out: ChartMarker[] = [];
   for (let i = 0; i < t.length; i++) {
-    if (m.signal[i] < 0) out.push({ time: t[i], position: "belowBar", shape: "arrowUp", color: MACD_COLORS.up, text: "Gap" });
+    if (rows(i).signal[i] < 0) out.push({ time: t[i], position: "belowBar", shape: "arrowUp", color: MACD_COLORS.up, text: "Gap" });
   }
-  const ad = m.adaptive, d = (i: number) => p.start + i;
+  const d = (i: number) => p.start + i;
   return {
     macdMarkers: out,
-    macdZ: { time: t, z: t.map((_, i) => ad.z[d(i)]), thr: t.map((_, i) => -ad.bearThr[d(i)]) },
-    macdNote: `MACD (${macdSetLabel(o.macdSet).split("/").join(", ")}) lines (scaled to fit) · bars: gap z-score (right axis) · dotted: entry threshold (P${o.macdPct} of the last 252 K lines' bearish z-scores) · dark bars: beyond it · arrows: entries`,
+    macdZ: { time: t, z: t.map((_, i) => rows(i).adaptive.z[d(i)]), thr: t.map((_, i) => -rows(i).adaptive.bearThr[d(i)]) },
+    macdNote: `MACD (${macdSetLabel(o.macdSet).split("/").join(", ")}) lines (scaled to fit) · bars: gap z-score (right axis) · dotted: entry threshold (P${o.macdPct} of the last 252 K lines' bearish z-scores) · dark bars: beyond it · arrows: entries${res.options.phases ? " · bars and threshold by each K line's phase" : ""}`,
   };
 }
 
@@ -81,14 +83,23 @@ function pendingAmount(o: StrategyOptions, pend: NonNullable<StrategyResult["pen
   return out;
 }
 
+function positionLine(p: Prepared, i: number): string {
+  const row = p.start + i;
+  return smaPosition(p.chart.close[i], p.full.sma60[row], p.full.sma200[row]);
+}
+
 /** A buy arrow's tooltip: the K line, each entry condition that held / fired (✓) with its value there, the checked
  *  ones that did not on one line (✗, names only - keeps the tooltip short), what the buy spent (bold), and how the buy
  *  ended. `fired`: the conditions that made the buy. */
 function buyTip(p: Prepared, res: StrategyResult, i: number, fired: string[], trades: StrategyTrade[]): TipLine[] {
   const o = res.options, c = p.chart;
-  const lines: TipLine[] = [`Buy · ${c.date[i]} · close ${price(c.close[i])}`];
+  const lines: TipLine[] = [`Buy · ${c.date[i]} · close ${price(c.close[i])}`, positionLine(p, i)];
   const rules = rulesOf(o);
   lines.push(`Entry: ${entryWords(o)}`);
+  if (o.phases) {
+    const x = optsAt(o, c, i);
+    lines.push(`Phase: ${PHASE_NAME[PHASES[c.phase[i]]]} · ${x.target === null ? "no take profit" : `take profit +${x.target} ATR`} · ${x.stop === null ? "no stop" : `stop ${x.stop} ATR`} · ${x.hold === null ? "no max hold" : `max hold ${x.hold} K`}`);
+  }
   const now = condsAt(p, o, i), missed: string[] = [];
   for (const k of res.chosen) {
     const earlier = !now[k] && fired.includes(k);       // "all" with a window: it held on an earlier K line of the window
@@ -115,7 +126,7 @@ function triggerOf(res: StrategyResult, t: StrategyTrade): { lot: StrategyTrade;
   const o = res.options, lot = t.sell_signal === undefined || t.sell_signal === t.signal ? t
     : res.trades.find((x) => x.signal === t.sell_signal) ?? t;
   const from = o.sellOrder === "all" ? lot : t, level = t.reason === "target" ? from.target : t.reason === "stop" ? from.stop : null;
-  if (level === null) return { lot, text: `Max hold ${o.hold} K` };
+  if (level === null) return { lot, text: `Max hold ${from.hold} K` };
   const past = Math.abs(t.exit_price - level) > 1e-9 * level;      // opened beyond the level: sold at that open
   return { lot, text: `${t.reason === "target" ? "Take profit" : "Cut loss"} ${price(level)}${past ? ` (opened ${price(t.exit_price)})` : ""}` };
 }
@@ -129,6 +140,7 @@ function sellTip(p: Prepared, res: StrategyResult, i: number, sells: StrategyTra
   const result = (t: StrategyTrade) => `${ret(t.net)} (${signedMoney(t.pnl)})`;
   const sum = (l: StrategyTrade[]) => signedMoney(l.reduce((s, t) => s + t.pnl, 0));
   const lines: TipLine[] = [`Sell${n > 1 ? ` ×${n}` : ""} · ${d[i]}${n === 1 || all ? ` at ${price(sells[0].exit_price)}` : ""}${n > 1 ? ` · ${sum(sells)}` : ""}`];
+  lines.push(positionLine(p, i));
   if (all && n > 1) {
     const tr = triggerOf(res, sells[0]);
     lines.push({ text: tr.text, strong: true }, `Sold everything · hit by lot ${d[tr.lot.entry]}`);

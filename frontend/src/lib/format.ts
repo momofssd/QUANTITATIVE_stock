@@ -9,6 +9,16 @@ export function price(v: number | null | undefined, digits?: number): string {
   return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
+/** Price relative to each moving average, including when the two SMAs cross. */
+export function smaPosition(px: number, sma60: number | null, sma200: number | null, forming = false): string {
+  const side = (period: number, avg: number | null) => {
+    if (!isNum(avg)) return `SMA ${period} unavailable`;
+    const relation = px > avg ? "Above" : px < avg ? "Below" : "At";
+    return `${relation} SMA ${period} (${price(avg)})`;
+  };
+  return `${forming ? "Price" : "Close"} · ${side(60, sma60)} · ${side(200, sma200)}`;
+}
+
 export function signed(v: number | null | undefined, digits = 2): string {
   if (!isNum(v)) return "—";
   return (v > 0 ? "+" : v < 0 ? "−" : "") + price(Math.abs(v), digits);

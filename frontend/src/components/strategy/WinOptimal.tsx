@@ -1,15 +1,16 @@
 /**
- * Optimization results, win-rate goal: each entry card's best level by its win rate over the PICK_YEARS full years
- * before the chart's end year (one below WIN_MIN is marked; no card is turned on or off).
+ * Optimization results, win-rate goal: each entry card's best level by its win rate over the picked years (pickYears:
+ * the worst, the best and those nearest the average annual yield). One below WIN_MIN is marked; no card is turned on or
+ * off.
  * Apply loads the levels into the backtest (the cards checked, exits and everything else are unchanged).
  */
 import { useState } from "react";
 import {
   COND_LABEL, convSetLabel, macdSetLabel, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type CondKey, type CondWins, type StrategyOptions,
 } from "../../strategy/custom";
-import { MIN_BUYS, pickText, sameSearched, WIN_MIN, winRate, type WinCard, type WinLevel, type WinOptimal } from "../../strategy/optimize";
+import { leftText, MIN_BUYS, sameSearched, WIN_MIN, winRate, type WinCard, type WinLevel, type WinOptimal } from "../../strategy/optimize";
 import { entryText, exitText } from "./Optimal";
-import { cls, sp } from "./ui";
+import { cls, PickedYears, sp } from "./ui";
 
 /** One level of a card in words: "2.5 SD (close)", "≤ 30", "7/21/5 P95", "+20% vs 5 K". */
 export function levelText(k: CondKey, lv: Partial<StrategyOptions>): string {
@@ -72,10 +73,12 @@ export function WinOptimalPanel({ r, o, stale, onApply, before, onClose }: Props
         judged; a card with none keeps its level). No card is turned on or off - a best level below <b>{pct(WIN_MIN)}</b> is marked.
         Win rate: every K line where the condition held, as if bought there - won if it reaches +{WIN_REACH} ATR within {WIN_SHORT} K
         lines or its take profit sells it at a profit (your exits: {exitText(o)}), else won only if it never drops below
-        −{WIN_DROP_SHORT} ATR within {WIN_SHORT} K lines and −{WIN_DROP_LONG} ATR within {WIN_LONG}. Judged on <b>{r.range.start} → {r.range.end}</b>
-        {" "}({pickText(r)}, {r.range.k.toLocaleString()} K lines),
-        whatever range the chart shows.
+        −{WIN_DROP_SHORT} ATR within {WIN_SHORT} K lines and −{WIN_DROP_LONG} ATR within {WIN_LONG}.
+        Judged on {r.pick.years.length} years picked from {r.pick.first}–{r.pick.last} ({leftText(r.pick.end)} left out) by the
+        ticker&apos;s annual yield (buy and hold): the worst year, the best year and the {r.pick.years.length - 2} nearest the
+        average - {r.range.k.toLocaleString()} K lines, whatever range the chart shows.
       </p>
+      <PickedYears pick={r.pick} />
       {(stale || o.target !== r.o.target || o.stop !== r.o.stop || o.hold !== r.o.hold) && (
         <div className="ml-check warn">The exits, another kept setting or the chart's date range changed since this search (win rates depend on them): press Optimization again.</div>
       )}
@@ -85,7 +88,7 @@ export function WinOptimalPanel({ r, o, stale, onApply, before, onClose }: Props
           {found.length ? <b>Levels: {entryText(r.o)}</b> : <b>No card had {MIN_BUYS} K lines judged: nothing changed</b>}
           <span className="op-sub">
             {found.length ? `${r.cards.some((q) => q.best && !q.on) ? `Below ${pct(WIN_MIN)}: ${r.cards.filter((q) => q.best && !q.on).map((q) => COND_LABEL[q.key]).join(", ")}. ` : ""}Cards on / off, combine (${o.combine === "any" ? "any one" : "all"}) and exits kept as set.`
-              : "Your settings are unchanged. Try other exits (the take profit counts toward a win) or a longer date range."}
+              : "Your settings are unchanged. Try other exits (the take profit counts toward a win)."}
           </span>
         </div>
         {found.length > 0 && (loaded ? (
@@ -102,7 +105,7 @@ export function WinOptimalPanel({ r, o, stale, onApply, before, onClose }: Props
           <thead>
             <tr>
               <th rowSpan={2} className="l">Card</th><th rowSpan={2} className="l">Level</th>
-              <th colSpan={2} className="op-grp">{r.range.start} → {r.range.end}</th>
+              <th colSpan={2} className="op-grp">The card, in {r.pick.years.map((y) => y.year).join(" · ")}</th>
               <th rowSpan={2} className="l">Result</th>
             </tr>
             <tr><th>Win rate</th><th>Avg return</th></tr>

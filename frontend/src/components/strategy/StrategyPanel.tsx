@@ -7,15 +7,16 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { price } from "../../lib/format";
 import {
-  belowSma, COND_KEYS, COND_SHORT, DEFAULT_STRATEGY, positionAt, rulesOf, spanRows, sizeText, STRONGER_QUIET, strongerRuleText, type StrategyOptions, type StrategyResult,
+  belowSma, COND_KEYS, COND_SHORT, DEFAULT_STRATEGY, optsIn, PHASE_NAME, PHASE_TEXT, PHASES, positionAt, rulesOf, spanRows, sizeText, STRONGER_QUIET, strongerRuleText, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { WIN_WITHIN, type BtStats } from "../../strategy/simulate";
-import { applyCandidate, COMBO_MIN, COMBO_QUALIFY, leftText, PICKED_MIN, PICKED_YEARS, pickRange, pickYears, PICK_YEARS, sameSearched, WIN_MIN, type ComboOptimal, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
+import { applyCandidate, COMBO_MIN, COMBO_QUALIFY, leftText, PICKED_MIN, PICKED_YEARS, pickRange, pickYears, PICK_YEARS, sameSearched, WIN_MIN, type ComboOptimal, type DynOptimal, type OptimalResult, type RoiOptimal, type WinOptimal } from "../../strategy/optimize";
 import type { OptimizeJob, OptimizeReply } from "../../strategy/optimizeWorker";
 import type { AdminApi } from "../../hooks/useAdmin";
 import type { StrategyApi } from "../../hooks/useCustomStrategy";
 import { AdminLock } from "./AdminLock";
-import { OptimalPanel, searchSig } from "./Optimal";
+import { DynOptimalPanel } from "./DynOptimal";
+import { entryText, OptimalPanel, searchSig } from "./Optimal";
 import { ComboOptimalPanel } from "./ComboOptimal";
 import { RoiOptimalPanel } from "./RoiOptimal";
 import { WinOptimalPanel } from "./WinOptimal";
@@ -49,7 +50,7 @@ interface Props {
   matches: boolean;
   /** where the settings card goes (the column beside the chart); null = in place, above the results */
   side?: HTMLElement | null;
-  /** a guest gets only the Back Test button (the default settings, tuned by Max profit first) and the results; the
+  /** a guest gets only the Back Test button (the default settings, tuned by Dynamic first) and the results; the
    *  settings and the optimization are the admin's */
   admin: AdminApi;
   /** a guest's Back Test is loading or tuning: its results wait until that ends */
@@ -62,11 +63,12 @@ const yr = (date: string) => Number(date.slice(0, 4));
 /** The years the selected Optimization goal trains on (judges its levels / cards on), from the loaded history - before
  *  it runs. */
 function TrainYears({ goal, p, span }: { goal: string; p: StrategyApi["prep"]; span: StrategyApi["span"] }) {
-  if (!p) return <div className="ss-train"><span className="ss-train-h">Training years</span><small>load the history (Back Test or Optimization) to see them</small></div>;
+  if (!p?.chart.date.length) return <div className="ss-train"><span className="ss-train-h">Training years</span><small>load the history (Back Test or Optimization) to see them</small></div>;
   let body: ReactNode;
-  if (goal === "roi" || goal === "regular") {
-    const y = pickYears(p, span), end = yr(p.chart.date[spanRows(p, span)[1]]);
-    body = !y ? <small>fewer than {PICKED_MIN} full years before {end - 1} ({leftText(end)} are left out) - the goal cannot run</small> : (
+  if (goal === "roi" || goal === "regular" || goal === "win" || goal === "dyn") {
+    const min = goal === "dyn" ? PICKED_YEARS : PICKED_MIN;
+    const y = pickYears(p, span, min), end = yr(p.chart.date[spanRows(p, span)[1]]);
+    body = !y ? <small>fewer than {min} full years before {end - 1} ({leftText(end)} are left out) - the goal cannot run</small> : (
       <>
         {y.years.map((q) => (
           <span key={q.year} className="ss-train-y" title={`${q.year}: annual yield ${sp(q.ret, 1)} (buy and hold) - ${q.role === "average" ? `one of the ${y.years.length - 2} nearest the average` : `the ${q.role} year`}`}>
@@ -93,7 +95,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
   // from (history, the entry settings and the range)
   // (before: the settings when the search started - the best combination is loaded into the backtest when it ends,
   // and Undo brings these back)
-  const [opt, setOpt] = useState<{ r: OptimalResult | WinOptimal | RoiOptimal | ComboOptimal | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
+  const [opt, setOpt] = useState<{ r: OptimalResult | WinOptimal | RoiOptimal | ComboOptimal | DynOptimal | null; prep: typeof p; sig: string; before: StrategyOptions } | null>(null);
   const optsNow = useRef(o);
   optsNow.current = o;
   const [searching, setSearching] = useState<number | null>(null);    // share done while the search runs
@@ -101,6 +103,8 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
   const worker = useRef<Worker | null>(null);
   const [wantOpt, setWantOpt] = useState(false);      // pressed before the chart's history was loaded
   const sig = searchSig(o, s.span);
+  const sigNow = useRef(sig);
+  sigNow.current = sig;
   const stopOptimal = () => { worker.current?.terminate(); worker.current = null; setSearching(null); };
   const onOptimal = () => {
     if (worker.current) { stopOptimal(); return; }
@@ -128,10 +132,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
         const r = m.result;
         // win rate / avg return: the levels found (no card turned on or off); otherwise the best ranked
         // combination
-        // best combo: every qualified combination, as combination rules
-        const best = !r ? null : "kind" in r ? (r.kind === "roi" ? r.o : r.kind === "combo" ? r.o : r.cards.some((q) => q.best) ? r.o : null)
+        // best combo: every qualified combination, as combination rules; dynamic: each phase's settings
+        const best = !r ? null : "kind" in r ? (r.kind === "win" && !r.cards.some((q) => q.best) ? null : r.o)
           : r.ranked[0] && r.ranked[0].score >= 0 ? r.ranked[0].o : null;
-        if (best && sameSearched(optsNow.current, before) && searchSig(optsNow.current, null) === searchSig(before, null)) {
+        if (best && sameSearched(optsNow.current, before) && sigNow.current === at) {
           s.setOpts(applyCandidate(optsNow.current, best));
         }
       } else setOptError(`Optimization failed: ${m.error}`);
@@ -150,18 +154,17 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
     setWantOpt(false);
     if (p && matches && !s.error) startOptimal();
   }, [wantOpt, s.loading, p, matches, s.error]);
-  // a goal switch: back to the default cards, card levels and max hold (what the goals change - take profit, stop,
-  // money and the rest kept), the previous result dropped, and the new goal searched from there, so its result
-  // replaces the previous goal's instead of building on it
-  const goal = o.optCombo ? "combo" : o.optRoi ? "roi" : o.optWin ? "win" : o.optLong ? "long" : "regular";
+  // Dynamic starts from the current cards and fixed exits. Other goals start from defaults.
+  const goal = o.optDyn ? "dyn" : o.optCombo ? "combo" : o.optRoi ? "roi" : o.optWin ? "win" : o.optLong ? "long" : "regular";
   const switchGoal = (v: string) => {
     if (v === goal) return;
     stopOptimal(); setWantOpt(false); setOpt(null);
-    const next = applyCandidate({ ...o, optCombo: v === "combo", optRoi: v === "roi", optWin: v === "win", optLong: v === "long" }, DEFAULT_STRATEGY);
+    const selected = { ...o, optDyn: v === "dyn", optCombo: v === "combo", optRoi: v === "roi", optWin: v === "win", optLong: v === "long" };
+    const next = selected.optDyn ? selected : applyCandidate(selected, DEFAULT_STRATEGY);
     s.setOpts(next);
     if (p && matches) startOptimal(next, o);
   };
-  // a guest's Back Test: the default settings, the history loaded, then Max profit (the default goal) tunes them on it
+  // A guest's Back Test loads the history and runs Dynamic from the default settings.
   const { admin } = adminApi;
   const guestRun = () => { setOpt(null); setOptError(null); s.setOpts(DEFAULT_STRATEGY); setWantOpt(true); onRun(); };
   const guestBusy = !admin && (wantOpt || searching !== null);
@@ -179,11 +182,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
     if (admin || !p || matches || wantOpt || s.loading) return;
     s.clear(); s.setOpts(DEFAULT_STRATEGY);
   }, [admin, p, matches, wantOpt, s.loading]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const maxProfit = opt?.r && !("kind" in opt.r) ? opt.r : null;
+  const guestPick = opt?.r && "kind" in opt.r && opt.r.kind === "dyn" ? opt.r.pick : null;
   const guestNote = !opt || opt.prep !== p ? null
-    : !maxProfit ? "Not enough history on this chart to tune the strategy, so these are its standard settings' results."
-    : !(maxProfit.ranked[0]?.score >= 0) ? "Too few buys in the training years to tune the strategy, so these are its standard settings' results."
-    : p && maxProfit.pick && maxProfit.pick.end !== yr(p.chart.date[spanRows(p, s.span)[1]]) ? "The chart's end date changed: press Back Test to tune the strategy again." : null;
+    : !guestPick ? "Dynamic needs five full years before last year. This chart has less history, so the results use the standard settings."
+    : p && guestPick.end !== yr(p.chart.date[spanRows(p, s.span)[1]]) ? "The chart's end date changed. Press Back Test to tune the strategy again." : null;
   const nOn = COND_KEYS.filter((k) => o.conds[k]).length;
   const a = res?.all ?? null;
   const edge = a?.base ? a.avg - a.base.avg : null;
@@ -227,15 +229,17 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
         <Seg label="Optimization goal" value={goal}
           onChange={(v) => switchGoal(v)} options={[
           ["regular", "Max profit", "Optimization tunes the checked cards' levels and the max hold for the highest ROI over 5 picked years: the worst, the best and the 3 nearest the average annual yield (this year and last year left out). Your take profit and stop are kept; no card is turned on or off"],
+          ["dyn", "Dynamic", "Tune entry levels above, between and below the 60 and 200 SMAs for the highest combined realized and unrealized profit. Train on the worst year, the best and the three nearest the average, excluding this year and last year. Exits stay fixed."],
           ["long", "Long-term", "Optimization tunes the checked cards' levels, max hold indefinite (a lot is sold only by your take profit or stop, or held), for the highest ROI over the 7 full years before this year. Your take profit and stop are kept; no card is turned on or off"],
-          ["win", "Win rate", `Optimization finds each entry card's best level by its win rate over the 7 full years before this year (one below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; exits are kept as set`],
+          ["win", "Win rate", `Optimization finds each entry card's best level by its win rate in 5 picked years: the worst, the best and the 3 nearest the average annual yield (this year and last year left out; a best level below ${Math.round(WIN_MIN * 100)}% is marked). No card is turned on or off; the exits are kept`],
           ["roi", "Avg return", "Optimization finds each entry card's best level by the card's own Avg return in 5 picked years: the worst, the best and the 3 nearest the average annual yield (this year and last year left out; at least 5 K lines). A checked card that does not beat a random entry is turned off; the exits are kept"],
           ["combo", "Best combo", `Optimization finds every combination of entry cards whose win rate (as on the cards) is ${Math.round(COMBO_QUALIFY * 100)}% or more over the whole history before this year (at least ${COMBO_MIN} K lines judged): one card alone, or 2 to 4 met together (same K line or within 3 / 5 / 10 K). They are applied together - a buy when any one fires. Levels and exits kept - this goal does turn cards on and off`]]} />
         <button className="btn btn-ghost" onClick={onOptimal} disabled={s.loading && !wantOpt}
           title={searching !== null || wantOpt ? "Cancel the search"
+            : o.optDyn ? "Tune entry levels by SMA phase for total dollar profit over five training years. Keep all exit and sizing settings."
             : o.optCombo ? `Best combo: every combination of entry cards (one alone, or 2 to 4 met together) whose card win rate is ${Math.round(COMBO_QUALIFY * 100)}%+ over the whole history before this year, applied together (any one buys); levels and exits kept`
             : o.optRoi ? "Avg return: each card's best level by the card's own Avg return in 5 picked years (worst, best, 3 nearest the average annual yield; this year and last year left out); checked cards that do not beat a random entry turned off, exits kept"
-            : o.optWin ? `Win rate: each card's best level by its win rate over the 7 full years before this year; cards on / off and exits kept`
+            : o.optWin ? `Win rate: each card's best level by its win rate in 5 picked years (worst, best, 3 nearest the average annual yield; this year and last year left out); cards on / off and exits kept`
             : o.optLong ? "Long term: tune the checked cards' levels, max hold indefinite, for the highest ROI on capital used over the 7 full years before this year; take profit, stop and cards kept"
               : "Max profit: tune the checked cards' levels and the max hold for the highest ROI on capital used over 5 picked years (worst, best, 3 nearest the average annual yield; this year and last year left out); take profit, stop and cards kept"}>
           {searching !== null ? <><span className="spinner spinner-sm" /> Searching… {Math.round(searching * 100)}% · Cancel</>
@@ -259,7 +263,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
         {p && !matches && (
           <div className="ml-check warn">This result is for {p.symbol} · {p.timeframe}; the chart shows {chart.symbol} · {chart.timeframe}. Press Back Test to test the chart's symbol and interval.</div>
         )}
-        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null} wins={res?.wins ?? null}
+        <StrategySettings o={o} setOpts={s.setOpts} timeframe={chart.timeframe} byPhase={res?.byPhase ?? null} phaseNow={p && matches ? PHASES[p.chart.phase[p.chart.time.length - 1]] : null} counts={res?.counts ?? null} rsiLow={res?.rsiLow ?? null} wins={res?.wins ?? null}
           vix={p ? { source: p.vixSource, from: p.vixFrom, available: p.vixAvailable } : null} strongerElsewhere />
         <AdminLock a={adminApi} />
       </div>
@@ -279,7 +283,10 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
       <div className="ml-body">
         {optShown && opt && (
           <div>
-            {opt.r && "kind" in opt.r && opt.r.kind === "combo" ? (
+            {opt.r && "kind" in opt.r && opt.r.kind === "dyn" ? (
+              <DynOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
+                before={opt.before} onClose={() => setOpt(null)} />
+            ) : opt.r && "kind" in opt.r && opt.r.kind === "combo" ? (
               <ComboOptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
                 before={opt.before} onClose={() => setOpt(null)} />
             ) : opt.r && "kind" in opt.r && opt.r.kind === "roi" ? (
@@ -292,7 +299,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
               <OptimalPanel r={opt.r} o={o} stale={opt.sig !== sig} onApply={(x) => s.setOpts(applyCandidate(o, x))}
                 before={opt.before} onClose={() => setOpt(null)} />
             ) : (
-              <div className="ml-check warn">{goal === "roi" || goal === "regular" ? `The loaded history is too short for this goal: it picks ${PICKED_YEARS} years (at least ${PICKED_MIN}) with this year and last year left out.` : "The loaded history is too short for the optimization (at least 50 K lines are needed)."} <button className="link" onClick={() => setOpt(null)}>Close</button></div>
+              <div className="ml-check warn">{goal === "dyn" ? "Dynamic requires five full years with annual returns before last year. This year and last year are excluded." : goal === "roi" || goal === "regular" || goal === "win" ? `The loaded history is too short for this goal: it picks ${PICKED_YEARS} years (at least ${PICKED_MIN}) with this year and last year left out.` : "The loaded history is too short for the optimization (at least 50 K lines are needed)."} <button className="link" onClick={() => setOpt(null)}>Close</button></div>
             )}
           </div>
         )}
@@ -308,6 +315,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
               <span><b>{res.verdict.label}</b> · {res.verdict.text}</span>
             </div>
             {s.result10 && <Compare sel={res} ten={s.result10} dates={p.chart.date} timeframe={p.timeframe} />}
+            {res.byPhase && <PhaseTable r={res} phase={p.chart.phase} now={PHASES[p.chart.phase[p.chart.time.length - 1]]} />}
             <HeldLots r={res} dates={p.chart.date} />
 
             <div className={`bt-now ${STATE[res.latest.state].cls}`}>
@@ -369,7 +377,7 @@ export function StrategyPanel({ s, chart, onRun, shown, onShown, matches, side, 
                       {shownTrades.map((t, i) => (
                         <tr key={t.signal} className={t.reason === "open" ? "bt-open-row" : ""}>
                           <td>{trades.length - i}</td><td className="l">{p.chart.date[t.signal]}</td>
-                          <td className="l">{t.fired.map((k) => COND_SHORT[k]).join(" + ")}</td>
+                          <td className="l">{t.fired.map((k) => COND_SHORT[k]).join(" + ")}{o.phases && <small className="op-sub">{PHASE_NAME[PHASES[p.chart.phase[t.signal]]]}</small>}</td>
                           <td className="l">{p.chart.date[t.entry]}</td><td>{price(t.entry_price)}</td><td>{qtyText(t.qty)}
                             {t.kept !== undefined && <small className="op-sub">sold {qtyText(t.qty - t.kept)} · kept {qtyText(t.kept)}</small>}</td>
                           <td className="l">{t.reason === "open" ? "—" : p.chart.date[t.exit]}
@@ -590,10 +598,35 @@ function Compare({ sel, ten, dates, timeframe }: { sel: StrategyResult; ten: Str
   );
 }
 
+/** Entries by phase: each phase's card levels, and what its buys in the date range returned. */
+function PhaseTable({ r, phase, now }: { r: StrategyResult; phase: ArrayLike<number>; now: (typeof PHASES)[number] }) {
+  const o = r.options, last = r.money.end, close = r.money.close;
+  return (
+    <div className="table-scroll cs-compare">
+      <table className="grid sg-small">
+        <thead><tr><th className="l">Dynamic phase</th><th className="l">Entry levels</th><th>K lines</th><th>Buys</th><th title="sold: at its sell; held at the range's end: at that close">Avg return per buy</th></tr></thead>
+        <tbody>
+          {PHASES.map((ph, j) => {
+            const x = optsIn(o, ph), q = r.byPhase![ph], ts = r.trades.filter((t) => phase[t.signal] === j && t.entry <= last);
+            const avg = ts.length ? ts.reduce((s, t) => s + (t.reason !== "open" && t.exit <= last ? t.net : close / t.entry_price - 1), 0) / ts.length : null;
+            return (
+              <tr key={ph}>
+                <td className="l" title={PHASE_TEXT[ph]}><b>{PHASE_NAME[ph]}</b>{ph === now && <small className="op-sub">the latest K line</small>}</td>
+                <td className="l cs-ph-t">{entryText(x)}</td>
+                <td>{q.k.toLocaleString()}</td><td>{q.buys}</td><td><b className={cls(avg)}>{avg === null ? "—" : sp(avg)}</b></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /** Every lot still held at the selected range's last K line, newest first: bought when and at what, its unrealized
  *  profit and gain at that close, and what sells it (take profit, cut loss, max hold). */
 function HeldLots({ r, dates }: { r: StrategyResult; dates: string[] }) {
-  const m = r.money, hold = r.options.hold;
+  const m = r.money;
   const away = (to: number) => sp(to / m.close - 1, 1);
   if (!m.held) return <p className="bt-summary">Holding now: no lots held at {r.range.end}.</p>;
   return (
@@ -620,7 +653,7 @@ function HeldLots({ r, dates }: { r: StrategyResult; dates: string[] }) {
           </thead>
           <tbody>
             {[...m.lots].reverse().map((t, i) => {
-              const pnl = (m.close - t.entry_price) * t.qty, left = hold === null ? null : Math.max(0, hold - (m.end - (t.sell_signal ?? t.signal)));
+              const pnl = (m.close - t.entry_price) * t.qty, left = t.hold === null ? null : Math.max(0, t.hold - (m.end - (t.sell_signal ?? t.signal)));
               return (
                 <tr key={t.signal}>
                   <td>{m.held - i}</td><td className="l">{dates[t.signal]}</td>

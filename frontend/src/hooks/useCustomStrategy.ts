@@ -5,7 +5,7 @@
  * Options are never saved: opening or refreshing the page starts from the defaults (the user's rule, 2026-12-15).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_STRATEGY, prepare, runStrategy, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
+import { DEFAULT_STRATEGY, prepare, runStrategy, strategyForNewTicker, type Prepared, type Span, type StrategyOptions } from "../strategy/custom";
 import { api, ApiError, isAbort } from "../services/api";
 
 const TEN_YEARS = Math.round(10 * 365.25 * 86400);   // seconds
@@ -15,7 +15,7 @@ export interface StrategyQuery { symbol: string; timeframe: string; extended: bo
 /** `span`: the chart's selected date range for the loaded symbol / interval (null = the whole history).
  *  admin: the admin's own settings, kept until the page is refreshed or closed; a guest has separate ones (the
  *  defaults, tuned by the Back Test), so neither touches the other's. */
-export function useCustomStrategy(onError: (e: ApiError) => void, span: Span | null, admin: boolean) {
+export function useCustomStrategy(onError: (e: ApiError) => void, span: Span | null, admin: boolean, symbol: string) {
   const [adminOpts, setAdminOpts] = useState<StrategyOptions>(DEFAULT_STRATEGY);
   const [guestOpts, setGuestOpts] = useState<StrategyOptions>(DEFAULT_STRATEGY);
   const opts = admin ? adminOpts : guestOpts, setOpts = admin ? setAdminOpts : setGuestOpts;
@@ -52,6 +52,12 @@ export function useCustomStrategy(onError: (e: ApiError) => void, span: Span | n
   }, [onError]);
 
   const clear = useCallback(() => { ctrl.current?.abort(); setPrep(null); setLoading(false); setError(null); }, []);
+  // Reset even when the user changes tickers before running a backtest or while the admin panel is locked.
+  useEffect(() => {
+    clear();
+    setAdminOpts(strategyForNewTicker);
+    setGuestOpts(DEFAULT_STRATEGY);
+  }, [symbol, clear]);
   useEffect(() => () => ctrl.current?.abort(), []);
 
   const from = span?.from, to = span?.to;

@@ -4,7 +4,7 @@
  * the chart's end year (pickRange). Apply loads a combination into the backtest.
  */
 import { useState } from "react";
-import { COND_KEYS, convSetLabel, macdSetLabel, rulesOf, type CondKey, type StrategyOptions } from "../../strategy/custom";
+import { COND_KEYS, COND_SHORT, convSetLabel, macdSetLabel, rulesOf, type CondKey, type StrategyOptions } from "../../strategy/custom";
 import {
   exitsGrid, leftText, MIN_BUYS, OPT_HOLDS, pickText, sameSearched, searchedOf, STAGE_KEEP, LONG_KEEP,
   type Candidate, type OptimalResult, type Score,
@@ -26,6 +26,7 @@ export const levelText = (o: StrategyOptions, k: CondKey) => (
 export const LEVEL_KEYS = ["bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "convW"] as const;
 
 export function entryText(o: StrategyOptions): string {
+  if (o.phases) return `${COND_KEYS.filter((k) => o.conds[k]).map((k) => COND_SHORT[k]).join(" or ")}, levels by phase`;
   const parts = COND_KEYS.filter((k) => o.conds[k]).map((k) => levelText(o, k));
   const rules = rulesOf(o);
   if (rules && rules.length > 1) return `${parts.join(", ")} · ${rules.length} combination rules (any one)`;
@@ -180,6 +181,7 @@ export function OptimalPanel({ r, o, stale, onApply, before, onClose }: Props) {
 
 /** What the search depends on besides the loaded history: the settings it keeps, and the date range. */
 export const searchSig = (o: StrategyOptions, span: unknown) => {
+  if (o.optDyn) return JSON.stringify([{ ...o, phases: null }, span]);
   const kept = Object.fromEntries(Object.entries(o).filter(([k]) => !(k in searchedOf(o))));
   return JSON.stringify([kept, span]);
 };

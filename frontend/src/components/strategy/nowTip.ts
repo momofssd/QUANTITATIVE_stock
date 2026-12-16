@@ -1,7 +1,7 @@
 /** The tooltip over the chart's current K line: how close each checked entry condition is (strategy/nowcast.ts). */
 import type { TipLine } from "../../chart/ChartEngine";
-import { price } from "../../lib/format";
-import { COND_SHORT, rulesOf, ruleWindow, STRONGER_QUIET, strongerName, type StrategyOptions } from "../../strategy/custom";
+import { price, smaPosition } from "../../lib/format";
+import { COND_SHORT, optsIn, PHASE_NAME, rulesOf, ruleWindow, STRONGER_QUIET, strongerName, type StrategyOptions } from "../../strategy/custom";
 import type { CondWatch, Watch } from "../../strategy/nowcast";
 
 const NAME: Record<CondWatch["key"], string> = {
@@ -27,9 +27,11 @@ function condLine(x: CondWatch, w: Watch, o: StrategyOptions): TipLine {
   return x.near || x.recent || (gated && x.met) ? { text, near: true } : text;
 }
 
-export function nowTip(w: Watch, o: StrategyOptions): TipLine[] {
+export function nowTip(w: Watch, set: StrategyOptions): TipLine[] {
+  const o = w.phase ? optsIn(set, w.phase) : set;       // settings by phase: the levels at this price
   const title = w.forming ? `Current K line · not closed yet · ${price(w.price)}` : `Latest K line · closed at ${price(w.price)}`;
-  if (!w.conds.length) return [title, "No entry condition is checked."];
+  const position = smaPosition(w.price, w.sma60, w.sma200, w.forming);
+  if (!w.conds.length) return [title, position, "No entry condition is checked."];
   let head: string;
   if (w.fired.length) {
     const why = o.combine === "all" && !rulesOf(o) ? "all conditions met" : w.fired.map((k) => COND_SHORT[k]).join(" + ");
@@ -45,6 +47,7 @@ export function nowTip(w: Watch, o: StrategyOptions): TipLine[] {
     const c = (onPrice.length ? onPrice : open).reduce<CondWatch | null>((a, x) => (!a || Math.abs(x.move!) < Math.abs(a.move!) ? x : a), null);
     head = `No entry${w.forming ? " yet" : ""}${c ? ` · closest: ${NAME[c.key]}, ${pct(c.move!)} away` : ""}`;
   }
-  const g = w.gate, gate: TipLine[] = g ? [`Last buy ${g.last} · the next buy needs: ${strongerName(g.scale).toLowerCase()}${g.by ? ` (the price is below the SMA ${g.by}, ${price(g.sma!)})` : ""}, until ${STRONGER_QUIET} K lines in a row pass with no condition met (${g.quiet} so far)`] : [];
-  return [title, { text: head, strong: true }, ...gate, ...w.conds.map((x) => condLine(x, w, o))];
+  const g = w.gate, gate: TipLine[] = g ? [`Last buy ${g.last} · the next buy needs: ${strongerName(g.scale).toLowerCase()}${g.by ? ` (below SMA ${g.by})` : ""}, until ${STRONGER_QUIET} K lines in a row pass with no condition met (${g.quiet} so far)`] : [];
+  const phase: TipLine[] = w.phase ? [`Phase${w.forming ? " at this price" : ""}: ${PHASE_NAME[w.phase]}`] : [];
+  return [title, position, { text: head, strong: true }, ...phase, ...gate, ...w.conds.map((x) => condLine(x, w, o))];
 }

@@ -5,7 +5,7 @@
  * K line itself from the chart (moved by the live ticks).
  */
 import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr, ema, lowerBand, macdOf, MACD_SETS, percentileOf, rsi, sma, type StrategyInput } from "./indicators";
-import { bookTrades, COND_KEYS, condsAt, CONV_COMP_RECENT, CONV_SETS, convBuys, convComp, convCompThr, convRead, convScore, convState, convText, prepare, ruleWindow, rulesFire, rulesOf, signalsOf, strongerBy, strongerGate, strongerNeed, strongerScale, type BelowSma, type CondKey, type Prepared, type StrategyOptions } from "./custom";
+import { bookTrades, COND_KEYS, condsAt, depthAt, optsIn, phaseOf, CONV_COMP_RECENT, CONV_SETS, convBuys, convComp, convCompThr, convRead, convScore, convState, convText, prepare, ruleWindow, rulesFire, rulesOf, signalsOf, strongerBy, strongerGate, strongerNeed, strongerScale, type BelowSma, type CondKey, type Phase, type Prepared, type StrategyOptions } from "./custom";
 
 /** The K lines on the chart (oldest first; the last one is the current one). */
 export interface ChartBars { time: number[]; open: number[]; high: number[]; low: number[]; close: number[]; volume?: number[] }
@@ -36,13 +36,18 @@ export interface Watch {
   /** false: the chart's last K line has closed (the conditions as they were at its close) */
   forming: boolean;
   price: number;
+  /** Actual moving averages including the current price. */
+  sma60: number | null;
+  sma200: number | null;
+  /** settings by phase: the phase if it closed at that price, whose levels the conditions use (null: none set) */
+  phase: Phase | null;
   conds: CondWatch[];
   /** the conditions that make an entry if it closed now ([] = no entry) */
   fired: CondKey[];
   /** stronger reading: the date of the last buy (the backtest of the loaded history) and the K lines in a row with no
    *  checked condition met since (STRONGER_QUIET reset it); scale: the step size it needs at this price; by: the
-   *  average that set it, the price being below it (sma: the price where the close meets that average); null = no gate */
-  gate: { last: string; quiet: number; scale: number; by: 60 | 200 | null; sma: number | null } | null;
+   *  average that set it, the price being below it. null = no gate */
+  gate: { last: string; quiet: number; scale: number; by: 60 | 200 | null } | null;
 }
 
 /** Stronger reading at the K line after the loaded history (forming) or at its last one: the last buy, the quiet K
@@ -123,11 +128,12 @@ export class EntryWatch {
     const last = b.pending ? q : b.trades.length ? b.trades[b.trades.length - 1].signal : null;
     let active = to;
     while (active >= 0 && !g0.active(active)) active--;
-    const quiet = row - active - 1, needs = new Map<number | null, Need | null>();
+    const quiet = row - active - 1, needs = new Map<string, Need | null>();
+    // (settings by phase: the last buy is read against the levels of the phase the K line judged closes in)
     const need = (b: BelowSma) => {
-      const x = strongerScale(o, b);
-      if (!needs.has(x)) needs.set(x, strongerNeed(x, last, quiet, g0.depth));
-      return needs.get(x)!;
+      const x = strongerScale(o, b), ox = optsIn(o, phaseOf(b)), id = `${x}|${o.phases ? phaseOf(b) : ""}`;
+      if (!needs.has(id)) needs.set(id, strongerNeed(x, last, quiet, (k, i) => depthAt(p, ox, k, i)));
+      return needs.get(id)!;
     };
     const g = last !== null && need({ s60: true, s200: true }) ? { last: p.chart.date[last], quiet, need } : null;
     this.gates.set(key, g);
@@ -161,7 +167,14 @@ export class EntryWatch {
     // (fewer of them: never below)
     const crossOf = (n: number) => (h.close.length >= n - 1 ? h.close.slice(1 - n).reduce((s, v) => s + v, 0) / (n - 1) : null);
     const cross = { 60: crossOf(60), 200: crossOf(200) };
+    // The crossover price averages the preceding n - 1 closes. Include this K line for display.
+    const average = (n: 60 | 200) => {
+      const prev = cross[n];
+      return prev === null ? null : prev + (px - prev) / n;
+    };
     const below = (x: number): BelowSma => ({ s60: cross[60] !== null && x < cross[60], s200: cross[200] !== null && x < cross[200] });
+    /** the settings if it closed at x: with settings by phase, that phase's */
+    const O = (x: number) => (o.phases ? optsIn(o, phaseOf(below(x))) : o);
     // stronger reading: after a buy, until it resets - what is needed closing at x (more below the SMA 60, the SMA 200)
     const needAt = (x: number): Need | null => gate?.need(below(x)) ?? null;
     const gated = (x: number) => !!needAt(x);
@@ -183,12 +196,20 @@ export class EntryWatch {
       const buys = (x: number) => { const n = needAt(x); return !n ? met(x) : (each || met(x)) && depth(x) >= n[key]; };
       const is = buys(px), on = want !== undefined;
       let yes = is ? px : px * 0.5, no = is ? px * 1.5 : px, level: number | null = null;
-      // what is needed grows below each average: look for the nearest change on this price's side of them first
-      if (gate) {
+      // what is needed (and, by phase, the levels) changes at each average: look for the nearest change first
+      if (gate || o.phases) {
         const at = Object.values(cross).filter((v): v is number => v !== null && (is ? v * (1 - 1e-9) > px : v * (1 + 1e-9) < px)).sort((a, b) => (is ? a - b : b - a));
         for (const v of at) {
-          if (!is && buys(v * (1 + 1e-9))) { yes = v * (1 + 1e-9); break; }        // falls into a buy before it goes below
-          if (is && !buys(v * (1 - 1e-9))) { no = v * (1 - 1e-9); break; }         // stops being one before it is back above
+          const over = v * (1 + 1e-9), under = v * (1 - 1e-9);
+          if (!is) {
+            if (buys(over)) { yes = over; break; }                                  // falls into a buy before it goes below
+            if (buys(under)) { no = over; yes = under; break; }                     // a buy as soon as it is below
+            no = under;
+          } else {
+            if (!buys(under)) { no = under; break; }                                // stops being one before it is back above
+            if (!buys(over)) { yes = under; no = over; break; }                     // ... as soon as it is back above
+            yes = over;
+          }
         }
       }
       if (buys(yes) && !buys(no)) {
@@ -202,56 +223,67 @@ export class EntryWatch {
     const conds = chosen.map((key): CondWatch => {
       if (key === "bb") {
         const last = h.close.slice(-19);
-        const band = (x: number) => lowerBand([...last, x], 20, o.bbK)[19];
-        const at = (x: number) => (o.bbPrice === "low" ? Math.min(bar.low, x) : x);
+        const band = (x: number) => lowerBand([...last, x], 20, O(x).bbK)[19];
+        const at = (x: number) => (O(x).bbPrice === "low" ? Math.min(bar.low, x) : x);
         return onPrice(key, (x) => at(x) < band(x), (x) => (band(x) - at(x)) / atrAt(x), `band now ${band(px).toFixed(2)}, moving with the price`,
-          (d) => `${o.bbPrice === "low" ? "the low" : "the close"} ${d.toFixed(2)} ATR or more below the band`);
+          (d) => `${O(px).bbPrice === "low" ? "the low" : "the close"} ${d.toFixed(2)} ATR or more below the band`);
       }
       if (key === "rsi") {
         const at = (x: number) => rsi([...h.close, x])[h.close.length];
-        return onPrice(key, (x) => at(x) <= o.rsiLevel, (x) => o.rsiLevel - at(x), `RSI ${at(px).toFixed(1)}, needs ${o.rsiLevel} or less`,
-          (d) => `RSI ${(o.rsiLevel - d).toFixed(1)} or less`);
+        return onPrice(key, (x) => at(x) <= O(x).rsiLevel, (x) => O(x).rsiLevel - at(x), `RSI ${at(px).toFixed(1)}, needs ${O(px).rsiLevel} or less`,
+          (d) => `RSI ${(O(px).rsiLevel - d).toFixed(1)} or less`);
       }
       if (key === "macd") {
-        const b = this.macd(h, o), t = h.close.length, [fast, slow, sig] = MACD_SETS[o.macdSet];
-        const at = (x: number) => { const m = macdOf([...h.close, x], fast, slow, sig); return { hist: m.hist[t], line: m.line[t] }; };
+        const t = h.close.length, B = (x: number) => this.macd(h, O(x)), b = B(px);
+        const at = (x: number) => { const [fast, slow, sig] = MACD_SETS[O(x).macdSet], m = macdOf([...h.close, x], fast, slow, sig); return { hist: m.hist[t], line: m.line[t] }; };
         const z = (at(px).hist - b.mean) / b.sd;
         const now = !b.ok || !Number.isFinite(b.thr) ? "not enough history" : b.state < 0 && at(px).hist < 0
           ? "already fired on this drop; it can fire again after the MACD line crosses back above its signal"
           : `gap z ${z.toFixed(2)}, needs ${(-b.thr).toFixed(2)} or less`;
         return onPrice(key, (x) => {
-          const m = at(x);
+          const m = at(x), b = B(x);
           return b.ok && b.state >= 0 && m.hist < 0 && -(m.hist - b.mean) / b.sd >= b.thr && m.hist < b.hist && m.line < b.line;
-        }, (x) => -(at(x).hist - b.mean) / b.sd - b.thr, now, (d) => `gap z ${(-b.thr - d).toFixed(2)} or less`);
+        }, (x) => { const b = B(x); return -(at(x).hist - b.mean) / b.sd - b.thr; }, now, (d) => `gap z ${(-b.thr - d).toFixed(2)} or less`);
       }
       if (key === "conv") {
-        const t = h.close.length, p = this.prep, r = t - p.start, [f, m, sl] = CONV_SETS[o.convSet], st = convState(p, o);
-        // the K line before, as the backtest has it: no buy since the last compression ended?
-        const armed = r < 1 || (st.armed[r - 1] ?? 1) === 1;
-        // the compression's lowest-20% threshold and the K lines before: the history alone (as convState's)
-        const base = { F: ema(h.close, f), M: ema(h.close, m), S: ema(h.close, sl), A: h.atrs };
-        const comp = (j: number) => convComp(base, j);
-        const thr = convCompThr(comp, t);
-        let before = false;
-        for (let j = t - CONV_COMP_RECENT + 1; j < t; j++) if (comp(j) <= convCompThr(comp, j)) before = true;
+        const t = h.close.length, p = this.prep, r = t - p.start;
+        // what comes before this K line, per settings (one, or a phase's)
+        const prior = new Map<StrategyOptions, { armed: boolean; thr: number; before: boolean }>();
+        const priorOf = (o: StrategyOptions) => {
+          const had = prior.get(o);
+          if (had) return had;
+          const [f, m, sl] = CONV_SETS[o.convSet], st = convState(p, o);
+          // the K line before, as the backtest has it: no buy since the last compression ended?
+          const armed = r < 1 || (st.armed[r - 1] ?? 1) === 1;
+          // the compression's lowest-20% threshold and the K lines before: the history alone (as convState's)
+          const base = { F: ema(h.close, f), M: ema(h.close, m), S: ema(h.close, sl), A: h.atrs };
+          const comp = (j: number) => convComp(base, j);
+          const thr = convCompThr(comp, t);
+          let before = false;
+          for (let j = t - CONV_COMP_RECENT + 1; j < t; j++) if (comp(j) <= convCompThr(comp, j)) before = true;
+          const got = { armed, thr, before };
+          prior.set(o, got);
+          return got;
+        };
         // this K line closing at x
         const read = (x: number) => {
+          const { thr, before } = priorOf(O(x)), [f, m, sl] = CONV_SETS[O(x).convSet];
           const c = [...h.close, x];
           return convRead({ F: ema(c, f), M: ema(c, m), S: ema(c, sl), A: [...h.atrs, atrAt(x)], close: c, rsi: rsi(c), hist: macdOf(c, 5, 13, 4).hist,
             vol: [...h.volume, bar.volume], sma50: sma(c, 50), sma200: sma(c, 200) }, t, thr, before);
         };
-        const met = (x: number) => convBuys(o, read(x), armed);
-        return onPrice(key, met, (x) => convScore(o, read(x)) - o.convMin, convText(o, read(px), armed, false), (d) => `score ${o.convMin + d} or more`);
+        const met = (x: number) => convBuys(O(x), read(x), priorOf(O(x)).armed);
+        return onPrice(key, met, (x) => convScore(O(x), read(x)) - O(x).convMin, convText(O(px), read(px), priorOf(O(px)).armed, false), (d) => `score ${O(px).convMin + d} or more`);
       }
-      const prev = h.vix.slice(-o.vixDays);
-      const ok = vix !== null && Number.isFinite(vix) && prev.length === o.vixDays && prev.every((v) => v !== null && Number.isFinite(v));
-      const want = gated(px) ? needAt(px)!.vix : undefined, needs = want === undefined ? null : `a rise of +${(o.vixRise + want).toFixed(1)}% or more`;
+      const { vixDays, vixRise } = O(px), prev = h.vix.slice(-vixDays);
+      const ok = vix !== null && Number.isFinite(vix) && prev.length === vixDays && prev.every((v) => v !== null && Number.isFinite(v));
+      const want = gated(px) ? needAt(px)!.vix : undefined, needs = want === undefined ? null : `a rise of +${(vixRise + want).toFixed(1)}% or more`;
       if (!ok) return { key, met: false, strong: want === undefined ? null : false, needs, recent: recentAt(key), near: false, level: null, move: null, now: "no VIX data" };
       // stronger reading: the rise needed is the level's plus the depth needed
-      const rise = o.vixRise + (want ?? 0);
-      const avg = (prev as number[]).reduce((s, v) => s + v, 0) / o.vixDays, chg = (vix / avg - 1) * 100, level = avg * (1 + rise / 100);
-      return { key, met: chg >= o.vixRise, strong: want === undefined ? null : chg >= rise, needs, recent: recentAt(key), near: chg < rise && chg >= 0.6 * rise, level, move: level / vix - 1,
-        now: `VIX ${vix.toFixed(2)}${vixAt} is ${chg >= 0 ? "+" : "−"}${Math.abs(chg).toFixed(1)}% vs ${o.vixDays === 1 ? "the previous K line" : `its ${o.vixDays}-K-line average`}, needs +${o.vixRise}%` };
+      const rise = vixRise + (want ?? 0);
+      const avg = (prev as number[]).reduce((s, v) => s + v, 0) / vixDays, chg = (vix / avg - 1) * 100, level = avg * (1 + rise / 100);
+      return { key, met: chg >= vixRise, strong: want === undefined ? null : chg >= rise, needs, recent: recentAt(key), near: chg < rise && chg >= 0.6 * rise, level, move: level / vix - 1,
+        now: `VIX ${vix.toFixed(2)}${vixAt} is ${chg >= 0 ? "+" : "−"}${Math.abs(chg).toFixed(1)}% vs ${vixDays === 1 ? "the previous K line" : `its ${vixDays}-K-line average`}, needs +${vixRise}%` };
     });
     const met = conds.filter((x) => x.met).map((x) => x.key);
     const cw = (k: CondKey) => conds.find((x) => x.key === k)!;
@@ -260,7 +292,8 @@ export class EntryWatch {
     // stronger reading: a buy needs one of the conditions it fires on to read stronger than at the last buy
     if (gated(px)) fired = o.combine === "any" && !rules ? fired.filter((k) => cw(k).strong) : fired.some((k) => cw(k).strong) ? fired : [];
     const by = strongerBy(o, below(px));
-    return { forming, price: px, conds, fired, gate: gate && gated(px)
-      ? { last: gate.last, quiet: gate.quiet, scale: strongerScale(o, below(px))!, by, sma: by && cross[by] } : null };
+    return { forming, price: px, sma60: average(60), sma200: average(200),
+      phase: o.phases ? phaseOf(below(px)) : null, conds, fired, gate: gate && gated(px)
+      ? { last: gate.last, quiet: gate.quiet, scale: strongerScale(o, below(px))!, by } : null };
   }
 }

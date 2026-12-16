@@ -26,6 +26,9 @@
  *        While it is checked the chart draws the three EMAs.
  * Combine: "all" = every chosen condition held at some K line of the last `window` K lines (1 = the same K line) and
  * at least one of them at t itself (so a signal fires when the set completes); "any" = at least one holds at t.
+ * Phases (option phases, set by the Dynamic optimization): entry levels depend on where K line t
+ * closed against its SMA 60 and SMA 200 - above both, between them, below both (Bars.phase; optsAt gives the settings
+ * of a K line). The exit rules stay the same across phases.
  */
 import { ADAPTIVE_DEFAULTS, adaptiveMacd, atr as atrF, ema as emaF, lowerBand, MACD_SETS, macdOf, percentileOf, rsi as rsiF, sma as smaF, type Macd, type MacdSet, type StrategyInput } from "./indicators";
 
@@ -131,6 +134,11 @@ export interface StrategyOptions {
   /** optimization goal: each card's best levels by the card's own average return in the chart's date range; no card
    *  turned on or off, combine and exits kept */
   optRoi: boolean;
+  /** optimization goal: entry levels by phase, fixed exits (optimize.ts optimizeDynamic) */
+  optDyn: boolean;
+  /** settings by phase (null: the same everywhere): they replace the fields of PHASE_KEYS on the K lines of each phase.
+   *  Read them with optsAt / optsIn */
+  phases: Record<Phase, PhaseSet> | null;
   /** optimization goal: the combination of entry cards (one alone, or 2 to 4 all met) with the highest win rate over the
    *  whole history before the current year (optimize.ts optimizeCombo); levels and exits kept */
   optCombo: boolean;
@@ -153,6 +161,33 @@ export interface StrategyOptions {
    *  (stronger); a larger `stronger` stays (the user's rule, 2026-12-15) */
   strongerBelow60: boolean;
 }
+
+/** Where a K line closed: above both its SMA 60 and SMA 200, between the two (whichever is higher), or below both. */
+export type Phase = "above" | "between" | "below";
+export const PHASES: Phase[] = ["above", "between", "below"];
+export const PHASE_NAME: Record<Phase, string> = { above: "Above SMA 60", between: "Between SMA 60 & 200", below: "Below SMA 200" };
+export const PHASE_TEXT: Record<Phase, string> = {
+  above: "closed above both its SMA 60 and its SMA 200", between: "closed between its SMA 60 and its SMA 200 (above one, below the other)",
+  below: "closed below both its SMA 60 and its SMA 200",
+};
+/** Only entry levels vary by phase. All orders use the same exit and sizing rules. */
+export const PHASE_KEYS = ["bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend"] as const;
+export type PhaseSet = Pick<StrategyOptions, (typeof PHASE_KEYS)[number]>;
+export const phaseSetOf = (o: PhaseSet): PhaseSet => Object.fromEntries(PHASE_KEYS.map((k) => [k, o[k]])) as unknown as PhaseSet;
+export const phaseOf = (b: BelowSma): Phase => (b.s60 && b.s200 ? "below" : b.s60 || b.s200 ? "between" : "above");
+const phaseCache = new WeakMap<StrategyOptions, Record<Phase, StrategyOptions>>();
+/** The settings in force in a phase (o itself without settings by phase). */
+export function optsIn(o: StrategyOptions, ph: Phase): StrategyOptions {
+  if (!o.phases) return o;
+  let hit = phaseCache.get(o);
+  if (!hit) {
+    hit = Object.fromEntries(PHASES.map((q) => [q, { ...o, ...phaseSetOf(o.phases![q]), phases: null }])) as Record<Phase, StrategyOptions>;
+    phaseCache.set(o, hit);
+  }
+  return hit[ph];
+}
+/** The settings in force on K line i of chart c. */
+export const optsAt = (o: StrategyOptions, c: Pick<Bars, "phase">, i: number): StrategyOptions => (o.phases ? optsIn(o, PHASES[c.phase[i]]) : o);
 
 /** Stronger reading: one step per condition - BB: 0.5 ATR further below the band, RSI: 5 points lower, MACD: gap z 0.5
  *  further past its threshold, VIX: a rise 10 percentage points larger. */
@@ -201,11 +236,18 @@ export const qtyAt = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars">,
 export const sizeText = (o: Pick<StrategyOptions, "sizeBy" | "shares" | "dollars">) =>
   (o.sizeBy === "dollars" ? `$${o.dollars.toLocaleString("en-US")}` : `${o.shares.toLocaleString("en-US")} share${o.shares === 1 ? "" : "s"}`);
 
+const DEFAULT_OPTIMIZATION = {
+  optLong: false, optWin: false, optRoi: false, optCombo: false, optDyn: true, phases: null,
+};
+
+/** Keep the shared strategy controls, but never reuse a ticker's trained phase levels. */
+export const strategyForNewTicker = (o: StrategyOptions): StrategyOptions => ({ ...o, ...DEFAULT_OPTIMIZATION });
+
 export const DEFAULT_STRATEGY: StrategyOptions = {
   conds: { bb: true, rsi: true, macd: true, vix: true, conv: true }, combine: "any", window: 1, rules: null,
   bbPrice: "close", bbK: 2.5, rsiLevel: 30, vixRise: 30, vixDays: 7, convSet: "8-13-21", convMin: 80, convW: CONV_WEIGHTS, convTrend: "off",
   macdSet: "7-21-5", macdPct: 90, target: 3.5, hold: null, entry: "close", stop: 10,
-  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", optLong: false, optWin: false, optRoi: false, optCombo: false,
+  maxLots: null, sizeBy: "dollars", shares: 1, dollars: 100, sellOrder: "fifo_cost", ...DEFAULT_OPTIMIZATION,
   sizeByWin: true, stronger: 0.5, strongerBelow: true, strongerBelow60: true,
 };
 
@@ -295,18 +337,20 @@ export function prepare(d: StrategyInput): Prepared {
   const rows = Array.from({ length: Math.max(0, n - start) }, (_, q) => start + q);
   const pick = <T,>(a: T[]) => rows.map((i) => a[i]);
   const vixCol = (a: (number | null)[] | undefined) => rows.map((i) => a?.[i] ?? NaN);
+  const sma60 = smaF(d.close, 60), sma200 = smaF(d.close, 200);
   const usable = Uint8Array.from(rows, (i) => (A[i] > 0 && [lowerAll[2][i], R[i]].every(Number.isFinite) ? 1 : 0));
   return {
     symbol: d.symbol, timeframe: d.timeframe, extended: d.extended, start,
     chart: {
       time: pick(d.time), date: pick(d.date), open: pick(d.open), high: pick(d.high), low: pick(d.low),
       close: pick(d.close), atr: pick(A), usable,
+      phase: Uint8Array.from(rows, (i) => PHASES.indexOf(phaseOf({ s60: d.close[i] < sma60[i], s200: d.close[i] < sma200[i] }))),
     },
     lower: Object.fromEntries(BB_KS.map((k) => [k, pick(lowerAll[k])])) as Record<BbK, number[]>, rsi: pick(R),
     macd: { sets: Object.fromEntries(MACD_SET_KEYS.map((k) => [k, macdOf(d.close, MACD_SETS[k][0], MACD_SETS[k][1], MACD_SETS[k][2])])) as Record<MacdSet, Macd> },
     full: {
       close: d.close, atr: A, rsi: R, vol: d.volume ?? d.close.map(() => NaN),
-      ema: Object.fromEntries([...new Set(Object.values(CONV_SETS).flat())].map((n) => [n, emaF(d.close, n)])), sma50: smaF(d.close, 50), sma60: smaF(d.close, 60), sma200: smaF(d.close, 200),
+      ema: Object.fromEntries([...new Set(Object.values(CONV_SETS).flat())].map((n) => [n, emaF(d.close, n)])), sma50: smaF(d.close, 50), sma60, sma200,
     },
     scanned: rows.length,
     vix: vixCol(d.vix), vixChg: Object.fromEntries(VIX_DAYS.map((n) => [n, vixCol(vixVsAvg(d.vix, n))])) as Record<VixDays, number[]>,
@@ -317,8 +361,8 @@ export function prepare(d: StrategyInput): Prepared {
 }
 
 /** Which conditions hold at chart row i (with the options' levels). */
-export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<CondKey, boolean> {
-  const c = p.chart, px = o.bbPrice === "low" ? c.low[i] : c.close[i];
+export function condsAt(p: Prepared, set: StrategyOptions, i: number): Record<CondKey, boolean> {
+  const c = p.chart, o = optsAt(set, c, i), px = o.bbPrice === "low" ? c.low[i] : c.close[i];
   return {
     bb: px < p.lower[o.bbK][i],
     rsi: p.rsi[i] <= o.rsiLevel,
@@ -329,8 +373,8 @@ export function condsAt(p: Prepared, o: StrategyOptions, i: number): Record<Cond
 }
 
 /** A condition's value at chart row i, in words. */
-export function condValue(p: Prepared, o: StrategyOptions, k: CondKey, i: number): string {
-  const c = p.chart, a = c.atr[i];
+export function condValue(p: Prepared, set: StrategyOptions, k: CondKey, i: number): string {
+  const c = p.chart, a = c.atr[i], o = optsAt(set, c, i);
   if (k === "bb") {
     const d = ((o.bbPrice === "low" ? c.low[i] : c.close[i]) - p.lower[o.bbK][i]) / a;
     return `${o.bbPrice} ${Math.abs(d).toFixed(2)} ATR ${d >= 0 ? "above" : "below"} the band (20, ${o.bbK})`;
@@ -451,7 +495,17 @@ export function convReadRow(p: Prepared, o: ConvOpts, r: number): ConvRead {
  *  it buys). (Computed once per history and setting.) */
 export interface ConvState { armed: Uint8Array; fires: Int8Array }
 const convCache = new WeakMap<Prepared, Map<string, ConvState>>();
+/** the last one asked for: it is read K line by K line */
+let convLast: { p: Prepared; o: ConvOpts; st: ConvState } | null = null;
 export function convState(p: Prepared, o: ConvOpts): ConvState {
+  if (convLast && convLast.p === p && convLast.o === o) return convLast.st;
+  const st = convStateOf(p, o);
+  convLast = { p, o, st };
+  return st;
+}
+/** each K line's reading, per EMA set (it does not depend on the score, the weights or the trend filter) */
+const convReads = new WeakMap<Prepared, Map<ConvSet, ConvRead[]>>();
+function convStateOf(p: Prepared, o: ConvOpts): ConvState {
   const key = JSON.stringify([o.convSet, o.convMin, o.convW, o.convTrend]);
   let cache = convCache.get(p);
   if (!cache) { cache = new Map(); convCache.set(p, cache); }
@@ -459,9 +513,13 @@ export function convState(p: Prepared, o: ConvOpts): ConvState {
   if (hit) return hit;
   const c = p.chart, n = c.time.length;
   const st: ConvState = { armed: new Uint8Array(n), fires: new Int8Array(n) };
+  let sets = convReads.get(p);
+  if (!sets) { sets = new Map(); convReads.set(p, sets); }
+  let reads = sets.get(o.convSet);
+  if (!reads) { reads = Array.from({ length: n }, (_, r) => convReadRow(p, o, r)); sets.set(o.convSet, reads); }
   let armed = true;
   for (let r = 0; r < n; r++) {
-    const q = convReadRow(p, o, r);
+    const q = reads[r];
     if (!q.recent) armed = true;
     if (c.usable[r] && convBuys(o, q, armed)) { st.fires[r] = 1; armed = false; }
     st.armed[r] = armed ? 1 : 0;
@@ -492,9 +550,9 @@ export function macdRows(p: Prepared, o: Pick<StrategyOptions, "macdSet" | "macd
 
 /** How far past its entry level condition k reads at chart row i (> 0: met; NaN: no value), in the units of
  *  STRONGER_STEP: BB - ATR below the band; RSI - points below the level; MACD - gap z past the threshold; VIX - % points
- *  past the rise needed. */
-export function depthAt(p: Prepared, o: StrategyOptions, k: CondKey, i: number): number {
-  const c = p.chart;
+ *  past the rise needed. as: with settings by phase, read against the levels in force on K line `as` (default: i). */
+export function depthAt(p: Prepared, set: StrategyOptions, k: CondKey, i: number, as = i): number {
+  const c = p.chart, o = optsAt(set, c, as);
   if (k === "bb") return (p.lower[o.bbK][i] - (o.bbPrice === "low" ? c.low[i] : c.close[i])) / c.atr[i];
   if (k === "rsi") return o.rsiLevel - p.rsi[i];
   if (k === "macd") { const ad = macdRows(p, o).adaptive, d = p.start + i; return -ad.z[d] - ad.bearThr[d]; }
@@ -508,11 +566,11 @@ export const belowSma = (p: Prepared, i: number): BelowSma => {
   return { s60: c < p.full.sma60[d], s200: c < p.full.sma200[d] };
 };
 
-/** Stronger reading: each condition's reading (depthAt) at a K line, whether any checked condition held on it, and the
+/** Stronger reading: each condition's reading (depthAt; as: the K line whose levels count) at a K line, whether any checked condition held on it, and the
  *  step size a signal on it needs (strongerScale; null: none). */
-export interface StrongerGate { depth: (k: CondKey, i: number) => number; active: (i: number) => boolean; scale: (i: number) => number | null }
+export interface StrongerGate { depth: (k: CondKey, i: number, as?: number) => number; active: (i: number) => boolean; scale: (i: number) => number | null }
 export const strongerGate = (p: Prepared, o: StrategyOptions, s: Pick<Signals, "chosen" | "at">): StrongerGate => ({
-  depth: (k, i) => depthAt(p, o, k, i),
+  depth: (k, i, as) => depthAt(p, o, k, i, as),
   active: (i) => s.chosen.some((k) => s.at[i][k]),
   scale: (i) => strongerScale(o, belowSma(p, i)),
 });
@@ -538,6 +596,8 @@ export const condsHeld = (p: Prepared, o: StrategyOptions, i: number): CondKey[]
  *  that open (return 0). */
 export interface StrategyTrade extends TradeCore {
   fired: CondKey[]; gap?: "above" | "below";
+  /** the max hold of its sell level (with target / stop; FIFO: the lot's whose level sells it) */
+  hold: number | null;
   /** shares bought */
   qty: number;
   /** sized by win rate: the share of the buy amount and the card that set it */
@@ -615,6 +675,8 @@ export interface StrategyResult {
   rsiLow: { value: number; date: string } | null;
   /** per condition: its K lines in the range judged as entries (see condWins) */
   wins: Record<CondKey, CondWins>;
+  /** settings by phase: the range's K lines of each phase, and counts / wins / rsiLow over them alone (null: none set) */
+  byPhase: Record<Phase, { k: number; buys: number } & Pick<StrategyResult, "counts" | "wins" | "rsiLow">> | null;
 }
 
 /** Win rule of a condition's K lines, each judged as if bought there at the options' entry price (levels in ATR (14)
@@ -650,8 +712,7 @@ export type WinVerdict = "reach" | "tp" | "safe" | "lost" | "open";
 export interface LineVerdict { v: WinVerdict; ret: number; held: boolean; settled: number; dip: () => number }
 
 export function lineJudge(c: Bars, o: StrategyOptions): (i: number) => LineVerdict | null {
-  const last = c.time.length - 1;
-  const series: Series = { chart: c, horizon: o.hold ?? Infinity };
+  const last = c.time.length - 1, series = { chart: c, horizon: o.hold ?? Infinity };
   const judge = (i: number): LineVerdict | null => {
     const e = o.entry === "next_open" ? i + 1 : i;
     if (e > last) return null;                                // bought at the next open, which hasn't come yet
@@ -817,7 +878,7 @@ function fifoMatch(trades: StrategyTrade[], c: Bars): StrategyTrade[] {
     const s = k < sells.length ? sells[k] : waiting[k - sells.length];
     const { gap: _gap, ...lot } = b;
     return {
-      ...lot, exit: s.exit, exit_price: s.exit_price, reason: s.reason, target: s.target, stop: s.stop, sell_signal: s.signal,
+      ...lot, exit: s.exit, exit_price: s.exit_price, reason: s.reason, target: s.target, stop: s.stop, hold: s.hold, sell_signal: s.signal,
       net: s.exit_price / b.entry_price - 1, pnl: (s.exit_price - b.entry_price) * b.qty,
       r_atr: (s.exit_price - b.entry_price) / c.atr[b.signal], bars: s.exit - b.entry + 1,
       ...(s === b && b.gap ? { gap: b.gap } : {}),
@@ -878,8 +939,7 @@ export interface Book {
 
 export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"], lo: number, hi: number,
   stakeOf?: (i: number, fired: CondKey[]) => Stake | null, gate?: StrongerGate): Book {
-  const last = c.time.length - 1;
-  const series: Series = { chart: c, horizon: o.hold ?? Infinity };
+  const last = c.time.length - 1, series = { chart: c, horizon: o.hold ?? Infinity };
   // every K line where the rules fire is a buy (sized by the options), each with its own sell - overlapping positions allowed
   const trades: StrategyTrade[] = [];
   let pending: StrategyResult["pending"] = null, signals = 0, skipped = 0, weaker = 0;
@@ -935,7 +995,7 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     if (o.maxLots !== null && (sellAll ? group.length : heldAt(e)) >= o.maxLots) { skipped++; continue; }
     // stronger reading: after a buy (until STRONGER_QUIET quiet K lines in a row), a condition it fires on must read a
     // step past its reading at the last buy - a larger step below the SMA 60 / SMA 200 (strongerScale)
-    const need = useGate && trades.length ? strongerNeed(gate!.scale(i), trades[trades.length - 1].signal, quiet, gate!.depth) : null;
+    const need = useGate && trades.length ? strongerNeed(gate!.scale(i), trades[trades.length - 1].signal, quiet, (k, j) => gate!.depth(k, j, i)) : null;
     if (need && !fired.some((k) => gate!.depth(k, i) >= need[k])) { weaker++; weakRows.push(i); continue; }
     const stake = stakeOf?.(i, fired) ?? undefined;
     if (e > last) { pending = { target: tp, stop: sl, ...(stake ? { stake } : {}) }; continue; }
@@ -955,7 +1015,7 @@ export function bookTrades(c: Bars, o: StrategyOptions, fires: Signals["fires"],
     const sold = !part ? qty : o.sellOrder === "cost" ? (px * qty) / sim.price : (qty * (sim.price - px)) / sim.price;
     const keep = o.sellOrder === "cost" ? { kept_basis: px, kept_capital: 0 } : { kept_basis: sim.price, kept_capital: px * qty };
     trades.push({
-      signal: i, entry: e, exit: sim.exit, entry_price: px, exit_price: sim.price, target: tp, stop: sl, qty,
+      signal: i, entry: e, exit: sim.exit, entry_price: px, exit_price: sim.price, target: tp, stop: sl, hold: o.hold, qty,
       reason: sim.reason, net: sim.price / px - 1, pnl: (sim.price - px) * (part && o.sellOrder === "profit" ? qty : sold), r_atr: (sim.price - px) / c.atr[i],
       bars: sim.exit - e + 1, fired, ...(stake ? { stake } : {}), ...(typeof s === "string" ? { gap: s === "gap_above" ? "above" as const : "below" as const } : {}),
       ...(part ? { kept: qty - sold, ...keep } : {}),
@@ -995,7 +1055,7 @@ export function moneyOf(c: Bars, o: StrategyOptions, trades: StrategyTrade[], lo
     if (t.kept_capital) { capDelta[t.exit + 1] += t.kept_capital; capDelta[last + 1] -= t.kept_capital; }     // sell the profit: the cost stays in
   }
   let cap = 0, capPeak = 0, capSum = 0;
-  for (let i = 0; i <= hi; i++) { cap += capDelta[i]; if (i >= lo) { capPeak = Math.max(capPeak, cap); capSum += cap; } }
+  for (let i = lo; i <= hi; i++) { cap += capDelta[i]; capPeak = Math.max(capPeak, cap); capSum += cap; }     // (no lot is bought before lo)
   // the most shares held at once: a position is largest right after a buy
   let sharesPeak = { shares: 0, cost: 0 }, sharesPeakAt = -1;
   for (const t of trades) {
@@ -1027,9 +1087,19 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const counts = Object.fromEntries(COND_KEYS.map((k) => [k, at.filter((a, i) => i >= lo && i <= hi && c.usable[i] && a[k]).length])) as Record<CondKey, number>;
   const { trades, signals, skipped, pending, weaker, weakRows } = bookTrades(c, o, fires, lo, hi, o.sizeByWin ? winSizer(c, o, at, chosen) : undefined, strongerGate(p, o, { chosen, at }));
   const wins = condWins(c, o, at, lo, hi);
-  let rsiLow: StrategyResult["rsiLow"] = null;
-  for (let i = lo; i <= hi; i++) if (c.usable[i] && (!rsiLow || p.rsi[i] < rsiLow.value)) rsiLow = { value: p.rsi[i], date: c.date[i] };
-  const so ={ ...o, mode: "every" as const, sellAll: o.sellOrder === "all" };
+  const rsiLowOf = (keep: (i: number) => boolean) => {
+    let low: StrategyResult["rsiLow"] = null;
+    for (let i = lo; i <= hi; i++) if (c.usable[i] && keep(i) && (!low || p.rsi[i] < low.value)) low = { value: p.rsi[i], date: c.date[i] };
+    return low;
+  };
+  const rsiLow = rsiLowOf(() => true);
+  const byPhase = !o.phases ? null : Object.fromEntries(PHASES.map((ph, q) => {
+    const keep = (i: number) => c.phase[i] === q;
+    let k = 0; for (let i = lo; i <= hi; i++) if (keep(i)) k++;
+    return [ph, { k, buys: trades.filter((t) => keep(t.signal)).length, wins: condWins(c, o, at, lo, hi, keep), rsiLow: rsiLowOf(keep),
+      counts: Object.fromEntries(COND_KEYS.map((z) => [z, at.filter((a, i) => i >= lo && i <= hi && keep(i) && c.usable[i] && a[z]).length])) }];
+  })) as StrategyResult["byPhase"];
+  const so = { ...o, mode: "every" as const, sellAll: o.sellOrder === "all" };
   const q = (price: number) => qtyAt(o, price);
 
   const rows = Array.from({ length: hi - lo + 1 }, (_, q) => lo + q);
@@ -1062,11 +1132,11 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   }
 
   // latest completed K line: which conditions hold, which are close
-  const a = c.atr[last], px = o.bbPrice === "low" ? c.low[last] : c.close[last];
+  const a = c.atr[last], ol = optsAt(o, c, last), px = ol.bbPrice === "low" ? c.low[last] : c.close[last];
   const condNow: CondNow[] = chosen.map((k) => {
-    const near = k === "bb" ? px - p.lower[o.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= o.rsiLevel + 5
-      : k === "vix" ? p.vixChg[o.vixDays][last] >= 0.6 * o.vixRise
-      : k === "conv" ? (() => { const q = convReadRow(p, o, last); return !convState(p, o).fires[last] && q.recent && convScore(o, q) >= o.convMin - 15; })() : false;
+    const near = k === "bb" ? px - p.lower[ol.bbK][last] <= 0.5 * a : k === "rsi" ? p.rsi[last] <= ol.rsiLevel + 5
+      : k === "vix" ? p.vixChg[ol.vixDays][last] >= 0.6 * ol.vixRise
+      : k === "conv" ? (() => { const q = convReadRow(p, ol, last); return !convState(p, ol).fires[last] && q.recent && convScore(ol, q) >= ol.convMin - 15; })() : false;
     return { key: k, met: at[last][k], recent: within(k, last), near, now: condValue(p, o, k, last) };
   });
   // stronger reading: a signal on it that was not stronger than the last buy is no buy
@@ -1093,7 +1163,7 @@ export function runStrategy(p: Prepared, o: StrategyOptions, span: Span | null =
   const money = moneyOf(c, o, trades, lo, hi);
 
   const range = { start: c.date[lo], end: c.date[hi], k: hi - lo + 1, clipped: !!span && span.from < c.time[0], whole: !span };
-  return { options: o, chosen, signals, skipped, weaker, buys: signals - skipped - weaker, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped - weaker), latest, counts, rsiLow, wins };
+  return { options: o, chosen, signals, skipped, weaker, buys: signals - skipped - weaker, trades, pending, all, halves, years, equity, decisions, money, range, verdict: verdictOf(all, halves, o, chosen.length, signals - skipped - weaker), latest, counts, rsiLow, wins, byPhase };
 }
 
 function verdictOf(all: BtStats | null, halves: [BtStats | null, BtStats | null], o: StrategyOptions, nChosen: number,

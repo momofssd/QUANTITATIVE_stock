@@ -14,6 +14,8 @@ export interface Bars {
   time: number[]; date: string[]; open: number[]; high: number[]; low: number[]; close: number[]; atr: number[];
   /** 1 = a signal may be taken at this K line (inputs valid) */
   usable: ArrayLike<number>;
+  /** where the K line closed against its SMA 60 and SMA 200 (index into custom.ts PHASES), known at its close */
+  phase: ArrayLike<number>;
 }
 /** A candle series plus the time exit (K lines after the signal). */
 export interface Series { chart: Bars; horizon: number }

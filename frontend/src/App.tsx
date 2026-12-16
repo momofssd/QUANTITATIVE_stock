@@ -32,7 +32,7 @@ import { useLiveStream } from "./hooks/useLiveStream";
 import { useEntryWatch } from "./hooks/useEntryWatch";
 import { useCustomStrategy } from "./hooks/useCustomStrategy";
 import { useAdmin } from "./hooks/useAdmin";
-import { CONV_SETS, DEFAULT_STRATEGY, MACD_SETS, type BbK, type MacdSet } from "./strategy/custom";
+import { CONV_SETS, DEFAULT_STRATEGY, MACD_SETS, optsAt, optsIn, type BbK, type MacdSet } from "./strategy/custom";
 import { isIntraday } from "./config/timeframes";
 import { usePolling } from "./hooks/usePolling";
 import { useQuote } from "./hooks/useQuote";
@@ -102,15 +102,17 @@ export default function App() {
   const spanTo = payTimes?.length ? payTimes[payTimes.length - 1] : undefined;
   const span = useMemo(() => (spanFrom !== undefined && spanTo !== undefined && pay?.symbol === symbol && pay.timeframe === timeframe
     ? { from: spanFrom, to: spanTo } : null), [spanFrom, spanTo, pay?.symbol, pay?.timeframe, symbol, timeframe]);
-  const strat = useCustomStrategy(banner.showApiError, span, admin);
+  const strat = useCustomStrategy(banner.showApiError, span, admin, symbol);
+  // (settings by phase: the chart draws the latest K line's)
+  const optsNow = strat.prep ? optsAt(strat.opts, strat.prep.chart, strat.prep.chart.time.length - 1) : optsIn(strat.opts, "above");
   // the chart's MACD pane follows the strategy's MACD while the MACD bearish gap condition is checked
-  const wantMacd = strat.opts.conds.macd ? strat.opts.macdSet : null;
+  const wantMacd = optsNow.conds.macd ? optsNow.macdSet : null;
   useEffect(() => setStratMacd(wantMacd), [wantMacd]);
   // the chart's moving averages follow the early MA transition card's three EMAs while it is checked
-  const wantMa = strat.opts.conds.conv ? `ema:${CONV_SETS[strat.opts.convSet].join(",")}` : "";
+  const wantMa = optsNow.conds.conv ? `ema:${CONV_SETS[optsNow.convSet].join(",")}` : "";
   useEffect(() => setStratMa(wantMa), [wantMa]);
   // and the chart's Bollinger band follows the card's band width while the Bollinger condition is checked
-  const wantBb = strat.opts.conds.bb ? strat.opts.bbK : null;
+  const wantBb = optsNow.conds.bb ? optsNow.bbK : null;
   useEffect(() => setStratBb(wantBb), [wantBb]);
   const [stratOn, setStratOn] = useState(true);
   /** a guest's Back Test is still tuning: its results and marks wait for the tuned settings */
@@ -240,7 +242,7 @@ export default function App() {
         </div>
 
         <Boundary label="The strategy backtest" onReset={strat.clear}>
-          <StrategyPanel s={strat} chart={{ symbol, timeframe, extended: intradayTf && extended }} onRun={onRunStrategy}
+          <StrategyPanel key={symbol} s={strat} chart={{ symbol, timeframe, extended: intradayTf && extended }} onRun={onRunStrategy}
             shown={stratOn} onShown={setStratOn} matches={stratMatches} side={sideEl} admin={adminApi} onBusy={setStratBusy} />
         </Boundary>
         <HistoryTable payload={bars?.payload ?? null} version={tickVersion} resetKey={fitKey} />

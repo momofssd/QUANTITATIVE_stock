@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  BB_KS, COND_KEYS, COND_LABEL, CONV_FEAT_NAME, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_SET_NAME, CONV_SETS, CONV_WEIGHTS, convSetLabel, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, RSI_LEVELS, rulesOf, ruleText, STRONGER_BELOW, STRONGER_BELOW60, STRONGER_QUIET, STRONGER_SCALES, strongerBy, strongerName, strongerScale, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type BelowSma, type CondKey, type CondWins, type ConvFeat, type ConvSet, type ConvTrend, type MacdSet, type StrategyOptions,
+  BB_KS, COND_KEYS, COND_LABEL, CONV_FEAT_NAME, CONV_FEATS, CONV_MINS, CONV_SET_KEYS, CONV_SET_NAME, CONV_SETS, CONV_WEIGHTS, convSetLabel, DEFAULT_STRATEGY, MACD_PCTS, MACD_SET_KEYS, MACD_SETS, macdSetLabel, optsIn, PHASE_KEYS, PHASE_NAME, PHASE_TEXT, PHASES, RSI_LEVELS, rulesOf, ruleText, STRONGER_BELOW, STRONGER_BELOW60, STRONGER_QUIET, STRONGER_SCALES, strongerBy, strongerName, strongerScale, strongerText, WIN_DROP_LONG, WIN_DROP_SHORT, WIN_LONG, WIN_REACH, WIN_SHORT, type BbK, type BelowSma, type CondKey, type CondWins, type ConvFeat, type ConvSet, type ConvTrend, type MacdSet, type Phase, type StrategyOptions, type StrategyResult,
 } from "../../strategy/custom";
 import { Ctl, Seg } from "./ui";
 
@@ -233,13 +233,29 @@ interface Props {
   sizing?: ReactNode;
   /** the stronger-reading option is shown elsewhere (StrongerCtl) */
   strongerElsewhere?: boolean;
+  /** settings by phase: the cards' numbers per phase, and the phase of the latest K line (shown first) */
+  byPhase?: StrategyResult["byPhase"];
+  phaseNow?: Phase | null;
 }
 
 /** the max holds offered (K lines), then indefinite */
 const HOLDS = [5, 10, 20, 40, 60, 90, 120, 180];
 
-export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, vix, headExtra, fixedMoney, sizing, strongerElsewhere }: Props) {
-  const set = (q: Partial<StrategyOptions>) => setOpts({ ...o, ...q });
+export function StrategySettings({ o: all, setOpts, timeframe, counts: allCounts, rsiLow: allLow, wins: allWins, vix, headExtra, fixedMoney, sizing, strongerElsewhere, byPhase, phaseNow }: Props) {
+  // settings by phase (Dynamic): only the entry levels change with the selected phase
+  const [view, setView] = useState<Phase>(phaseNow ?? "above");
+  useEffect(() => { if (phaseNow) setView(phaseNow); }, [phaseNow]);
+  const o = optsIn(all, view), own = all.phases ? byPhase?.[view] : null;
+  const counts = own ? own.counts : allCounts, rsiLow = own ? own.rsiLow : allLow, wins = own ? own.wins : allWins;
+  const set = (q: Partial<StrategyOptions>) => {
+    if (!all.phases) { setOpts({ ...all, ...q }); return; }
+    const mine = (k: string) => (PHASE_KEYS as readonly string[]).includes(k), part = (f: (k: string) => boolean) => Object.fromEntries(Object.entries(q).filter(([k]) => f(k)));
+    setOpts({ ...all, ...part((k) => !mine(k)), phases: { ...all.phases, [view]: { ...all.phases[view], ...part(mine) } } });
+  };
+  const phaseSeg = (label: string) => (
+    <Seg<Phase> label={label} value={view} onChange={setView}
+      options={PHASES.map((x) => [x, `${PHASE_NAME[x]}${x === phaseNow ? " ●" : ""}`, `K lines that ${PHASE_TEXT[x]}${x === phaseNow ? " - the latest K line is one" : ""}`])} />
+  );
   // a card checked or unchecked, or the combine changed: the combination rules (Best combo) are dropped
   const toggle = (k: CondKey) => set({ conds: { ...o.conds, [k]: !o.conds[k] }, rules: null });
   const rules = rulesOf(o);
@@ -251,6 +267,15 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
         <button className="link" onClick={() => setOpts(DEFAULT_STRATEGY)} title="the default entry conditions and exits">Reset</button>
         {headExtra}
       </div>
+      {all.phases && (
+        <div className="cs-mode cs-phase">
+          <b>Dynamic entry levels</b>
+          <button className="link" onClick={() => setOpts({ ...all, phases: null })}
+            title="Use the original entry levels for every phase">One setting everywhere</button>
+          {phaseSeg("The phase whose settings are shown")}
+          <span className="cs-mode-t">Each close selects its phase's entry levels. Exits and sizing apply to all phases.{phaseNow ? " ● = the latest K line." : ""}</span>
+        </div>
+      )}
       {rules && (
         <div className="cs-mode cs-rules">
           <b>Combination rules (Best combo): a buy when any one fires</b>
@@ -283,6 +308,7 @@ export function StrategySettings({ o, setOpts, timeframe, counts, rsiLow, wins, 
         ))}
       </div>
 
+      {all.phases && <div className="cs-head">Exits and order settings for all phases</div>}
       <div className="bt-bar">
         <Ctl label="Take profit, each lot" wide className="bt-tp">
           <Seg<number | null> label="Target" className="seg-grid seg-grid-end" value={o.target} onChange={(v) => set({ target: v })}

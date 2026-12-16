@@ -2,11 +2,11 @@
 
 The **Optimization** button in the Strategy backtest panel tunes the entry cards for the ticker on the chart. It runs in
 the browser (a Web Worker, so the page stays responsive) on the history already loaded for the chart's symbol and
-interval. There are five goals; each one tunes something different and judges it on its own years.
+interval. There are six goals; each one tunes something different and judges it on its own years.
 
 Code: `frontend/src/strategy/optimize.ts` (the search), `optimizeWorker.ts` (runs it in the background),
 `components/strategy/StrategyPanel.tsx` (buttons, goal switch, auto-apply) and one result panel per goal
-(`Optimal.tsx`, `WinOptimal.tsx`, `RoiOptimal.tsx`, `ComboOptimal.tsx`).
+(`Optimal.tsx`, `DynOptimal.tsx`, `WinOptimal.tsx`, `RoiOptimal.tsx`, `ComboOptimal.tsx`).
 
 ## The cards
 
@@ -22,7 +22,7 @@ Code: `frontend/src/strategy/optimize.ts` (the search), `optimizeWorker.ts` (run
 
 ## Rules every goal follows
 
-- **Never tuned:** take profit, stop, buy at (signal close / next open), the size of each buy, max lots held, the sell
+- **Never tuned:** take profit and stop, buy at (signal close / next open), the size of each buy, max lots held, the sell
   order and the Stronger reading ("After a buy, the next buy needs"). They are kept as you set them, but they are used
   while judging, so changing one changes the result.
 - **The next-buy rule is dynamic and the backtests follow it** (2026-12-14): with "Below the 200 SMA: switch to Much
@@ -32,25 +32,22 @@ Code: `frontend/src/strategy/optimize.ts` (the search), `optimizeWorker.ts` (run
   and Avg return's Back Test columns show it. Win rate, Avg return and Best combo *rank* by the cards' own numbers, which
   count every K line where a card held, bought or not, so no next-buy rule changes their pick.
 - **Current year left out.** The year of the chart's selected range's end (usually this year) never takes part in the
-  pick. Max profit and Avg return leave out **last year too**. Which years are used depends on the goal (below).
+  pick. Max profit, Win rate, Avg return and Dynamic leave out **last year too**. Which years are used depends on the goal (below).
 - **Whatever range the chart shows.** The training years come from the loaded history, not from the chart's visible
   range.
 - **Training years are shown** under the Optimization / Back Test buttons as soon as the history is loaded, before
-  anything runs (e.g. Max profit or Avg return on SPY: `2017 +19% near avg · 2019 +29% best · 2020 +16% near avg · 2022 −19% worst ·
+  anything runs (e.g. Max profit, Win rate or Avg return on SPY: `2017 +19% near avg · 2019 +29% best · 2020 +16% near avg · 2022 −19% worst ·
   2024 +23% near avg`).
 - **Loaded automatically.** When a search ends, its result is loaded into the backtest (cards, levels, max hold). The
   result panel has **Undo**, which puts back the settings from before.
 - **Stale warning.** If a setting the result depends on changes afterwards (an exit, a card level, the chart's range),
   the panel says to press Optimization again.
-- **Switching the goal** first puts the cards (all five checked, no combination rules), every card level and the max
-  hold (indefinite) back to their defaults, drops the previous result and runs the new goal from there, so its result
-  replaces the previous one instead of building on it. Take profit, stop and the other kept settings stay. Undo then
-  puts back the settings from before the switch. Pressing Optimization again on the same goal searches from the current
-  settings.
+- **Switching to Dynamic** keeps the current cards, levels, combination rules and max hold. Other goals reset those
+  settings to their defaults when selected. Pressing Optimization again starts from the current settings.
 - **Nothing is held back.** Each goal picks on its training years, so its pick always looks at least as good as your
   settings on those years. That is not a forecast (see "Tests" at the end).
 
-## The 5 picked years (Max profit and Avg return)
+## The 5 picked years (Max profit, Win rate, Avg return and Dynamic)
 
 - Every full calendar year **before last year** gets its annual yield - the ticker's buy and hold, the year's last close
   ÷ the year before's last close − 1. The history's first year has no close before it, so it is skipped. **This year and
@@ -60,8 +57,8 @@ Code: `frontend/src/strategy/optimize.ts` (the search), `optimizeWorker.ts` (run
     +23.3 % (nearest the average).
   - TSLA (average +121 %, pulled up by 2020): 2020 +743 % (best), 2022 −65 % (worst), 2021 +50 %, 2023 +102 % and 2024
     +63 %.
-- **Shorter history:** with only 3 or 4 such years all of them are used; with fewer than 3 the goal does not run and the
-  panel says so (e.g. a ticker listed in 2022 or later, or an interval whose loaded history starts too late).
+- **Shorter history** prevents Dynamic from running unless five annual returns are available. Max profit,
+  Win rate and Avg return can run with three or four.
 - **Nothing later is seen:** the price history is cut at the end of the last year allowed. A lot bought late in 2024 and
   still held is valued at 2024's last close, not by what it did in 2025.
 
@@ -80,9 +77,9 @@ bought there, with your exits, each as its own lot.
 This is not the Back Test's own count: the Back Test buys once per signal and the Stronger reading and max lots skip
 some buys, so its win rate and number of buys differ.
 
-## The five goals
+## The six goals
 
-### 1. Max profit (the default goal)
+### 1. Max profit
 
 - **Tunes:** the levels of the **checked** cards, and the max hold (5 / 10 / 20 / 40 / 60 / 90 / 120 / 180 K or
   indefinite).
@@ -108,7 +105,7 @@ it if shorter.
 ### 3. Win rate
 
 - **Tunes:** every card's level (checked or not), each card on its own.
-- **Trains on:** the 7 full calendar years before the current year.
+- **Trains on:** the 5 picked years (above; until 2026-12-15 the 7 full years before the current year).
 - **Process:** every level of the card is judged by the card's own win rate there (see "How a K line is judged"); the
   highest win rate wins, ties going to more K lines judged. A level needs at least 10 K lines judged; a card with none
   keeps its level.
@@ -153,13 +150,34 @@ it if shorter.
 - The result does not depend on which cards were checked before the search - only on every card's level and the exits
   (the panel lists the levels it judged with).
 
+### 6. Dynamic (default goal)
+
+Refreshing the page or selecting another ticker restores Dynamic. Changing tickers clears the previous
+symbol's training results and phase levels while preserving the shared strategy settings.
+
+- **Phases:** where a K line closed - **above** both its SMA 60 and SMA 200, **between** the two (above one, below the other), or
+  **below** both. Known at the close, so nothing later is used. Before there are 200 K lines of history the SMA 200 counts as not below.
+- Dynamic changes only the checked cards' levels in each phase. It preserves the selected take profit, stop,
+  max hold, sell order, lot limit, buy timing, sizing, combination rules and Stronger reading.
+- Each of the five picked years starts with an empty portfolio. Each candidate runs all three phases together.
+  FIFO matching, Stronger reading, card-based sizing and lot limits can link buys across phases. Card sizing
+  uses verdicts known at the signal close, as in the backtest.
+- The score sums realized and unrealized dollar profit across the five years. Each year's final close values
+  any unsold lots and shares kept after partial sales. The results attribute each lot to its signal phase.
+- The search starts from the current levels, makes two passes over the checked cards in each phase and keeps
+  the three highest-profit combinations at each step. Ties favor the incumbent. A phase absent from the selected
+  years keeps its levels. The staged search can miss the global optimum.
+- The backtest selects entry levels at the signal close, including for next-open buys. Apply and Undo change
+  only the phase entries. Editing an exit changes it for every phase.
+
 ## Summary
 
 | Goal | Tunes | Trains on | Ranked by | Cards on / off |
 |------|-------|-----------|-----------|----------------|
 | Max profit | checked cards' levels + max hold | 5 picked years before last year: worst, best, 3 near average | ROI on capital used (Back Test) | kept |
+| Dynamic | checked entry levels by SMA phase | exactly 5 picked years | total realized + unrealized profit across phases | kept |
 | Long-term | checked cards' levels (hold indefinite) | 7 full years before this year | ROI on capital used (Back Test) | kept |
-| Win rate | every card's level, each alone | 7 full years before this year | the card's win rate | kept (below 70 % marked) |
+| Win rate | every card's level, each alone | the same 5 picked years | the card's win rate | kept (below 70 % marked) |
 | Avg return | every card's level, each alone | the same 5 picked years | the card's Avg return | checked cards with no edge over a random entry turned off |
 | Best combo | which cards / combinations | all history before this year | the card win rate, 85 % to qualify | all qualified applied as rules |
 
@@ -185,6 +203,13 @@ saw - as the holdout. Named tickers were used to find problems, not to tune.
 
   With the rules before this change (7 years / 4 years, last year included) 2026 was +8.3 % (24 of 61) for Max profit
   and +6.2 % (21 of 61) for Avg return - no real difference.
+- **Historical comparison of the previous Dynamic implementation** (61 tickers). These results used varying exits and ROI scoring. They do not measure the fixed-exit optimizer.
+
+  | Settings | Training years | 2025 | beat the defaults | 2026 | beat the defaults |
+  |---|---:|---:|---:|---:|---:|
+  | Defaults | +28.8 % | +15.7 % | - | +9.2 % | - |
+  | Max profit | +71.4 % | +10.8 % | 25 of 61 | +6.9 % | 26 of 61 |
+  | Previous Dynamic | +71.8 % | +13.4 % | 24 of 61 | +4.9 % | 19 of 61 |
 - **Best combo:** 59 of 61 tickers had something qualify. Before 2026 the rules together won 91.1 % vs 87.7 % for all
   five cards; in 2026 76.3 % vs 75.9 %.
 

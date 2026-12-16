@@ -15,26 +15,27 @@
  * Score: a candidate's percentile rank by ROI on peak capital among the candidates compared (ties: by total profit);
  * candidates with fewer than MIN_BUYS buys are ranked last.
  *
+ * Dynamic searches only entry levels by SMA phase for combined dollar profit, with all exits fixed.
  * Other goals, below: optimizeWin (each card's level by its win rate), optimizeRoi (each card's level by its own
  * average return on pickYears' years; checked cards with no edge over a random entry turned off) and optimizeCombo
  * (every card combination at COMBO_QUALIFY or more, applied together as combination rules). The whole process is
  * written up in Optimization.MD at the repository root.
  *
- * Max profit and Avg return judge on pickYears: PICKED_YEARS years - the worst, the best and the 3 nearest the average
+ * Max profit, Dynamic, Win rate and Avg return judge on pickYears: PICKED_YEARS years - the worst, the best and the 3 nearest the average
  * annual yield - of the full calendar years before the last two (the year of the chart's selected range's end, usually
  * this one, and the year before it are left out; nothing after the years allowed is seen, not even by a lot still held).
  * Max profit runs the Back Test on each picked year on its own, a fresh start each year.
- * Long-term and Win rate judge on pickRange: the PICK_YEARS full calendar years before the chart's end year, all of the
+ * Long-term judges on pickRange: the PICK_YEARS full calendar years before the chart's end year, all of the
  * history before it if shorter. Everything comes from the loaded history whatever range the chart shows; lots still
  * held at a period's end are valued at its last close. The pick is chosen on these K lines, so it always looks at least
  * as good as yours on them.
  */
-import { bookTrades, condsAt, lineJudge, rulesFire, ruleText, type ComboRule, type LineVerdict, runStrategy, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, condWins, strongerGate, type StrongerGate, COND_KEYS, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
+import { bookTrades, winSizer, condsAt, lineJudge, rulesFire, ruleText, type ComboRule, type LineVerdict, runStrategy, CONV_MINS, CONV_SET_KEYS, CONV_TRENDS, condWins, strongerGate, type StrongerGate, COND_KEYS, optsIn, PHASES, PHASE_KEYS, phaseSetOf, type Phase, type PhaseSet, MACD_PCTS, MACD_SET_KEYS, moneyOf, RSI_LEVELS, signalsOf, VIX_DAYS, spanRows, BB_KS, type CondKey, type CondWins, type Prepared, type Span, type StrategyOptions } from "./custom";
 import { type Bars } from "./simulate";
 
 /** max holds tried (max profit); the take profit and the stop are never tuned */
 export const OPT_HOLDS: (number | null)[] = [5, 10, 20, 40, 60, 90, 120, 180, null];
-/** Long-term and Win rate judge on this many full calendar years before the year of the chart's selected range's end */
+/** Long-term judges on this many full calendar years before the year of the chart's selected range's end */
 export const PICK_YEARS = 7;
 /** fewer buys than this in the period: too few to judge (ranked last) */
 export const MIN_BUYS = 10;
@@ -82,7 +83,7 @@ export function cut(c: Bars, b: number): Bars {
   const s = <T,>(a: T[]) => a.slice(0, b + 1);
   return {
     time: s(c.time), date: s(c.date), open: s(c.open), high: s(c.high), low: s(c.low), close: s(c.close), atr: s(c.atr),
-    usable: Uint8Array.from(Array.from(c.usable).slice(0, b + 1)),
+    usable: Uint8Array.from(Array.from(c.usable).slice(0, b + 1)), phase: Uint8Array.from(Array.from(c.phase).slice(0, b + 1)),
   };
 }
 
@@ -92,7 +93,7 @@ export const exitsGrid = (o: StrategyOptions, long: boolean): Exit[] => (long
   : OPT_HOLDS.map((hold) => ({ target: o.target, stop: o.stop, hold })));
 
 /** The settings the optimization searches (everything else is kept as set). */
-const SEARCHED = ["conds", "combine", "window", "rules", "bbK", "bbPrice", "rsiLevel", "macdSet", "macdPct", "vixRise", "vixDays", "convSet", "convMin", "convTrend", "hold"] as const;
+const SEARCHED = ["conds", "combine", "window", "rules", ...PHASE_KEYS, "hold", "phases"] as const;
 type Searched = Pick<StrategyOptions, (typeof SEARCHED)[number]>;
 export const searchedOf = (o: StrategyOptions): Searched =>
   Object.fromEntries(SEARCHED.map((k) => [k, o[k]])) as Searched;
@@ -100,10 +101,11 @@ const keyOf = (o: StrategyOptions) => JSON.stringify(searchedOf(o));
 /** The candidate's searched settings are the ones in o (it is applied). */
 export const sameSearched = (a: StrategyOptions, b: StrategyOptions) => keyOf(a) === keyOf(b);
 /** o with a candidate's searched settings. */
-export const applyCandidate = (o: StrategyOptions, c: StrategyOptions): StrategyOptions => ({ ...o, ...searchedOf(c) });
+export const applyCandidate = (o: StrategyOptions, c: StrategyOptions): StrategyOptions =>
+  o.optDyn ? { ...o, phases: c.phases } : { ...o, ...searchedOf(c) };
 
 /** Each condition's levels the search tries. */
-export const LEVELS: Record<CondKey, Partial<StrategyOptions>[]> = {
+export const LEVELS: Record<CondKey, Partial<PhaseSet>[]> = {
   bb: BB_KS.flatMap((bbK) => (["low", "close"] as const).map((bbPrice) => ({ bbK, bbPrice }))),
   rsi: RSI_LEVELS.map((rsiLevel) => ({ rsiLevel })),
   macd: MACD_SET_KEYS.flatMap((macdSet) => MACD_PCTS.map((macdPct) => ({ macdSet, macdPct }))),
@@ -123,7 +125,7 @@ function rankScores(xs: Score[]): number[] {
   return xs.map((s, i) => (ok[i] ? pr(rois, roi(s)) + 1e-6 * pr(profits, s.profit) : -1));
 }
 
-/** The period Long-term and Win rate judge on: rows lo..hi, the PICK_YEARS full calendar years before the year of the chart's
+/** The period Long-term judges on: rows lo..hi, the PICK_YEARS full calendar years before the year of the chart's
  *  selected range's end - that year (usually this one) is left out (all the loaded history before it if shorter:
  *  short); null if fewer than 50 K lines. span: the same rows as a date range. */
 export function pickRange(p: Prepared, span: Span | null): { lo: number; hi: number; short: boolean; span: Span } | null {
@@ -153,7 +155,12 @@ function scorer(p: Prepared, periods: { lo: number; hi: number }[]) {
     const { target: _t, stop: _s, hold: _h, ...entry } = x;
     const k = JSON.stringify(entry);
     let f = fireCache.get(k);
-    if (!f) { const sg = signalsOf(p, x); f = { fires: sg.fires, gate: strongerGate(p, x, sg) }; fireCache.set(k, f); }
+    if (!f) {
+      // (worked out once per K line: the same entry is run with many exits)
+      const sg = signalsOf(p, x), g = strongerGate(p, x, sg), fired: CondKey[][] = [], on: boolean[] = [];
+      for (const { lo, hi } of periods) for (let i = lo; i <= hi; i++) { fired[i] = sg.fires(i); on[i] = g.active(i); }
+      f = { fires: (i) => fired[i], gate: { ...g, active: (i) => on[i] } }; fireCache.set(k, f);
+    }
     return f;
   };
   const search = (x: StrategyOptions): Score => {
@@ -229,6 +236,98 @@ export function optimize(p: Prepared, o: StrategyOptions, span: Span | null, pro
   };
 }
 
+export interface DynScore {
+  buys: number;
+  realized: number;
+  unrealized: number;
+  profit: number;
+}
+export interface DynPhase {
+  phase: Phase;
+  k: number;
+  was: PhaseSet;
+  set: PhaseSet;
+  current: DynScore;
+  best: DynScore;
+}
+export interface DynOptimal {
+  kind: "dyn";
+  o: StrategyOptions;
+  phases: DynPhase[];
+  all: DynScore;
+  current: DynScore;
+  tried: number;
+  pick: YearPick;
+  range: Period;
+  ms: number;
+}
+
+/** Search complete sets of phase entries. FIFO, lot limits, card sizing and the stronger-reading
+ *  rule couple the phases, so a candidate must run as one portfolio in each training year. */
+export function optimizeDynamic(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): DynOptimal | null {
+  const t0 = performance.now(), pick = pickYears(p, span, PICKED_YEARS);
+  if (!pick) return null;
+  const periods = yearRows(p.chart, pick).map(({ lo, hi }) => ({ lo, hi, bars: cut(p.chart, hi) }));
+  const c = periods[periods.length - 1].bars, pc = { ...p, chart: c };
+  const counts = PHASES.map(() => 0);
+  for (const { lo, hi } of periods) for (let i = lo; i <= hi; i++) counts[c.phase[i]]++;
+
+  type Entries = Record<Phase, PhaseSet>;
+  const initial = Object.fromEntries(PHASES.map((ph) => [ph, phaseSetOf(optsIn(o, ph))])) as Entries;
+  const score = (phases: Entries, details = false) => {
+    const x = { ...o, phases }, sg = signalsOf(pc, x), gate = strongerGate(pc, x, sg);
+    // As in the backtest, only verdicts settled by each signal's close affect its stake.
+    const stake = x.sizeByWin ? winSizer(c, x, sg.at, sg.chosen) : undefined;
+    const empty = (): DynScore => ({ buys: 0, realized: 0, unrealized: 0, profit: 0 });
+    const all = empty(), byPhase = PHASES.map(empty);
+    for (const { bars, lo, hi } of periods) {
+      const { trades } = bookTrades(bars, x, sg.fires, lo, hi, stake, gate);
+      const add = (s: DynScore, lots: typeof trades) => {
+        const m = moneyOf(bars, x, lots, lo, hi);
+        s.buys += lots.length;
+        s.realized += m.realized;
+        s.unrealized += m.unrealized;
+        s.profit = s.realized + s.unrealized;
+      };
+      add(all, trades);
+      // Attribute already matched sales and retained shares to the original buy signal.
+      if (details) byPhase.forEach((s, j) => add(s, trades.filter((t) => c.phase[t.signal] === j)));
+    }
+    return { all, byPhase };
+  };
+
+  const before = score(initial, true);
+  const profit = new Map([[JSON.stringify(initial), before.all.profit]]);
+  const checked = COND_KEYS.filter((k) => o.conds[k]);
+  const active = PHASES.filter((_, i) => counts[i] > 0);
+  const steps = 2 * active.length * checked.length;
+  let done = 0, beam = [initial];
+  for (let pass = 0; pass < 2; pass++) for (const phase of active) for (const k of checked) {
+    // Keep incumbents first on ties. Unobserved phases retain their original levels.
+    const candidates = new Map<string, Entries>();
+    const consider = (entries: Entries) => {
+      const key = JSON.stringify(entries);
+      if (!profit.has(key)) profit.set(key, score(entries).all.profit);
+      candidates.set(key, entries);
+    };
+    beam.forEach(consider);
+    for (const entries of beam) for (const lv of LEVELS[k]) {
+      consider({ ...entries, [phase]: { ...entries[phase], ...lv } });
+    }
+    beam = [...candidates].sort(([a], [b]) => profit.get(b)! - profit.get(a)!).slice(0, STAGE_KEEP).map(([, entries]) => entries);
+    progress?.(++done / steps);
+  }
+  const winner = beam[0], after = winner === initial ? before : score(winner, true);
+  return {
+    kind: "dyn", o: { ...o, phases: winner }, all: after.all, current: before.all, tried: profit.size, pick,
+    phases: PHASES.map((phase, i) => ({
+      phase, k: counts[i], was: initial[phase], set: winner[phase], current: before.byPhase[i], best: after.byPhase[i],
+    })),
+    range: { start: c.date[periods[0].lo], end: c.date[c.date.length - 1], k: counts.reduce((a, b) => a + b, 0) },
+    ms: performance.now() - t0,
+  };
+}
+
 /** Win-rate goal: a best level below this win rate is marked (no card is turned on or off). */
 export const WIN_MIN = 0.7;
 
@@ -249,30 +348,29 @@ export interface WinOptimal {
   o: StrategyOptions;
   cards: WinCard[];
   tried: number;
-  /** the period judged on (pickRange); short: the loaded history has less than PICK_YEARS years */
-  range: Period; short: boolean;
+  /** the years the levels were judged on (pickYears); range: their first to last K line, k: the K lines in them */
+  pick: YearPick; range: Period;
   ms: number;
 }
 
 /**
  * Win-rate goal: each entry card on its own - every level of the card (LEVELS) is judged by the card's win rate
- * (condWins: every K line where the condition held, as if bought there, with the exits as set) on pickRange; the best
+ * (condWins: every K line where the condition held, as if bought there, with the exits as set) on the years of pickYears (as Avg return: nothing after them is seen); the best
  * (ties: more K lines judged) becomes the card's level if at least MIN_BUYS K lines were judged (else the card keeps
  * its level); one below WIN_MIN is marked. No card is turned on or off; exits, combine and everything else are kept.
  */
 export function optimizeWin(p: Prepared, o: StrategyOptions, span: Span | null, progress?: (done: number) => void): WinOptimal | null {
   const t0 = performance.now();
-  const per = pickRange(p, span);
-  if (!per) return null;
-  const { lo, hi } = per;
-  const c = p.chart, cSearch = cut(c, hi);
+  const pick = pickYears(p, span);
+  if (!pick) return null;
+  const { c, pc, lo, hi, keep, k: kLines } = pickedChart(p, pick);
   const total = COND_KEYS.reduce((s, k) => s + LEVELS[k].length, 0);
   let tried = 0;
   const cards: WinCard[] = COND_KEYS.map((k) => {
     const levels = LEVELS[k].map((lv): WinLevel => {
-      const x = { ...o, ...lv }, at = signalsOf(p, x).at;
+      const x = { ...o, ...lv }, at = signalsOf(pc, x).at;
       tried++; progress?.(tried / total);
-      return { lv, search: condWins(cSearch, x, at, lo, hi)[k] };
+      return { lv, search: condWins(c, x, at, lo, hi, keep)[k] };
     });
     const rate = (l: WinLevel) => winRate(l.search) ?? -1;
     levels.sort((a, z) => rate(z) - rate(a) || (z.search.won + z.search.lost) - (a.search.won + a.search.lost));
@@ -281,10 +379,10 @@ export function optimizeWin(p: Prepared, o: StrategyOptions, span: Span | null, 
   });
   let x: StrategyOptions = o;
   for (const q of cards) if (q.best) x = { ...x, ...q.best.lv };
-  return { kind: "win", o: x, cards, tried, short: per.short, range: { start: c.date[lo], end: c.date[hi], k: hi - lo + 1 }, ms: performance.now() - t0 };
+  return { kind: "win", o: x, cards, tried, pick, range: { start: c.date[lo], end: c.date[hi], k: kLines }, ms: performance.now() - t0 };
 }
 
-/** Avg return goal: a level needs at least this many K lines where its card held (in pickRange) to rank. */
+/** Avg return goal: a level needs at least this many K lines where its card held (in the picked years) to rank. */
 export const AVG_MIN = 5;
 /** A level: the card's own numbers (as the card shows them: every K line where it held, as a lot with your exits) and
  *  the Back Test with only that card checked. */
@@ -299,7 +397,7 @@ export interface RoiCard {
    *  better than a random entry's (RoiOptimal.base) */
   off: boolean;
 }
-/** One year the Max profit and Avg return goals judge on: its annual yield (buy and hold, last close to last close) and why it was
+/** One year the Max profit, Dynamic, Win rate and Avg return goals judge on: its annual yield (buy and hold, last close to last close) and why it was
  *  picked. */
 export interface PickedYear { year: number; ret: number; role: "worst" | "best" | "average" }
 export interface YearPick {
@@ -323,7 +421,7 @@ export interface RoiOptimal {
   base: number | null;
   ms: number;
 }
-/** Max profit and Avg return judge on this many years: the worst, the best and the rest nearest the average annual yield */
+/** Max profit, Dynamic, Win rate and Avg return judge on this many years: the worst, the best and the rest nearest the average annual yield */
 export const PICKED_YEARS = 5;
 /** with a shorter history, all the years there are - at least this many (the worst, the best and one between) */
 export const PICKED_MIN = 3;
@@ -332,19 +430,20 @@ export const PICKED_MIN = 3;
 export const leftText = (end: number) => `${end - 1} and ${end}`;
 
 /**
- * The years Max profit and Avg return judge on, picked from every full calendar year before the last two (the chart's
+ * The years Max profit, Dynamic, Win rate and Avg return judge on, picked from every full calendar year before the last two (the chart's
  * end year and the year before it are left out - the user's rule) with an annual yield: its last close / the year
  * before's last close - 1 (buy and hold; the history's first year has no close before it). Picked: the worst year, the
  * best year, and the PICKED_YEARS - 2 others nearest the average of all of them. Fewer than PICKED_YEARS such years: all
- * of them; null: fewer than PICKED_MIN.
+ * of them unless fewer than min (Dynamic requires all five).
  */
-export function pickYears(p: Prepared, span: Span | null): YearPick | null {
+export function pickYears(p: Prepared, span: Span | null, min = PICKED_MIN): YearPick | null {
   const c = p.chart, [, end] = spanRows(p, span);
+  if (!c.date.length) return null;
   const endYear = Number(c.date[end].slice(0, 4));
   const lastClose = new Map<number, number>();
   for (let i = 0; i <= end; i++) { const y = Number(c.date[i].slice(0, 4)); if (y < endYear - 1) lastClose.set(y, c.close[i]); }
   const all = [...lastClose.keys()].sort((a, b) => a - b).flatMap((y) => (lastClose.has(y - 1) ? [{ year: y, ret: lastClose.get(y)! / lastClose.get(y - 1)! - 1 }] : []));
-  if (all.length < PICKED_MIN) return null;
+  if (all.length < min) return null;
   const avg = all.reduce((t, x) => t + x.ret, 0) / all.length;
   const byRet = [...all].sort((a, b) => a.ret - b.ret);
   const worst = byRet[0], best = byRet[byRet.length - 1];
@@ -362,6 +461,16 @@ const yearRows = (c: Bars, pick: YearPick) => pick.years.map((y) => {
   let hi = lo; while (hi + 1 < c.date.length && at(hi + 1) === y.year) hi++;
   return { lo, hi };
 });
+/** The chart the cards are judged on for picked years: cut after the last year picked from, so nothing later is seen (a
+ *  lot still held then is valued at that year's last close). spans: each picked year's rows; lo..hi: from the first
+ *  picked year to the last, keep: a row in one of them; k: the K lines in them. */
+function pickedChart(p: Prepared, pick: YearPick) {
+  let end = p.chart.date.length - 1; while (Number(p.chart.date[end].slice(0, 4)) > pick.last) end--;
+  const c = cut(p.chart, end), pc: Prepared = { ...p, chart: c }, spans = yearRows(c, pick);
+  const picked = new Set(pick.years.map((y) => y.year));
+  return { c, pc, spans, lo: spans[0].lo, hi: spans[spans.length - 1].hi, keep: (i: number) => picked.has(Number(c.date[i].slice(0, 4))),
+    k: spans.reduce((t, sp) => t + sp.hi - sp.lo + 1, 0) };
+}
 /** a level ranks if its card held on at least AVG_MIN K lines with an average return */
 export const avgOk = (w: CondWins) => w.n >= AVG_MIN && w.avg !== null;
 const rateOf = (w: CondWins) => (w.won + w.lost ? w.won / (w.won + w.lost) : 0);
@@ -380,14 +489,7 @@ export function optimizeRoi(p: Prepared, o: StrategyOptions, span: Span | null, 
   const t0 = performance.now();
   const pick = pickYears(p, span);
   if (!pick) return null;
-  // nothing after the last year picked from is seen: a lot still held then is valued at that year's last close
-  let end = p.chart.date.length - 1; while (Number(p.chart.date[end].slice(0, 4)) > pick.last) end--;
-  const c = cut(p.chart, end), pc: Prepared = { ...p, chart: c };
-  const picked = new Set(pick.years.map((y) => y.year));
-  const yearOf = (i: number) => Number(c.date[i].slice(0, 4));
-  // each picked year's rows, and the rows from the first picked year to the last
-  const spans = yearRows(c, pick);
-  const lo = spans[0].lo, hi = spans[spans.length - 1].hi, keep = (i: number) => picked.has(yearOf(i));
+  const { c, pc, spans, lo, hi, keep, k: kLines } = pickedChart(p, pick);
   // a random entry: every usable K line of the picked years as a lot with your exits (as a card's Avg return)
   const lj = lineJudge(c, o);
   let baseSum = 0, baseN = 0;
@@ -424,8 +526,7 @@ export function optimizeRoi(p: Prepared, o: StrategyOptions, span: Span | null, 
   for (const q of cards) if (q.best) x = { ...x, ...q.best.lv };
   // a checked card with no edge over a random entry is turned off (the combination rules, if any, are dropped with it)
   if (cards.some((q) => q.off)) x = { ...x, conds: Object.fromEntries(COND_KEYS.map((k) => [k, x.conds[k] && !cards.find((q) => q.key === k)!.off])) as Record<CondKey, boolean>, rules: null };
-  const k = spans.reduce((t, sp) => t + sp.hi - sp.lo + 1, 0);
-  return { kind: "roi", o: x, cards, tried, pick, base, range: { start: c.date[lo], end: c.date[hi], k }, ms: performance.now() - t0 };
+  return { kind: "roi", o: x, cards, tried, pick, base, range: { start: c.date[lo], end: c.date[hi], k: kLines }, ms: performance.now() - t0 };
 }
 
 /** Best combo goal: the windows tried for 2 or more cards ("all met within N K lines"; 1 = the same K line). */
